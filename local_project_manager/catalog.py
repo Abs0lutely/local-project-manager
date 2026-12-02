@@ -161,6 +161,11 @@ class Catalog:
             )
             return cursor.rowcount
 
+    def unregistered(self, candidates: list[Candidate]) -> list[Candidate]:
+        with self.connect() as db:
+            registered = {row[0] for row in db.execute("SELECT path_key FROM entries")}
+        return [candidate for candidate in candidates if path_key(candidate.path) not in registered]
+
     def add(self, candidate: Candidate, **fields) -> Entry:
         key = path_key(candidate.path)
         with self.connect() as db:

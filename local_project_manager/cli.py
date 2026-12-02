@@ -60,6 +60,7 @@ def build_parser():
     scanning = commands.add_parser("scan", help="扫描指定目录，或扫描已保存的位置")
     scanning.add_argument("paths", metavar="目录", nargs="*")
     scanning.add_argument("--depth", type=int, help=f"目录层数，0 为当前层，临时扫描默认 {DEFAULT_DEPTH}")
+    scanning.add_argument("--include-uncertain", action="store_true", help="同时登记用途待确认的候选")
     scanning.add_argument("--json", action="store_true", help="输出扫描摘要和错误的 JSON")
     roots = commands.add_parser("roots", help="管理扫描位置").add_subparsers(dest="root_action", required=True)
     roots.add_parser("list", help="列出已保存的位置")
@@ -134,14 +135,20 @@ def run_scan(catalog, args) -> int:
     if not roots:
         raise ValueError("请提供扫描目录，或用 lpm roots add 保存扫描位置。")
     report = scan(roots)
-    report.added = catalog.discover(report.candidates)
+    pending = catalog.unregistered(report.candidates)
+    uncertain = [item for item in pending if item.path in report.uncertain]
+    accepted = pending if args.include_uncertain else [item for item in pending if item.path not in report.uncertain]
+    report.added = catalog.discover(accepted)
     if args.json:
         print(as_json({
             "directories": report.directories, "found": len(report.candidates), "added": report.added,
             "inaccessible": report.inaccessible, "errors": report.errors,
+            "uncertain": [{"path": item.path, "evidence": report.evidence[item.path]} for item in uncertain],
         }))
     else:
         print(f"检查 {report.directories} 个目录，识别 {len(report.candidates)} 条，新增 {report.added} 条。")
+        if uncertain and not args.include_uncertain:
+            print(f"{len(uncertain)} 条用途待确认。使用 --json 查看路径和识别线索。")
         if report.inaccessible:
             print(f"跳过 {report.inaccessible} 个不可读取的位置。", file=sys.stderr)
             for error in report.errors:
@@ -157,10 +164,7 @@ def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     try:
         if args.action == "gui":
-            try:
-                from local_project_manager.gui import main as gui_main
-            except ImportError as error:
-                raise ValueError("图形界面需要 Python 的 Tkinter 组件。") from error
+            from local_project_manager.gui import main as gui_main
             return gui_main()
         catalog = Catalog()
         if args.action == "data-dir":

@@ -1,62 +1,93 @@
 import json
-import os
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+from local_project_manager.catalog import Catalog
+from local_project_manager.gui import DesktopServer
 
 
-@unittest.skipUnless(os.environ.get("LPM_RUN_GUI_TESTS") == "1" or os.environ.get("DISPLAY"),
-                     "Opt into the desktop smoke test on a host with a graphical display")
-class GuiTests(unittest.TestCase):
-    def test_scan_filter_edit_and_export(self):
-        import tkinter as tk
+class DesktopTests(unittest.TestCase):
+    def setUp(self):
+        workspace = tempfile.TemporaryDirectory()
+        self.addCleanup(workspace.cleanup)
+        self.base = Path(workspace.name)
+        self.documents = self.base / "源码"
+        self.documents.mkdir()
+        self.catalog = Catalog(self.base / "database" / "catalog.sqlite3")
+        self.server = DesktopServer(self.catalog)
+        self.worker = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.worker.start()
+        self.addCleanup(self.close_server)
 
-        from local_project_manager.catalog import Catalog
-        from local_project_manager.gui import Application, EntryEditor
+    def close_server(self):
+        self.server.shutdown()
+        self.worker.join()
+        self.server.server_close()
 
-        with tempfile.TemporaryDirectory() as directory:
-            base = Path(directory)
-            catalog = Catalog(base / "database" / "catalog.sqlite3")
-            documents = base / "源码"
-            documents.mkdir()
-            (documents / "Sample.exe").touch()
-            catalog.add_root(str(documents), 1)
+    def request(self, path, payload=None, authenticated=True):
+        headers = {"Origin": self.server.origin}
+        if authenticated:
+            headers["X-LPM-Token"] = self.server.token
+        if payload is not None:
+            headers["Content-Type"] = "application/json"
+            payload = json.dumps(payload).encode()
+        return urlopen(Request(self.server.origin + path, data=payload, headers=headers), timeout=4)
 
-            root = tk.Tk()
-            try:
-                app = Application(root, catalog)
-                root.update()
-                self.assertTrue(app.table.winfo_ismapped())
-                app.scan_button.invoke()
-                app.scan_dialog.all_button.invoke()
-                deadline = time.monotonic() + 8
-                while app.cancel is not None and time.monotonic() < deadline:
-                    root.update()
-                    time.sleep(0.03)
-                self.assertFalse(app.cancel)
-                app.scan_dialog.close()
-                row, = app.table.get_children()
-                app.table.selection_set(row)
-                root.update()
-                self.assertEqual(app.current.name, "Sample")
-                self.assertFalse(app.actions["launch"].instate(["disabled"]))
-                app.actions["favorite"].invoke()
-                self.assertTrue(catalog.get(int(row)).favorite)
-                editor = EntryEditor(app, app.current)
-                editor.tags.set("便携, 工作")
-                editor.name.set("示例程序")
-                editor.notes.insert("1.0", "多盘符测试")
-                editor.save()
-                app.query.set("便携")
-                app.refresh()
-                self.assertEqual(app.table.get_children(), (row,))
-                self.assertEqual(app.detail_name.get(), "示例程序")
-                self.assertEqual(app.notes.get("1.0", "end-1c"), "多盘符测试")
-                output = base / "export.json"
-                with patch("local_project_manager.gui.filedialog.asksaveasfilename", return_value=str(output)):
-                    app.export()
-                self.assertEqual(json.loads(output.read_text(encoding="utf-8"))[0]["name"], "示例程序")
-            finally:
-                root.destroy()
+    def api(self, path, payload=None):
+        with self.request("/api/" + path, payload) as response:
+            return json.load(response)
+
+    def test_assets_and_private_api(self):
+        for path, expected in (("/", "本地台账"), ("/app.css", "overflow: auto"), ("/app.js", "scrollBy")):
+            with self.request(path, authenticated=False) as response:
+                self.assertIn(expected, response.read().decode())
+        with self.assertRaises(HTTPError) as failure:
+            self.request("/api/state", authenticated=False)
+        self.assertEqual(failure.exception.code, 403)
+        request = Request(self.server.origin + "/api/action", data=b"{}", headers={
+            "Origin": "https://example.org", "X-LPM-Token": self.server.token,
+        })
+        with self.assertRaises(HTTPError) as failure:
+            urlopen(request, timeout=4)
+        self.assertEqual(failure.exception.code, 403)
+
+    def test_scan_preview_and_edit_shared_catalog(self):
+        (self.documents / "Sample.exe").touch()
+        (self.documents / "compose.yaml").touch()
+        self.api("roots", {"action": "add", "paths": [str(self.documents)], "depth": 1})
+        self.api("scan/start", {"paths": None})
+        deadline = time.monotonic() + 4
+        report = self.api("scan")
+        while report["phase"] == "running" and time.monotonic() < deadline:
+            time.sleep(0.03)
+            report = self.api("scan")
+
+        self.assertEqual(report["phase"], "review")
+        self.assertEqual(self.catalog.list(), [])
+        recommended = [item for item in report["candidates"] if not item["uncertain"]]
+        self.assertEqual([item["name"] for item in recommended], ["Sample"])
+        self.api("scan/save", {"selected": [item["index"] for item in recommended]})
+        record, = self.api("state")["entries"]
+        self.assertEqual(record["name"], "Sample")
+        self.api("action", {"action": "edit", "id": record["id"], "fields": {
+            "favorite": True, "name": "示例程序", "notes": "多盘符测试", "tags": "便携，待清理",
+        }})
+        edited = self.catalog.get(record["id"])
+        self.assertEqual((edited.name, edited.notes, edited.tags, edited.favorite),
+                         ("示例程序", "多盘符测试", ("便携", "待清理"), True))
+        self.assertTrue(self.api(f'entry?id={edited.id}')["available"])
+
+    def test_manual_registration_and_hide(self):
+        record = self.api("action", {"action": "add", "fields": {"path": str(self.documents), "name": "项目"}})
+        path = self.documents / "README.md"
+        path.write_text("本地项目说明", encoding="utf-8")
+        about = self.api("action", {"action": "describe", "id": record["id"]})
+        self.assertIn("本地项目说明", about)
+        self.api("action", {"action": "remove", "id": record["id"]})
+        self.assertTrue(path.exists())
+        self.assertEqual(self.catalog.list(), [])
