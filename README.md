@@ -50,6 +50,8 @@ Windows 数据库默认位于 **%LOCALAPPDATA%\LocalProjectManager\catalog.sqlit
 
 ## 从源码运行
 
+Windows 11 开发安装、测试和打包步骤见 [本地开发教程](docs/WINDOWS-11.md)。模块结构和当前进度见 [项目交接](HANDOVER.md)。
+
 需要 Python 3.10 或更新版本。桌面界面需要 Tkinter，Windows 上的标准 Python 安装通常已包含，部分 Linux 发行版需单独安装 **python3-tk**。
 
 ~~~
