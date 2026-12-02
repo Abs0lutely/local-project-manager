@@ -17,7 +17,7 @@ from local_project_manager.grouping import discover
 from local_project_manager.inventory import Inventory
 from local_project_manager.maintenance import Maintenance
 from local_project_manager.operations import launch
-from local_project_manager.windows_sources import WindowsSources, read_shortcuts
+from local_project_manager.windows_sources import WindowsSources, read_shortcuts, scoped_shortcuts
 
 
 class MaintenanceTests(unittest.TestCase):
@@ -339,12 +339,15 @@ class MaintenanceTests(unittest.TestCase):
                            env=env, check=True, capture_output=True)
 
         def scan(root):
-            links = read_shortcuts([str(root / link_path)])
+            roots = [(str(root), 2)]
+            links = scoped_shortcuts(read_shortcuts([str(root / link_path)]), roots)
             self.assertEqual(len(links), 1)
-            return discover([(str(root), 2)], windows=lambda _: WindowsSources(shortcuts=links))
+            self.assertEqual(path_key(links[0].target), path_key(root / relative))
+            return discover(roots, windows=lambda _: WindowsSources(shortcuts=links))
 
         shortcut(old)
         self.inventory.accept(self.inventory.choices(scan(old)))
+        self.assertEqual(len(self.inventory.groups()), 1)
         old.rename(new)
         preview = self.maintenance.relocate_preview(str(old), str(new))
         self.maintenance.relocate(str(old), str(new), preview["token"])
