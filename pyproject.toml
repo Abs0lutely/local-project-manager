@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "local-project-manager"
+version = "0.1.0"
+description = "A local inventory and launcher for software and development projects across drives"
+readme = "README.md"
+requires-python = ">=3.10"
+license = {file = "LICENSE"}
+dependencies = []
+
+[project.scripts]
+lpm = "local_project_manager.cli:main"
+
+[project.gui-scripts]
+lpm-gui = "local_project_manager.gui:main"
+
+[tool.setuptools.packages.find]
+include = ["local_project_manager*"]
