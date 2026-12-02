@@ -30,6 +30,7 @@ SKIP_DIRS = {
 }
 APP_SUFFIXES = (".exe", ".lnk", ".appimage")
 SOLUTION_SUFFIXES = (".sln", ".slnx", ".csproj")
+SCRIPT_SUFFIXES = (".bat", ".cmd", ".ps1")
 IGNORED_APP_NAMES = {
     "uninstall", "uninstaller", "setup", "install", "installer",
     "update", "updater", "maintenancetool", "crashreporter", "crashpad_handler",
@@ -48,6 +49,19 @@ class ScanReport:
     errors: list[str] = field(default_factory=list)
     canceled: bool = False
     added: int = 0
+    observations: dict[str, DirectoryObservation] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class DirectoryObservation:
+    path: str
+    names: frozenset[str]
+    apps: tuple[Candidate, ...]
+    scripts: tuple[str, ...]
+    git: bool
+    markers: tuple[str, ...]
+    configs: tuple[str, ...]
+    explicit: bool
 
 
 def project_kind(names: set[str]) -> str | None:
@@ -98,11 +112,15 @@ def manual_candidate(path: str, kind: str | None = None, name: str | None = None
 
 
 def app_candidate(item: os.DirEntry) -> Candidate | None:
-    path = Path(item.path)
+    return executable_candidate(Path(item.path))
+
+
+def executable_candidate(path: Path) -> Candidate | None:
     if path.suffix.casefold() not in APP_SUFFIXES:
         return None
     stem = path.stem.casefold()
-    if stem in IGNORED_APP_NAMES or stem.startswith(IGNORED_APP_PREFIXES):
+    if (stem in IGNORED_APP_NAMES or stem.startswith(IGNORED_APP_PREFIXES)
+            or stem.endswith(("setup", "uninstall", "updateagent"))):
         return None
     if re.search(r"(?:^|[-_ .])(setup|installer|uninstall|updater|crashreporter)(?:$|[-_ .])", stem):
         return None
@@ -122,6 +140,7 @@ def scan(
     *,
     cancel: threading.Event | None = None,
     progress: Callable[[int, int, str], None] | None = None,
+    observe: bool = False,
 ) -> ScanReport:
     report = ScanReport()
     found: dict[str, Candidate] = {}
@@ -177,6 +196,9 @@ def scan(
             files = {}
             subdirectories = []
             git = False
+            names = frozenset(item.name.casefold() for item in items) if observe else frozenset()
+            environment = bool(names & {"conda-meta", "pyvenv.cfg"})
+            scripts = []
             for item in items:
                 if cancel is not None and cancel.is_set():
                     report.canceled = True
@@ -194,9 +216,11 @@ def scan(
                             with open(item.path, "rb") as pointer:
                                 git = pointer.read(512).startswith(b"gitdir: ")
                     elif item.is_dir(follow_symlinks=False):
-                        if remaining and not is_link(item):
+                        if remaining and not environment and not is_link(item):
                             subdirectories.append(item.path)
-                    elif (not git_only and (name in PROJECT_MARKERS or name in CONFIG_MARKERS
+                    elif observe and name.endswith(SCRIPT_SUFFIXES) and not is_link(item):
+                        scripts.append(item.path)
+                    elif ((observe or not git_only) and (name in PROJECT_MARKERS or name in CONFIG_MARKERS
                                             or name.endswith(SOLUTION_SUFFIXES + APP_SUFFIXES))
                           and item.is_file(follow_symlinks=False) and not is_link(item)):
                         files[name] = item
@@ -216,6 +240,14 @@ def scan(
                     if not recognized:
                         markers.remove(marker)
                         configs.add(marker)
+            if observe:
+                apps = tuple(candidate for item in files.values() if (candidate := app_candidate(item)) is not None)
+                previous = report.observations.get(directory_key)
+                if apps or git or markers or configs or scripts or environment or names & {"webui.py", "server.py", "app.py", "main.py", "launch.py"}:
+                    report.observations[directory_key] = DirectoryObservation(
+                        current, names, apps, tuple(scripts), git, tuple(sorted(markers)), tuple(sorted(configs)),
+                        explicit or bool(previous and previous.explicit),
+                    )
             if git:
                 record(Candidate(current, "git", name), "Git 仓库（.git）")
             elif not git_only and markers:

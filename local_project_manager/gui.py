@@ -20,7 +20,9 @@ from urllib.parse import parse_qs, urlsplit
 
 from local_project_manager import operations
 from local_project_manager.catalog import Catalog, KIND_LABELS, path_key, tags_from
-from local_project_manager.discovery import DEFAULT_DEPTH, manual_candidate, scan
+from local_project_manager.discovery import DEFAULT_DEPTH, manual_candidate
+from local_project_manager.grouping import discover, explain
+from local_project_manager.inventory import Inventory
 
 ASSETS = {
     "/": ("index.html", "text/html; charset=utf-8"),
@@ -34,6 +36,7 @@ class DesktopServer(ThreadingHTTPServer):
     def __init__(self, catalog: Catalog):
         super().__init__(("127.0.0.1", 0), DesktopRequest)
         self.catalog = catalog
+        self.inventory = Inventory(catalog)
         self.origin = f"http://127.0.0.1:{self.server_port}"
         self.token = secrets.token_urlsafe(24)
         self.url = f"{self.origin}/#{self.token}"
@@ -44,10 +47,31 @@ class DesktopServer(ThreadingHTTPServer):
 
     def state(self):
         entries = [dict(asdict(entry), location=entry.location) for entry in self.catalog.list()]
+        items = [{key: value for key, value in item.items() if key not in ("launchers", "members", "records")}
+                 for item in self.inventory.list()]
         return {
-            "entries": entries, "roots": self.catalog.roots(), "drives": operations.local_drives(),
-            "kinds": KIND_LABELS, "defaultDepth": DEFAULT_DEPTH,
+            "entries": entries, "items": items, "roots": self.catalog.roots(), "drives": operations.local_drives(),
+            "kinds": {**KIND_LABELS, "package": "整合包", "tool": "开发工具"}, "defaultDepth": DEFAULT_DEPTH,
         }
+
+    def item(self, key):
+        item = next((item for item in self.inventory.list() if item["key"] == key), None)
+        if item is None:
+            raise ValueError("找不到这条软件或项目记录。")
+        return item
+
+    def inventory_action(self, data):
+        action = data["action"]
+        if action == "undo":
+            self.inventory.undo()
+        elif action == "launch":
+            item = self.item(data["key"])
+            launcher = next((link for link in item["launchers"] if link["path"] == data["path"]), None)
+            if launcher is None:
+                raise ValueError("找不到这条启动入口。")
+            operations.launch_discovered(launcher)
+        else:
+            self.inventory.change(action, key=data.get("key", ""), entry_id=data.get("id"), value=data.get("value"))
 
     def roots(self, data):
         action = data["action"]
@@ -101,42 +125,65 @@ class DesktopServer(ThreadingHTTPServer):
                     raise ValueError("请选择一个扫描位置。")
                 self.cancel_scan.clear()
                 self.scan_state = {"phase": "running", "directories": 0, "found": 0, "path": ""}
-                threading.Thread(target=self.scan_worker, args=(roots,), daemon=True).start()
+                threading.Thread(target=self.scan_worker, args=(roots, data.get("organize", False)), daemon=True).start()
             elif action == "cancel" and phase == "running":
                 self.cancel_scan.set()
             elif action == "discard" and phase == "review":
                 self.scan_report = None
                 self.scan_state = {"phase": "idle"}
             elif action == "save" and phase == "review":
+                if data.get("preview") != self.scan_state["preview"]:
+                    raise ValueError("扫描预览已过期，请刷新后重试。")
                 selected = set(data["selected"])
-                added = self.catalog.discover([
-                    item for index, item in enumerate(self.scan_report.candidates) if index in selected
-                ])
+                ignored = set(data.get("ignored", []))
+                options = self.scan_report
+                if ignored & selected or not (selected | ignored) <= set(range(len(options["rows"]))):
+                    raise ValueError("请使用当前扫描预览的候选项。")
+                if options["organize"]:
+                    added = self.inventory.apply(options["organize"], [options["rows"][index]["id"] for index in selected],
+                                                 kept=[options["rows"][index]["id"] for index in ignored])
+                else:
+                    added = self.inventory.accept([options["rows"][index] for index in selected],
+                                                  ignored=[options["rows"][index]["key"] for index in ignored])
                 self.scan_report = None
-                self.scan_state = {"phase": "saved", "added": added}
+                self.scan_state = {"phase": "saved", "added": added, "organize": bool(options["organize"])}
             return self.scan_state
 
-    def scan_worker(self, roots):
+    def scan_worker(self, roots, organize):
         def progress(directories, found, path):
             with self.scan_lock:
                 self.scan_state = {"phase": "running", "directories": directories, "found": found, "path": path}
 
         try:
-            report = scan(roots, cancel=self.cancel_scan, progress=progress)
-            report.candidates = self.catalog.unregistered(report.candidates) if not report.canceled else []
+            result = discover(roots, cancel=self.cancel_scan, progress=progress)
+            report = result.scan
+            preview = self.inventory.organize(result) if organize and not report.canceled else None
+            options = (preview["changes"] if preview is not None else self.inventory.choices(result)) if not report.canceled else []
             with self.scan_lock:
                 if report.canceled or self.cancel_scan.is_set():
                     self.scan_state = {"phase": "canceled"}
                     return
-                rows = [
-                    dict(asdict(item), index=index, evidence=report.evidence[item.path],
-                         uncertain=item.path in report.uncertain)
-                    for index, item in enumerate(report.candidates)
-                ]
-                self.scan_report = report if rows else None
+                rows = []
+                for index, item in enumerate(options):
+                    group = item.get("group", item)
+                    rows.append({
+                        "index": index, "name": item["name"], "path": item["path"] if organize else item["root"],
+                        "kind": group.get("kind", "folder"),
+                        "uncertain": organize or group["uncertain"] or bool(item.get("update")),
+                        "evidence": item["reason"], "action": item.get("action"),
+                        "members": item["members"], "launchers": group.get("launchers", []),
+                        "parent": group.get("parent"),
+                        "update": bool(item.get("update")),
+                        "key": group.get("key"),
+                        "canonical": item.get("canonical", {}).get("root"),
+                    })
+                self.scan_report = {"rows": options, "organize": preview} if rows else None
                 self.scan_state = {
                     "phase": "review" if rows else "empty", "directories": report.directories,
                     "inaccessible": report.inaccessible, "errors": report.errors, "candidates": rows,
+                    "preview": secrets.token_urlsafe(12), "organize": organize,
+                    "excluded": [asdict(item) for item in sorted(result.excluded, key=lambda item: not item.active)[:100]],
+                    "excludedCount": len(result.excluded),
                 }
         except (OSError, sqlite3.Error, ValueError) as error:
             with self.scan_lock:
@@ -183,6 +230,16 @@ class DesktopRequest(BaseHTTPRequestHandler):
             elif url.path == "/api/entry":
                 entry = self.server.catalog.get(int(parse_qs(url.query)["id"][0]))
                 self.json_response({"available": entry.available})
+            elif url.path == "/api/item":
+                self.json_response(self.server.item(parse_qs(url.query)["key"][0]))
+            elif url.path == "/api/removed":
+                self.json_response(self.server.inventory.removed())
+            elif url.path == "/api/explain":
+                path = parse_qs(url.query)["path"][0]
+                ignored = {row["path"] for row in self.server.inventory.excluded()}
+                result = ({"path": path, "reason": "已手动忽略。", "ignored": True} if path_key(path) in ignored
+                          else explain(path, self.server.catalog.roots(), self.server.inventory.groups()))
+                self.json_response(result)
             else:
                 self.json_response({"error": "页面不存在。"}, 404)
         except (OSError, sqlite3.Error, ValueError, KeyError) as error:
@@ -203,6 +260,8 @@ class DesktopRequest(BaseHTTPRequestHandler):
                 value = self.server.act(data)
             elif path == "/api/roots":
                 value = self.server.roots(data)
+            elif path == "/api/inventory":
+                value = self.server.inventory_action(data)
             elif path.startswith("/api/scan/"):
                 value = self.server.scan_action(path.rsplit("/", 1)[-1], data)
             elif path == "/api/quit":
