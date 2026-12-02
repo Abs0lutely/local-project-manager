@@ -1,0 +1,88 @@
+name: Verify and package
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s tests -v
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Test the catalog and the desktop
+        env:
+          LPM_RUN_GUI_TESTS: '1'
+        run: python -m unittest discover -s tests -v
+      - name: Build Windows executables
+        run: |
+          python -m pip install pyinstaller==6.22.3
+          python -m PyInstaller --noconfirm --onefile --windowed --paths . --name LocalProjectManager local_project_manager/desktop.pyw
+          python -m PyInstaller --noconfirm --onefile --console --paths . --name lpm local_project_manager/__main__.py
+      - name: Smoke test the packaged programs
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:LOCAL_PROJECT_MANAGER_DATA = Join-Path $env:RUNNER_TEMP 'lpm-smoke'
+          New-Item -ItemType Directory fixture | Out-Null
+          New-Item -ItemType File fixture/Example.exe | Out-Null
+          & "./dist/lpm.exe" --version
+          if ($LASTEXITCODE -ne 0) { throw 'CLI failed to start' }
+          & "./dist/lpm.exe" scan fixture --depth 0
+          if ($LASTEXITCODE -ne 0) { throw 'Packaged scan failed' }
+          $entries = & "./dist/lpm.exe" list --json | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $entries.name -ne 'Example') { throw 'Packaged catalog failed' }
+          $desktop = Start-Process -FilePath "$PWD/dist/LocalProjectManager.exe" -PassThru
+          try {
+            Start-Sleep -Seconds 5
+            if ($desktop.HasExited) { throw "Packaged desktop exited with code $($desktop.ExitCode)" }
+          } finally {
+            if (-not $desktop.HasExited) { taskkill /F /T /PID $desktop.Id | Out-Null }
+          }
+      - name: Archive the portable package
+        run: |
+          Copy-Item README.md, LICENSE -Destination dist
+          Compress-Archive -Path dist/* -DestinationPath LocalProjectManager-windows-x64.zip
+          $hash = (Get-FileHash LocalProjectManager-windows-x64.zip -Algorithm SHA256).Hash.ToLower()
+          "$hash  LocalProjectManager-windows-x64.zip" | Set-Content -Encoding ascii SHA256SUMS.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-x64
+          path: |
+            LocalProjectManager-windows-x64.zip
+            SHA256SUMS.txt
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: windows-x64
+      - name: Publish the verified release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "盘点 $GITHUB_REF_NAME" \
+            --notes 'Windows x64 便携版。解压后双击 LocalProjectManager.exe，命令行使用 lpm.exe。桌面界面与 CLI 共用本地台账。' \
+            LocalProjectManager-windows-x64.zip SHA256SUMS.txt
