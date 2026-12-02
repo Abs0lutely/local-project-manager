@@ -94,6 +94,45 @@ def read_install(item, roots: list[tuple[str, int]]) -> Installed | None:
     return Installed(name, normalize(folder), str(value("Publisher")).strip(), normalize(icon) if icon else "")
 
 
+def long_windows_path(path: Path) -> Path:
+    from ctypes import create_unicode_buffer, windll
+
+    # Expand 8.3 names without resolving a junction to a different directory tree.
+    get_long = windll.kernel32.GetLongPathNameW
+    length = get_long(str(path), None, 0)
+    if not length:
+        return path
+    output = create_unicode_buffer(length)
+    return Path(output.value) if 0 < get_long(str(path), output, length) < length else path
+
+
+def scoped_shortcuts(links: list[Shortcut], roots: list[tuple[str, int]]) -> list[Shortcut]:
+    if not links:
+        return []
+    local_roots = [Path(normalize(root)) for root, _ in roots]
+    aliases = [(root, long_windows_path(root)) for root in local_roots]
+
+    def local_path(value):
+        path = Path(value)
+        if not path.is_absolute():
+            return None
+        for root in local_roots:
+            if path.is_relative_to(root) and "~" not in str(path.relative_to(root)):
+                return value
+        long = long_windows_path(path)
+        for root, expanded in aliases:
+            if long.is_relative_to(expanded):
+                return str(root / long.relative_to(expanded))
+        return None
+
+    scoped = []
+    for link in links:
+        if target := local_path(link.target):
+            scoped.append(Shortcut(local_path(link.path) or link.path, target, link.arguments,
+                                   local_path(link.cwd) or link.cwd))
+    return scoped
+
+
 def read_shortcuts(paths: list[str], *, shell_folders=False) -> list[Shortcut]:
     if os.name != "nt" or not (powershell := shutil.which("powershell.exe")):
         return []
@@ -146,8 +185,7 @@ def sources(roots: list[tuple[str, int]], shortcuts: list[str]) -> WindowsSource
             active[normalize(path)].append(name)
     errors = []
     try:
-        links = [link for link in read_shortcuts(shortcuts, shell_folders=True)
-                 if in_scope(link.target, roots)]
+        links = scoped_shortcuts(read_shortcuts(shortcuts, shell_folders=True), roots)
     except (OSError, ValueError, subprocess.TimeoutExpired):
         links = []
         errors.append("读取 Windows 快捷方式失败，已继续使用磁盘候选。")
