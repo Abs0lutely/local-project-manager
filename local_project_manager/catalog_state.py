@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import errno
 import json
+import os
+import shutil
 import sqlite3
 from contextlib import closing
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from local_project_manager.catalog import KINDS, normalize, path_key
 from local_project_manager.inventory import DEPENDENT_COLUMNS, SNAPSHOT_COLUMNS
@@ -50,22 +54,45 @@ def backup_file(catalog, filename):
     path = Path(normalize(filename))
     live = catalog.file.resolve()
     reserved = {live, *(live.with_name(live.name + suffix) for suffix in ("-wal", "-shm", "-journal"))}
-    if path.resolve() in reserved or (path.is_file() and any(other.is_file() and path.samefile(other) for other in reserved)):
+    try:
+        resolved = path.resolve()
+    except RuntimeError as error:
+        raise ValueError("无法解析备份路径。") from error
+    if resolved in reserved or (path.is_file() and any(other.is_file() and path.samefile(other) for other in reserved)):
         raise ValueError("请选择台账数据库之外的备份文件。")
     return path
 
 
 def write_backup(catalog, path):
-    with path.open("xb"):
-        pass
-    try:
-        with catalog.connect() as source, closing(sqlite3.connect(path)) as target:
+    if os.path.lexists(path):
+        raise FileExistsError(f"备份文件已存在：{path}")
+    with TemporaryDirectory(prefix=".lpm-backup-", dir=path.parent) as temporary:
+        staging = Path(temporary) / "backup.sqlite3"
+        os.close(os.open(staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+        with catalog.connect() as source, closing(sqlite3.connect(staging)) as target:
             source.backup(target)
+            target.execute("PRAGMA journal_mode=DELETE")
             target.execute(f"PRAGMA application_id={BACKUP_ID}")
             target.execute(f"PRAGMA user_version={BACKUP_VERSION}")
-    except BaseException:
-        path.unlink(missing_ok=True)
-        raise
+        if os.name == "nt":
+            # Windows rename publishes the file without replacing an existing destination.
+            staging.rename(path)
+            return
+        try:
+            os.link(staging, path)
+        except OSError as error:
+            if error.errno not in {errno.EPERM, errno.EOPNOTSUPP, errno.ENOSYS, errno.EXDEV}:
+                raise
+            # Some removable volumes cannot hard-link. Exclusive creation still prevents overwrites.
+            descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            try:
+                with os.fdopen(descriptor, "wb") as output, staging.open("rb") as backup:
+                    shutil.copyfileobj(backup, output)
+                    output.flush()
+                    os.fsync(output.fileno())
+            except BaseException:
+                path.unlink(missing_ok=True)
+                raise
 
 
 def read_backup(catalog, filename):
@@ -89,44 +116,86 @@ def read_backup(catalog, filename):
     return path, state
 
 
-def validate_state(state):
-    def json_list(raw, kind):
-        values = json.loads(raw)
-        if not isinstance(values, list) or not all(isinstance(value, kind) for value in values):
-            raise ValueError("Invalid list")
-        return values
+ROW_TYPES = {
+    "entries": (int, str, str, str, str, str, str, int, str, str, int),
+    "roots": (str, str, int),
+    "inventory_groups": (str, str),
+    "inventory_members": (int, str),
+    "inventory_decisions": (str, str),
+    "item_work_actions": (int, int, str, str, str, str, str),
+    "item_location_role": (str, str, str),
+    "scan_baselines": (str, str),
+    "item_purpose": (str, str),
+    "inventory_undo": (int, str, str),
+}
 
-    for _, key, path, kind, name, tags, notes, favorite, command, source, hidden in state["entries"]:
-        if (not Path(path).is_absolute() or key != path_key(path) or kind not in KINDS or favorite not in (0, 1)
-                or hidden not in (0, 1) or not all(isinstance(text, str) for text in (name, notes, source))):
-            raise ValueError("Invalid entry")
-        json_list(tags, str)
-        json_list(command, str)
+
+def verify(condition):
+    if not condition:
+        raise ValueError("Invalid catalog data")
+
+
+def typed_list(values, kind):
+    verify(isinstance(values, list) and all(isinstance(value, kind) for value in values))
+    return values
+
+
+def fields_of_type(values, names, kind):
+    verify(isinstance(values, dict) and all(isinstance(values[name], kind) for name in names))
+
+
+def validate_group(key, group):
+    fields_of_type(group, ("key", "root", "kind", "name", "reason"), str)
+    fields_of_type(group, ("parent",), (str, type(None)))
+    verify(isinstance(group.get("merged_into"), (str, type(None))))
+    fields_of_type(group, ("entry_id",), int)
+    fields_of_type(group, ("directory_owner",), bool)
+    verify(Path(group["root"]).is_absolute() and key == group["key"] == path_key(group["root"]))
+    anchor = group["anchor"]
+    fields_of_type(anchor, ("kind", "name", "path"), str)
+    verify(Path(anchor["path"]).is_absolute() and anchor["kind"] in KINDS)
+    for launcher in typed_list(group["launchers"], dict):
+        fields_of_type(launcher, ("path", "label", "target", "arguments", "cwd"), str)
+    for member in typed_list(group["members"], dict):
+        fields_of_type(member, ("path", "reason"), str)
+        typed_list(member["active"], str)
+
+
+def validate_state(state):
+    for table, rows in state.items():
+        expected = ROW_TYPES[table]
+        for row in typed_list(rows, list):
+            verify(len(row) == len(expected) and all(type(value) is kind for value, kind in zip(row, expected)))
+
+    for _, key, path, kind, _, tags, _, favorite, command, _, hidden in state["entries"]:
+        verify(Path(path).is_absolute() and key == path_key(path) and kind in KINDS
+               and favorite in (0, 1) and hidden in (0, 1))
+        typed_list(json.loads(tags), str)
+        typed_list(json.loads(command), str)
     for key, path, depth in state["roots"]:
-        if not Path(path).is_absolute() or key != path_key(path) or not isinstance(depth, int) or not 0 <= depth <= 32:
-            raise ValueError("Invalid root")
-    for _, _, _, _, _, arguments, _ in state["item_work_actions"]:
-        json_list(arguments, str)
+        verify(Path(path).is_absolute() and key == path_key(path) and 0 <= depth <= 32)
+    for _, _, _, _, _, arguments, _ in state.get("item_work_actions", ()):
+        typed_list(json.loads(arguments), str)
     for key, raw in state["inventory_groups"]:
-        group = json.loads(raw)
-        if key != group["key"] or key != path_key(group["root"]):
-            raise ValueError("Invalid group")
-        for field in ("anchor", "kind", "name", "reason", "parent", "entry_id", "directory_owner"):
-            group[field]
-        for launcher in group["launchers"]:
-            if not all(isinstance(launcher[field], str) for field in ("path", "label", "target", "arguments", "cwd")):
-                raise ValueError("Invalid launcher")
-        for member in group["members"]:
-            if not isinstance(member["path"], str) or not isinstance(member["reason"], str) or not isinstance(member["active"], list):
-                raise ValueError("Invalid member")
-    for _, raw in state["item_purpose"]:
-        for source in json_list(raw, dict):
-            if not all(isinstance(source[field], str) for field in ("path", "text", "label")):
-                raise ValueError("Invalid purpose source")
-    for _, raw in state["scan_baselines"]:
-        for observed in json.loads(raw).values():
-            for field in ("path", "launchers", "identity", "kind"):
-                observed[field]
-    for _, _, raw in state["inventory_undo"]:
-        if not SNAPSHOT_COLUMNS.keys() <= json.loads(raw).keys():
-            raise ValueError("Invalid undo snapshot")
+        validate_group(key, json.loads(raw))
+    for _, raw in state.get("item_purpose", ()):
+        for source in typed_list(json.loads(raw), dict):
+            fields_of_type(source, ("path", "text", "label"), str)
+    for key, raw in state.get("scan_baselines", ()):
+        profile, root, depth = json.loads(key)
+        verify(isinstance(profile, str) and isinstance(root, str) and Path(root).is_absolute()
+               and isinstance(depth, int) and 0 <= depth <= 32)
+        baseline = json.loads(raw)
+        verify(isinstance(baseline, dict))
+        for observed in baseline.values():
+            fields_of_type(observed, ("path", "kind"), str)
+            typed_list(observed["launchers"], str)
+            if observed["identity"] is not None:
+                verify(len(typed_list(observed["identity"], int)) == 2)
+            # Some early records used only the group path as their anchor.
+            verify(isinstance(observed.get("anchor", observed["path"]), str))
+    for _, _, raw in state.get("inventory_undo", ()):
+        snapshot = json.loads(raw)
+        verify(isinstance(snapshot, dict) and SNAPSHOT_COLUMNS.keys() <= snapshot.keys()
+               and snapshot.keys() <= SNAPSHOT_COLUMNS.keys() | DEPENDENT_COLUMNS.keys())
+        validate_state(snapshot)

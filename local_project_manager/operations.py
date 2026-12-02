@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 from local_project_manager.catalog import Entry
+from local_project_manager.inventory import Inventory
 from local_project_manager.windows_sources import version_metadata
 
 
@@ -95,16 +96,19 @@ def argv_for(program: str, args: list[str] | tuple[str, ...], cwd: Path) -> list
     return [executable, *args]
 
 
-def launch(entry: Entry, *, wait=False, desktop=False) -> int | None:
+def launch(entry: Entry, *, catalog=None, wait=False, desktop=False) -> int | None:
     _require_path(entry)
     if entry.command:
         argv = argv_for(entry.command[0], entry.command[1:], entry.directory)
     elif entry.kind == "app":
-        if os.name == "nt" and Path(entry.path).suffix.casefold() == ".lnk":
-            if wait:
-                raise ValueError("快捷方式不支持等待进程退出。")
-            os.startfile(entry.path, cwd=str(entry.directory))
-            return None
+        if Path(entry.path).suffix.casefold() == ".lnk":
+            if catalog is not None and Inventory(catalog, readonly=True).shortcut_needs_review(entry):
+                raise ValueError("请先在系统中更新快捷方式，再复扫确认启动入口。")
+            if os.name == "nt":
+                if wait:
+                    raise ValueError("快捷方式不支持等待进程退出。")
+                os.startfile(entry.path, cwd=str(entry.directory))
+                return None
         argv = [entry.path]
     else:
         raise ValueError("请先为这个项目设置启动命令。")

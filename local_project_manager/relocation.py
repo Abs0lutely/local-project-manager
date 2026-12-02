@@ -27,13 +27,17 @@ class Relocation:
         self.old, self.new = (Path(normalize(value)) for value in (old, new))
         if not self.new.is_dir():
             raise ValueError("请选择可访问的目标目录。")
-        real_old, real_new = self.old.resolve(), self.new.resolve()
+        try:
+            real_old, self.real_new = self.old.resolve(), self.new.resolve()
+        except RuntimeError as error:
+            raise ValueError("无法解析源目录或目标目录。") from error
         if (self.new.is_relative_to(self.old) or self.old.is_relative_to(self.new)
-                or real_new.is_relative_to(real_old) or real_old.is_relative_to(real_new)):
+                or self.real_new.is_relative_to(real_old) or real_old.is_relative_to(self.real_new)):
             raise ValueError("源目录与目标目录必须是互不包含的两个位置。")
         self.changes = {}
         self.warnings = set()
         self.conflicts = []
+        self.required = {}
 
     def path(self, value, *, key=False):
         if not value:
@@ -47,14 +51,28 @@ class Relocation:
         destination = self.new / path.relative_to(self.old)
         return path_key(destination) if key else str(destination)
 
-    def report_path(self, table, value, expected=None):
+    def report_path(self, table, value, expected=None, *, required=False):
         new = self.path(value)
-        if new != value:
-            detail = {"table": table, "before": value, "after": new}
-            if expected:
-                status = path_status(new)
-                detail["status"] = "ready" if status == expected else status
-            self.changes[table, value, new] = detail
+        if new == value:
+            return new
+        detail = {"table": table, "before": value, "after": new}
+        if expected:
+            status = path_status(new)
+            if status == expected:
+                try:
+                    status = "ready" if Path(new).resolve().is_relative_to(self.real_new) else "outside"
+                except (OSError, RuntimeError):
+                    status = "unreadable"
+            detail["status"] = status
+            if required:
+                self.required[table, new] = status
+                if status in ("file", "directory", "outside", "unreadable"):
+                    self.conflicts.append({"table": table, "path": new, "reason": status})
+                elif status == "missing" and path_status(value) == expected:
+                    self.conflicts.append({"table": table, "path": new, "reason": "missing"})
+            if status != "ready":
+                self.warnings.add("部分目标路径不可用或类型不匹配，请核对迁移预览。")
+        self.changes[table, value, new] = detail
         return new
 
     def references_old(self, value):
@@ -83,16 +101,19 @@ class Relocation:
         group = json.loads(raw)
         before = encode(group)
         root = group["root"]
-        group["root"] = self.report_path("inventory_groups", root)
+        anchor = group["anchor"]
+        expected = "file" if anchor["kind"] == "app" and path_key(anchor["path"]) == key else "directory"
+        group["root"] = self.report_path("inventory_groups", root, expected,
+                                         required=group["entry_id"] in self.visible)
         group["key"] = self.path(key, key=True)
         for field in ("parent", "merged_into"):
             if field in group:
                 group[field] = self.path(group[field], key=True)
-        anchor = group["anchor"]
         anchor["path"] = self.report_path("inventory_groups", anchor["path"])
         for launcher in group["launchers"]:
             paths = [launcher[field] for field in ("path", "target", "cwd")]
-            updated = [self.report_path("launchers", path) for path in paths]
+            updated = [self.report_path("launchers", path, expected)
+                       for path, expected in zip(paths, ("file", "file", "directory"))]
             if paths != updated and Path(launcher["path"]).suffix.casefold() == ".lnk":
                 launcher["needs_review"] = True
                 self.warnings.add("快捷方式需要在系统中更新，随后复扫确认启动入口。")
@@ -117,7 +138,7 @@ class Relocation:
         updated_paths = {}
         for source, item in paths.items():
             new_key = self.path(source, key=True)
-            updated = dict(item, path=self.path(item["path"]), anchor=self.path(item["anchor"]),
+            updated = dict(item, path=self.path(item["path"]), anchor=self.path(item.get("anchor", item["path"])),
                            launchers=sorted(self.path(path) for path in item["launchers"]))
             if new_key != source:
                 # The destination can be a copy on another volume with new filesystem identities.
@@ -131,11 +152,15 @@ class Relocation:
 
     def transform(self, table, row):
         if table == "entries":
-            if (path := self.report_path(table, row[2], "file" if row[3] == "app" else "directory")) != row[2]:
+            expected = "file" if row[3] == "app" else "directory"
+            path = self.report_path(table, row[2], expected, required=not row[-1])
+            if path != row[2]:
+                if expected == "file" and Path(path).suffix.casefold() == ".lnk":
+                    self.warnings.add("请核对迁移后的快捷方式是否仍指向预期程序。")
                 row[1:3] = [path_key(path), path]
             row[8] = self.arguments("commands", row[8])
         elif table == "roots":
-            if (path := self.report_path(table, row[1], "directory")) != row[1]:
+            if (path := self.report_path(table, row[1], "directory", required=True)) != row[1]:
                 row[:2] = [path_key(path), path]
         elif table == "inventory_groups":
             return self.group(*row)
@@ -160,6 +185,7 @@ class Relocation:
         return row
 
     def plan(self, state):
+        self.visible = {row[0] for row in state["entries"] if not row[-1]}
         changed = {}
         counts = {}
         for table, rows in state.items():
@@ -171,6 +197,12 @@ class Relocation:
             if table in ROW_KEYS:
                 keys = Counter(tuple(row[column] for column in ROW_KEYS[table]) for row in updated)
                 self.conflicts.extend({"table": table, "path": key[-1]} for key, count in keys.items() if count > 1)
+        if self.required and "ready" not in self.required.values() and not self.conflicts:
+            self.conflicts.append({"table": "entries", "path": str(self.new), "reason": "no-targets"})
+        if changed and state["inventory_undo"]:
+            changed["inventory_undo"] = []
+            counts["inventory_undo"] = len(state["inventory_undo"])
+            self.warnings.add("迁移后将清除旧整理的撤销记录，迁移前的完整台账仍可从恢复点找回。")
         plan = {"old": str(self.old), "new": str(self.new), "old_status": path_status(self.old),
                 "counts": counts, "changes": sorted(self.changes.values(), key=lambda row: (row["table"], row["before"])),
                 "conflicts": self.conflicts, "warnings": sorted(self.warnings)}

@@ -54,9 +54,24 @@ GUI 中对应的「启动程序」是 **cmd.exe**，参数依次填 **/c**、**n
 
 可以给扫描加 **--profile apps**、**--profile projects** 或 **--profile archives**，并用 **--changes** 查看复扫差异。软件预设最多遍历三层，归档预设最多五层，其他预设按所选深度遍历。**lpm status ID --details --json** 输出本地 Git 详情。
 
+## 空间、备份与迁移
+
+条目详情中的「空间与清理预览」会显示文件逻辑大小、模型和环境文件，以及需要核对的共享路径和可能的个人数据。预览可帮助你在系统设置中核对已安装的软件。
+
+「备份与迁移」可新建完整 SQLite 备份、预览恢复和批量更新目录路径。备份包含隐藏记录、分组、扫描位置和工作入口。恢复会替换当前台账。文件移到新位置后，可先预览路径迁移，再确认更新台账。两项操作在写入前都会新建恢复点。
+
+~~~powershell
+.\.venv\Scripts\lpm.exe cleanup 3
+.\.venv\Scripts\lpm.exe backup 'D:\Backups\inventory.sqlite3'
+.\.venv\Scripts\lpm.exe restore 'D:\Backups\inventory.sqlite3'
+.\.venv\Scripts\lpm.exe relocate 'D:\old-projects' 'E:\projects'
+~~~
+
+`restore` 和 `relocate` 默认预览。核对结果后，使用原参数并加 `--apply <确认码>`。台账、备份内容或目标状态变化后，重新生成预览。加 `--json` 可查看适合脚本读取的结果。
+
 ## 数据与备份
 
-Windows 数据库默认位于 **%LOCALAPPDATA%\LocalProjectManager\catalog.sqlite3**。**lpm data-dir** 可以显示实际目录，**LOCAL_PROJECT_MANAGER_DATA** 环境变量可以指定其他数据目录。关闭程序后可备份 SQLite 文件来保留扫描位置和全部条目。图形界面的「导出台账」和 **lpm list --json** 都能生成可读的记录清单。扫描、搜索和台账存储在本机完成。
+Windows 数据库默认位于 **%LOCALAPPDATA%\LocalProjectManager\catalog.sqlite3**。**lpm data-dir** 可以显示实际目录，**LOCAL_PROJECT_MANAGER_DATA** 环境变量可以指定其他数据目录。可以从桌面界面或 CLI 创建完整备份。也可以在程序退出后复制 SQLite 台账。图形界面的「导出台账」和 **lpm list --json** 都能生成可读的记录清单。扫描、搜索和台账存储在本机完成。
 
 ## 从源码运行
 
