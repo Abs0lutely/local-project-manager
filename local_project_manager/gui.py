@@ -20,9 +20,11 @@ from urllib.parse import parse_qs, urlsplit
 
 from local_project_manager import operations
 from local_project_manager.catalog import Catalog, KIND_LABELS, path_key, tags_from
+from local_project_manager.daily import Daily, PURPOSE_TERMS
 from local_project_manager.discovery import DEFAULT_DEPTH, manual_candidate
-from local_project_manager.grouping import discover, explain
+from local_project_manager.grouping import PROFILES, discover, explain
 from local_project_manager.inventory import Inventory
+from local_project_manager.windows_sources import version_metadata
 
 ASSETS = {
     "/": ("index.html", "text/html; charset=utf-8"),
@@ -37,6 +39,7 @@ class DesktopServer(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", 0), DesktopRequest)
         self.catalog = catalog
         self.inventory = Inventory(catalog)
+        self.daily = Daily(catalog)
         self.origin = f"http://127.0.0.1:{self.server_port}"
         self.token = secrets.token_urlsafe(24)
         self.url = f"{self.origin}/#{self.token}"
@@ -48,17 +51,65 @@ class DesktopServer(ThreadingHTTPServer):
     def state(self):
         entries = [dict(asdict(entry), location=entry.location) for entry in self.catalog.list()]
         items = [{key: value for key, value in item.items() if key not in ("launchers", "members", "records")}
-                 for item in self.inventory.list()]
+                 for item in self.daily.enrich(self.inventory.list())]
         return {
             "entries": entries, "items": items, "roots": self.catalog.roots(), "drives": operations.local_drives(),
-            "kinds": {**KIND_LABELS, "package": "整合包", "tool": "开发工具"}, "defaultDepth": DEFAULT_DEPTH,
+            "kinds": {**KIND_LABELS, "package": "整合包", "tool": "开发工具",
+                      "archive": "归档", "resource": "资源"}, "defaultDepth": DEFAULT_DEPTH,
+            "profiles": PROFILES, "purposeTerms": PURPOSE_TERMS,
         }
 
     def item(self, key):
-        item = next((item for item in self.inventory.list() if item["key"] == key), None)
+        items = self.daily.enrich(self.inventory.list(), details=True)
+        item = next((item for item in items if item["key"] == key), None)
         if item is None:
             raise ValueError("找不到这条软件或项目记录。")
         return item
+
+    def daily_action(self, data):
+        action = data["action"]
+        if action == "index":
+            return {"indexed": self.daily.index(self.inventory.list(), version_metadata)}
+        item = self.item(data["key"])
+        if action == "location":
+            self.daily.set_role(item, data["path"], data["role"])
+            return None
+        if action == "open-location":
+            chosen = data.get("path", item["path"])
+            if chosen not in {item["path"], *(location["path"] for location in item["locations"])}:
+                raise ValueError("该位置不属于此条目。")
+            path = Path(chosen)
+            if not path.exists():
+                raise ValueError("安装位置不可用。")
+            operations.open_folder(path if path.is_dir() else path.parent)
+            return None
+        entry_id = item["id"]
+        actions = self.work_actions(item)
+        action_id = data.get("work", {}).get("id") if action == "save-work" else data.get("id")
+        work = next((work for work in actions if work["id"] == action_id), None)
+        if action_id is not None:
+            if work is None:
+                raise ValueError("找不到该条目的工作入口。")
+            entry_id = work["entry_id"]
+        if action == "save-work":
+            self.daily.save_action(entry_id, data["work"])
+        elif action == "remove-work":
+            self.daily.remove_action(entry_id, data["id"])
+        elif action == "run-work":
+            if work is None:
+                raise ValueError("找不到要运行的工作入口。")
+            path = Path(item["path"])
+            if not work["cwd"] and not path.exists():
+                raise ValueError("条目的首选位置不可用，请重新选择工作目录。")
+            operations.launch_work(self.catalog.get(entry_id), work, str(path if path.is_dir() else path.parent))
+        else:
+            raise ValueError("未知工作入口操作。")
+        return self.work_actions(item)
+
+    def work_actions(self, item):
+        entries = {item["id"]: item["name"]}
+        entries.update((record["id"], record["name"]) for record in item["records"])
+        return [dict(action, entry_name=entries[action["entry_id"]]) for action in self.daily.actions_for(entries.keys())]
 
     def inventory_action(self, data):
         action = data["action"]
@@ -123,9 +174,13 @@ class DesktopServer(ThreadingHTTPServer):
                     roots = [(path, depth) for path, depth in roots if path in selected]
                 if not roots:
                     raise ValueError("请选择一个扫描位置。")
+                organize = bool(data.get("organize"))
+                profile = "all" if organize else data.get("profile", "all")
+                if profile not in PROFILES:
+                    raise ValueError("未知扫描目标。")
                 self.cancel_scan.clear()
                 self.scan_state = {"phase": "running", "directories": 0, "found": 0, "path": ""}
-                threading.Thread(target=self.scan_worker, args=(roots, data.get("organize", False)), daemon=True).start()
+                threading.Thread(target=self.scan_worker, args=(roots, organize, profile), daemon=True).start()
             elif action == "cancel" and phase == "running":
                 self.cancel_scan.set()
             elif action == "discard" and phase == "review":
@@ -143,22 +198,36 @@ class DesktopServer(ThreadingHTTPServer):
                     added = self.inventory.apply(options["organize"], [options["rows"][index]["id"] for index in selected],
                                                  kept=[options["rows"][index]["id"] for index in ignored])
                 else:
-                    added = self.inventory.accept([options["rows"][index] for index in selected],
-                                                  ignored=[options["rows"][index]["key"] for index in ignored])
+                    chosen = [options["rows"][index] for index in selected]
+                    added = self.inventory.accept(chosen,
+                                                  ignored=[options["rows"][index]["key"] for index in ignored],
+                                                  on_accept=lambda db: self.daily.save_scan(db, options["comparison"]))
+                    if chosen:
+                        keys = {group["key"] for group in chosen}
+                        threading.Thread(target=self.index_scan, args=(keys,), daemon=True).start()
                 self.scan_report = None
                 self.scan_state = {"phase": "saved", "added": added, "organize": bool(options["organize"])}
             return self.scan_state
 
-    def scan_worker(self, roots, organize):
+    def index_scan(self, keys):
+        try:
+            self.daily.index([item for item in self.inventory.list() if item["key"] in keys], version_metadata)
+        except (OSError, sqlite3.Error, ValueError):
+            # The manual index action can retry after files are available.
+            pass
+
+    def scan_worker(self, roots, organize, profile):
         def progress(directories, found, path):
             with self.scan_lock:
                 self.scan_state = {"phase": "running", "directories": directories, "found": found, "path": path}
 
         try:
-            result = discover(roots, cancel=self.cancel_scan, progress=progress)
+            result = discover(roots, cancel=self.cancel_scan, progress=progress, profile=profile)
             report = result.scan
             preview = self.inventory.organize(result) if organize and not report.canceled else None
+            comparison = self.daily.compare(roots, profile, result.groups) if not organize and not report.canceled else None
             options = (preview["changes"] if preview is not None else self.inventory.choices(result)) if not report.canceled else []
+            moved = {path_key(change["path"]) for change in comparison["changes"] if change["kind"] == "moved"} if comparison else set()
             with self.scan_lock:
                 if report.canceled or self.cancel_scan.is_set():
                     self.scan_state = {"phase": "canceled"}
@@ -169,7 +238,7 @@ class DesktopServer(ThreadingHTTPServer):
                     rows.append({
                         "index": index, "name": item["name"], "path": item["path"] if organize else item["root"],
                         "kind": group.get("kind", "folder"),
-                        "uncertain": organize or group["uncertain"] or bool(item.get("update")),
+                        "uncertain": organize or group["uncertain"] or bool(item.get("update")) or path_key(group["root"]) in moved,
                         "evidence": item["reason"], "action": item.get("action"),
                         "members": item["members"], "launchers": group.get("launchers", []),
                         "parent": group.get("parent"),
@@ -177,11 +246,15 @@ class DesktopServer(ThreadingHTTPServer):
                         "key": group.get("key"),
                         "canonical": item.get("canonical", {}).get("root"),
                     })
-                self.scan_report = {"rows": options, "organize": preview} if rows else None
+                can_record = bool(comparison and comparison["baselines"])
+                self.scan_report = {"rows": options, "organize": preview, "comparison": comparison}
                 self.scan_state = {
-                    "phase": "review" if rows else "empty", "directories": report.directories,
+                    "phase": "review" if rows or comparison and comparison["changes"] else "empty",
+                    "directories": report.directories,
                     "inaccessible": report.inaccessible, "errors": report.errors, "candidates": rows,
                     "preview": secrets.token_urlsafe(12), "organize": organize,
+                    "profile": profile, "changes": comparison["changes"] if comparison else [],
+                    "canRecord": can_record,
                     "excluded": [asdict(item) for item in sorted(result.excluded, key=lambda item: not item.active)[:100]],
                     "excludedCount": len(result.excluded),
                 }
@@ -228,10 +301,18 @@ class DesktopRequest(BaseHTTPRequestHandler):
                     state = self.server.scan_state
                 self.json_response(state)
             elif url.path == "/api/entry":
-                entry = self.server.catalog.get(int(parse_qs(url.query)["id"][0]))
-                self.json_response({"available": entry.available})
+                query = parse_qs(url.query)
+                entry = self.server.catalog.get(int(query["id"][0]))
+                item = self.server.item(query["key"][0]) if "key" in query else None
+                available = Path(item["path"]).exists() if item and item["id"] == entry.id else entry.available
+                self.json_response({"available": available})
             elif url.path == "/api/item":
-                self.json_response(self.server.item(parse_qs(url.query)["key"][0]))
+                item = self.server.item(parse_qs(url.query)["key"][0])
+                item["work_actions"] = self.server.work_actions(item)
+                self.json_response(item)
+            elif url.path == "/api/git-details":
+                entry = self.server.catalog.get(int(parse_qs(url.query)["id"][0]))
+                self.json_response(operations.git_details(entry))
             elif url.path == "/api/removed":
                 self.json_response(self.server.inventory.removed())
             elif url.path == "/api/explain":
@@ -262,6 +343,8 @@ class DesktopRequest(BaseHTTPRequestHandler):
                 value = self.server.roots(data)
             elif path == "/api/inventory":
                 value = self.server.inventory_action(data)
+            elif path == "/api/daily":
+                value = self.server.daily_action(data)
             elif path.startswith("/api/scan/"):
                 value = self.server.scan_action(path.rsplit("/", 1)[-1], data)
             elif path == "/api/quit":

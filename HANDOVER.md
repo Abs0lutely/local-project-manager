@@ -1,39 +1,50 @@
-# 项目交接
+# 盘点项目交接
 
-「盘点」用于统一查看散落在多个盘符的软件和开发项目。面向 Windows 11 的本地开发、测试、打包步骤见 [Windows 11 本地开发教程](docs/WINDOWS-11.md)。
+「盘点」管理分散在多盘符的软件、便携整合包、Git 仓库和开发项目。主要场景是找回忘记用途的工具、接续旧项目，以及在整理磁盘前看清软件的归属和入口。应用面向 Windows 11，桌面端和 CLI 共用本机 SQLite 台账。
 
-## 当前进度
+## 版本和工作基线
 
-- [v0.1.0](https://github.com/Abs0lutely/local-project-manager/releases/tag/v0.1.0) 已发布 Windows x64 便携包，包含 `LocalProjectManager.exe` 和 `lpm.exe`。
-- 迁移分支 `windows-11-handover` 从该版本的应用代码出发，整理了开发依赖、CI 安装过程、忽略规则和交接文档。
-- Windows 构建验证覆盖两个盘符、图形界面的扫描和编辑、命令行与 SQLite 的读写，以及已打包程序的启动。 [v0.1.0 构建记录](https://github.com/Abs0lutely/local-project-manager/actions/runs/46842653693)
+- [v0.2.0](https://github.com/Abs0lutely/local-project-manager/releases/tag/v0.2.0) 是已发布的 Windows x64 便携版。桌面端使用 Edge 或 Chrome 独立窗口，列表支持横向滚动。压缩包同时包含 `LocalProjectManager.exe` 和 `lpm.exe`。
+- 本地提交 `143e452` 实现 v0.3.0 首期，工作基线是当前 `main`。该提交已通过 Windows 回归和 Edge 操作验证，云端构建与 Release 尚待执行。
+- 第二期补齐日常使用功能。后续开发从包含这些能力的本地 `main` 继续。
+- 从源码启动用 `python -m local_project_manager gui`，测试用 `python -m unittest discover -s tests -v`。开发环境和便携版流程见 [Windows 11 开发教程](docs/WINDOWS-11.md)。
 
-## 架构
+## 三期计划
 
-| 路径 | 职责 |
+| 阶段 | 改进项目 | 验收方向 |
+| --- | --- | --- |
+| 第一期 · 扫描与归属 | 软件按安装位置和入口分组、整合包子项目、环境与依赖归属、独立开发工具及 PATH 标记、Windows 安装来源、快捷方式和脚本入口、识别依据、候选分组预览、旧台账整理、撤销和恢复 | 同一软件收成一项，独立子项目仍可发现，旧台账编号和用户设置保留。 |
+| 第二期 · 日常使用 | 首选位置与归档资源、按目标扫描、复扫差异、按用途搜索、Git 项目详情、自定义工作入口 | 找得回来、看得懂、能继续用。已离线的位置单独提示，登记和运行各由用户明确触发。 |
+| 第三期 · 清理与迁移 | 按归属统计空间、卸载与清理预览、完整备份与恢复、批量路径迁移 | 路径及清理影响可预览，应用数据和共享依赖单列，台账迁移保留人工决定及启动设置。 |
+
+## 已确定的行为
+
+- 整合包默认折叠。子项目可展开、搜索、置顶。RVC 的 WebUI 和实时 GUI 是两个入口，GPT-SoVITS 的附属服务可以独立显示。环境、插件、工具副本和模型资源记录归属，避免淹没主列表。
+- 跨安装位置的合并要经过预览确认，详情保留原有位置和入口。不同 Git 工作副本各自保留。旧台账整理可撤销，已移出的单条记录可恢复。
+- `lpm list`、`lpm list --json`、`show/edit/run ID` 继续使用旧记录编号和格式。`lpm list --grouped` 输出分组，`lpm scan --preview --json` 只读输出候选与依据。
+- 扫描、搜索、台账及环境检查在本机完成。扫描阶段静态检查启动入口，用户主动确认后才运行。首期与第二期操作限于台账关系和启动流程。第三期的范围与确认交互需单独验收。
+
+## 代码入口和验证
+
+| 入口 | 职责 |
 | --- | --- |
-| `local_project_manager/cli.py`、`__main__.py` | 解析和执行 CLI 命令，输出文本或 JSON。 |
-| `local_project_manager/gui.py`、`desktop.pyw`、`web/` | 桌面启动器、本机 HTTP 服务和 HTML/CSS 界面。后台扫描通过轮询发送进度和待登记候选。 |
-| `local_project_manager/discovery.py` | 按扫描位置和深度识别 Git 仓库、项目清单和启动文件，返回候选项及读取错误。 |
-| `local_project_manager/catalog.py` | SQLite 数据层。`entries` 记录条目元数据和隐藏状态，`roots` 记录扫描位置及深度。CLI 和 GUI 使用同一个数据目录。 |
-| `local_project_manager/operations.py` | 用户触发的打开目录、进程启动和 Git 状态读取。 |
-| `tests/`、`.github/workflows/build.yml` | 标准库 `unittest` 用例，以及 Windows 打包、冒烟测试和 GitHub Release 流程。 |
+| `discovery.py`、`grouping.py`、`windows_sources.py` | 目录观察、Windows 安装和快捷方式读取、归属和候选识别 |
+| `catalog.py`、`inventory.py` | SQLite 原有记录、分组投影、整理预览、确认和撤销 |
+| `daily.py` | 扫描范围基线、本机用途索引、首选位置和工作入口 |
+| `cli.py`、`gui.py`、`web/` | 命令行、回环 HTTP 和桌面界面 |
+| `operations.py` | 打开路径、启动入口、本机说明和 Git 查询 |
+| `tests/`、`.github/workflows/build.yml` | Windows 与 Linux 测试、双 EXE 打包、冒烟和 Release |
 
-扫描先生成候选项，再由数据层按规范化路径写入台账。重复扫描保留已登记条目的标签、备注和启动设置。「移出台账」隐藏记录，因此后续扫描不会恢复它，手动登记同一路径可恢复。
+第一期实测样本包括 HBuilderX、Git for Windows、C盘管家和 AI 整合包，覆盖插件排除、安装记录补漏、脚本入口、折叠与搜索、旧台账整理和撤销。Windows 回归 19 项通过，目录符号链接用例因本机权限跳过。
 
-## 已完成
+第二期已验证扫描预览、离线基线保留、用途搜索、Git 详情和工作入口。复扫基线按目标、规范化根目录和深度保存，用户确认后才更新。可能移动只提示候选，待第三期实现路径迁移。用途索引读取本机 README 和 EXE 产品信息，保留来源。
 
-- 保存多盘符扫描位置，设置深度，扫描并去重。支持手动登记、搜索、筛选、标签、收藏、备注和单条路径修正。
-- 从条目打开目录、执行配置的启动命令和读取 Git 状态。台账可导出为 JSON。
-- 提供可编辑安装、独立打包依赖清单，以及 Linux 和 Windows 的自动化验证。
+第二期 Windows 回归 27 项通过，1 项因目录符号链接权限跳过。Edge 验证了用途搜索、工作入口、Git 详情、归档预设和复扫差异。`G:\AI` 的只读预览也核对了模型目录与归档识别，并确认内置运行时压缩包会被排除。
 
-## 未完成
+后续验证使用临时台账及合成样本。真实盘符只用于本机只读预览，导出清单和台账数据留在本机。发布时从确认过的标签构建，确认桌面 EXE、CLI 和 SHA-256 文件齐全。
 
-- 在迁入的那台 Windows 11 电脑上，用实际盘符、便携应用和项目做一轮端到端验收。
-- JSON 导入、批量路径迁移和扫描规则配置目前待实现。已有 SQLite 台账可以在程序退出后备份和复制。
+## 建议使用的技能
 
-## 已知限制
-
-- 扫描依赖文件名和项目清单。项目中的嵌套仓库需要单独登记扫描位置。Windows 注册表中的应用以及特殊启动器可能需要手动添加。
-- 台账用绝对路径标识条目，盘符变化后需修正条目和扫描位置。无法读取的目录会在扫描结果中列出。
-- Git 状态依赖本机 Git，项目的自定义启动命令依赖本机实际安装的工具。Windows x64 是当前发布的便携包平台。
+- 使用 `implement` 和 `tdd` 按扫描、CLI 和桌面操作分段验证。
+- 使用 `codebase-design` 约束台账、识别和界面的职责。
+- 使用 `code-review` 检查迁移兼容、启动入口和预览数据的一致性。

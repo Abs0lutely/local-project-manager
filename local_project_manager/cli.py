@@ -12,9 +12,10 @@ from pathlib import Path
 from dataclasses import asdict
 
 from local_project_manager import __version__, operations
-from local_project_manager.catalog import Catalog, KINDS, tags_from
+from local_project_manager.catalog import Catalog, KINDS, path_key, tags_from
 from local_project_manager.discovery import DEFAULT_DEPTH, manual_candidate
-from local_project_manager.grouping import discover
+from local_project_manager.grouping import PROFILES, discover
+from local_project_manager.daily import Daily, purpose_matches
 from local_project_manager.inventory import Inventory
 
 
@@ -66,6 +67,8 @@ def build_parser():
     scanning.add_argument("--depth", type=int, help=f"目录层数，0 为当前层，临时扫描默认 {DEFAULT_DEPTH}")
     scanning.add_argument("--include-uncertain", action="store_true", help="同时登记用途待确认的候选")
     scanning.add_argument("--preview", action="store_true", help="只查看分组候选与识别依据")
+    scanning.add_argument("--profile", choices=PROFILES, default="all", help="选择扫描目标")
+    scanning.add_argument("--changes", action="store_true", help="显示与上次确认扫描的差异")
     scanning.add_argument("--json", action="store_true", help="输出扫描摘要和错误的 JSON")
     roots = commands.add_parser("roots", help="管理扫描位置").add_subparsers(dest="root_action", required=True)
     roots.add_parser("list", help="列出已保存的位置")
@@ -85,7 +88,10 @@ def build_parser():
     showing.add_argument("--json", action="store_true")
     commands.add_parser("remove", help="从台账移除记录").add_argument("id", type=int)
     commands.add_parser("open", help="打开所在目录").add_argument("id", type=int)
-    commands.add_parser("status", help="查看 Git 仓库状态").add_argument("id", type=int)
+    status = commands.add_parser("status", help="查看 Git 仓库状态")
+    status.add_argument("id", type=int)
+    status.add_argument("--details", action="store_true", help="显示分支、变动统计和最近提交")
+    status.add_argument("--json", action="store_true")
     running = commands.add_parser("run", help="启动软件或运行项目的自定义命令")
     running.add_argument("id", type=int)
     running.add_argument("--wait", action="store_true", help="等待并返回进程退出码")
@@ -139,14 +145,19 @@ def run_scan(catalog, args) -> int:
             roots = [(path, args.depth) for path, _ in roots]
     if not roots:
         raise ValueError("请提供扫描目录，或用 lpm roots add 保存扫描位置。")
-    grouped = discover(roots)
+    grouped = discover(roots, profile=args.profile)
     report = grouped.scan
     inventory = Inventory(catalog, readonly=args.preview)
+    daily = Daily(catalog)
+    comparison = daily.compare(roots, args.profile, grouped.groups)
     pending = inventory.choices(grouped)
+    moved = {path_key(change["path"]) for change in comparison["changes"] if change["kind"] == "moved"}
+    pending = [dict(item, uncertain=True) if path_key(item["root"]) in moved else item for item in pending]
     uncertain = [item for item in pending if item["uncertain"] or item.get("update")]
     if not args.preview:
         report.added = inventory.accept([item for item in pending
-                                         if not item.get("update") and (args.include_uncertain or not item["uncertain"])])
+                                         if not item.get("update") and (args.include_uncertain or not item["uncertain"])],
+                                        on_accept=lambda db: daily.save_scan(db, comparison))
     if args.json:
         result = {
             "directories": report.directories, "found": len(grouped.groups), "added": report.added,
@@ -156,6 +167,8 @@ def run_scan(catalog, args) -> int:
         if args.preview:
             result.update(groups=[{**item, "update": True} if item.get("update") else item for item in pending],
                           excluded=[asdict(item) for item in grouped.excluded])
+        if args.preview or args.changes:
+            result["changes"] = comparison["changes"]
         print(as_json(result))
     elif args.preview:
         for item in pending:
@@ -170,13 +183,19 @@ def run_scan(catalog, args) -> int:
             print(f"跳过 {report.inaccessible} 个不可读取的位置。", file=sys.stderr)
             for error in report.errors:
                 print(error, file=sys.stderr)
+    if not args.json and (args.preview or args.changes):
+        labels = {"first": "首次扫描", "new": "新发现", "updated": "程序或入口变更", "moved": "可能移动",
+                  "missing": "路径失效", "offline": "盘符离线", "unreadable": "无法读取"}
+        for change in comparison["changes"]:
+            previous = f'（原位置 {change["before"]}）' if "before" in change else ""
+            print(f'{labels[change["kind"]]} · {change["path"]}{previous}')
     return int(report.directories == 0 and report.inaccessible > 0)
 
 
 def list_groups(catalog, args, location):
     words = args.query.casefold().split()
     result = []
-    for item in Inventory(catalog).list():
+    for item in Daily(catalog).enrich(Inventory(catalog).list()):
         paths = [item["path"], *(value["path"] for value in item["locations"])]
         if args.kind and item["kind"] != args.kind:
             continue
@@ -186,8 +205,8 @@ def list_groups(catalog, args, location):
             continue
         if args.missing and any(Path(path).exists() for path in paths):
             continue
-        text = " ".join((item["name"], item["notes"], *paths, *item["tags"], *item.get("search_terms", []))).casefold()
-        if all(word in text for word in words):
+        text = " ".join((item["name"], item["notes"], *paths, *item["tags"], *item.get("search_terms", []), *item["purpose_terms"]))
+        if purpose_matches(words, text):
             result.append(item)
     if args.json:
         print(as_json(result))
@@ -249,7 +268,20 @@ def main(argv=None) -> int:
         elif args.action == "open":
             operations.open_directory(catalog.get(args.id))
         elif args.action == "status":
-            print(operations.git_status(catalog.get(args.id)))
+            entry = catalog.get(args.id)
+            if args.details or args.json:
+                info = operations.git_details(entry)
+                if args.json:
+                    print(as_json(info))
+                else:
+                    print(f'{info["branch"]} · {info["upstream"] or "未设置跟踪分支"}')
+                    if info["ahead"] is not None:
+                        print(f'领先 {info["ahead"]} · 落后 {info["behind"]}')
+                    print(f'文件变动 {info["changes"]}')
+                    if info["commit"]:
+                        print(f'{info["commit"]["sha"][:8]} · {info["commit"]["date"]} · {info["commit"]["subject"]}')
+            else:
+                print(operations.git_status(entry))
         elif args.action == "run":
             result = operations.launch(catalog.get(args.id), wait=args.wait)
             if args.wait:

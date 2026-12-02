@@ -152,3 +152,40 @@ def sources(roots: list[tuple[str, int]], shortcuts: list[str]) -> WindowsSource
         links = []
         errors.append("读取 Windows 快捷方式失败，已继续使用磁盘候选。")
     return WindowsSources(installed_programs(roots), links, {k: tuple(v) for k, v in active.items()}, errors)
+
+
+
+def version_metadata(paths: list[str]) -> dict[str, str]:
+    if os.name != "nt" or not paths or not (powershell := shutil.which("powershell.exe")):
+        return {}
+    script = r"""
+[Console]::InputEncoding = [Text.Encoding]::UTF8
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+$paths = [Console]::In.ReadToEnd() | ConvertFrom-Json
+$rows = @(foreach ($path in $paths) {
+    try {
+        $info = (Get-Item -LiteralPath $path -ErrorAction Stop).VersionInfo
+        @{path = $path; product = $info.ProductName; description = $info.FileDescription;
+          company = $info.CompanyName; version = $info.ProductVersion}
+    } catch {}
+})
+ConvertTo-Json -InputObject $rows -Compress
+"""
+    metadata = {}
+    for start in range(0, len(paths), 128):
+        try:
+            result = subprocess.run(
+                [powershell, "-NoProfile", "-NonInteractive", "-Command", script],
+                input=json.dumps(paths[start:start + 128]), capture_output=True, encoding="utf-8-sig",
+                timeout=15, creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+            if result.returncode:
+                continue
+            for row in json.loads(result.stdout):
+                fields = {"product": "产品", "description": "说明", "company": "发布者", "version": "版本"}
+                text = "\n".join(f"{label}：{row[key]}" for key, label in fields.items() if row.get(key))
+                if text:
+                    metadata[row["path"]] = text
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            continue
+    return metadata

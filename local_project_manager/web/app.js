@@ -2,7 +2,7 @@
   "use strict";
 
   const get = (id) => document.getElementById(id);
-  const symbols = {git: "⑂", project: "〈〉", app: "▣", folder: "▱", package: "▤", tool: "⌘"};
+  const symbols = {git: "⑂", project: "〈〉", app: "▣", folder: "▱", package: "▤", tool: "⌘", archive: "▥", resource: "◇"};
   const labels = {all: "全部条目", favorite: "收藏", cleanup: "待清理"};
   const cleanup = labels.cleanup;
   const pageSize = 60;
@@ -16,6 +16,7 @@
   let selected = null;
   let page = 0;
   let editing = null;
+  let editingWork = null;
   let scanState = {phase: "idle"};
   let scanTimer;
   let toastTimer;
@@ -66,6 +67,10 @@
     data = await api("state");
     selected = typeof keep === "number" ? (data.items.find((item) => item.id === keep)?.key ?? null) : keep;
     get("add-drives").hidden = !data.drives.length;
+    const profile = get("scan-profile");
+    const currentProfile = profile.value || "all";
+    profile.replaceChildren(...Object.entries(data.profiles).map(([code, title]) => new Option(title, code)));
+    profile.value = currentProfile;
     render();
   }
 
@@ -158,8 +163,9 @@
       if (view === "cleanup" && !entry.tags.includes(cleanup) && !entry.member_tags?.includes(cleanup)) return false;
       if (view in data.kinds && entry.kind !== view) return false;
       const search = [entry.name, entry.path, entry.notes, ...(entry.search_terms ?? []),
-        ...entry.locations.map((location) => location.path), ...entry.tags].join(" ").toLocaleLowerCase();
-      return words.every((word) => search.includes(word));
+        ...(entry.purpose_terms ?? []), ...entry.locations.map((location) => location.path), ...entry.tags].join(" ").toLocaleLowerCase();
+      return words.every((word) => search.includes(word) ||
+        data.purposeTerms.some((family) => family.includes(word) && family.some((term) => search.includes(term))));
     });
     const entries = [];
     const matched = new Set(matches.map((entry) => entry.key));
@@ -245,20 +251,29 @@
   function showGroupDetails(entry, inspector, heading) {
     if (!entry.reason) {
       const eligible = data.items.filter((item) => item.reason);
-      if (!eligible.length || entry.kind === "git") return;
-      const select = element("select");
-      select.setAttribute("aria-label", "选择归属分组");
-      select.append(new Option("选择归属分组", ""), ...eligible.map((item) => new Option(item.name, item.key)));
-      inspector.append(section("调整归属", [select, button("归入所选分组", () => {
-        if (select.value) inventoryAction("attach", {key: select.value, id: entry.id});
-      })]));
-      return;
+      if (eligible.length && entry.kind !== "git") {
+        const select = element("select");
+        select.setAttribute("aria-label", "选择归属分组");
+        select.append(new Option("选择归属分组", ""), ...eligible.map((item) => new Option(item.name, item.key)));
+        inspector.append(section("调整归属", [select, button("归入所选分组", () => {
+          if (select.value) inventoryAction("attach", {key: select.value, id: entry.id});
+        })]));
+      }
     }
     api(`item?key=${encodeURIComponent(entry.key)}`).then((item) => {
       if (selected !== entry.key || !heading.isConnected) return;
       const paths = item.locations.map((location) => {
         const line = element("div", null, "item-line");
+        const role = {preferred: "首选位置", backup: "备用位置", other: "其他位置"};
+        line.append(element("small", role[location.role], "group-parent"));
         line.append(element("span", location.path, "path-value"));
+        line.append(button("打开此位置", () => dailyAction("open-location", {key: item.key, path: location.path}, false)));
+        if (item.locations.length > 1 && location.role !== "preferred") {
+          const setRole = (role) => dailyAction("location", {key: item.key, path: location.path, role});
+          line.append(button("设为首选", () => setRole("preferred")),
+            button(location.role === "backup" ? "取消备用标记" : "标记为备用",
+              () => setRole(location.role === "backup" ? "other" : "backup")));
+        }
         if (location.key !== item.key) {
           line.append(button("拆分此位置", () => inventoryAction("unmerge", {key: location.key})));
         }
@@ -292,7 +307,77 @@
         return line;
       });
       if (links.length) inspector.append(section("已归组的旧记录", links));
+      if (item.related?.length) {
+        inspector.append(section("可能对应的在册软件", item.related.map((related) => button(related.name, () => {
+          get("search").value = related.name;
+          selected = related.key;
+          changeView("all", "");
+        }))));
+      }
+      if (item.purpose_sources.length) inspector.append(section("用途来源", item.purpose_sources.map((source) => {
+        const line = element("div", null, "item-line");
+        line.append(element("strong", source.label), element("small", source.path, "group-parent"),
+          element("div", source.text, "notes-value"));
+        return line;
+      })));
+      if (!["archive", "resource"].includes(item.kind)) {
+        const work = item.work_actions.map((action) => {
+          const row = element("div", null, "item-line");
+          row.append(button(action.name, () => dailyAction("run-work", {key: item.key, id: action.id}, false)),
+            element("small", [action.entry_id !== item.id ? action.entry_name : "", action.program,
+              ...action.arguments, action.cwd].filter(Boolean).join(" · "), "group-parent"),
+            button("编辑此入口", () => openWork(item, action)), button("移除入口", async () => {
+              if (await confirm("移除工作入口", `移除「${action.name}」？`)) dailyAction("remove-work", {key: item.key, id: action.id});
+            }));
+          return row;
+        });
+        const workSection = section("工作入口", [...work, button("添加工作入口", () => openWork(item))]);
+        workSection.open = Boolean(work.length);
+        inspector.append(workSection);
+      }
     }).catch(showError);
+  }
+
+  async function dailyAction(action, fields = {}, refreshItems = true) {
+    try {
+      const result = await api("daily", {action, ...fields});
+      if (refreshItems) await refresh();
+      return {ok: true, result};
+    } catch (error) {
+      showError(error, action === "save-work" ? "work-error" : undefined);
+      return {ok: false};
+    }
+  }
+
+  function openWork(item, action = {}) {
+    editingWork = {key: item.key, id: action.id};
+    get("work-title").textContent = action.id ? "编辑工作入口" : "添加工作入口";
+    get("work-name").value = action.name ?? "";
+    get("work-program").value = action.program ?? "";
+    get("work-cwd").value = action.cwd ?? "";
+    get("work-arguments").value = action.arguments?.join("\n") ?? "";
+    get("work-error").textContent = "";
+    get("work-dialog").showModal();
+  }
+
+  async function showGitDetails(id) {
+    try {
+      const info = await api(`git-details?id=${id}`);
+      const commit = info.commit;
+      const lines = [
+        `分支 · ${info.branch}`,
+        `跟踪分支 · ${info.upstream ?? "未设置"}`,
+        info.ahead == null ? "" : `领先 ${info.ahead} · 落后 ${info.behind}`,
+        `已跟踪变动 ${info.changes.tracked} · 未跟踪 ${info.changes.untracked} · 冲突 ${info.changes.conflicted}`,
+        "",
+        commit ? `最近提交 ${commit.sha.slice(0, 8)}\n${commit.date}\n${commit.subject}` : "暂无提交",
+      ];
+      get("text-title").textContent = "Git 项目详情";
+      get("text-content").textContent = lines.join("\n");
+      get("text-dialog").showModal();
+    } catch (error) {
+      showError(error);
+    }
   }
 
   async function entryAction(action, id, fields, success) {
@@ -361,9 +446,22 @@
       actions.append(node);
     };
     if ((!entry.reason && entry.kind === "app") || entry.command.length) addAvailable("启动", "launch", "button primary");
-    addAvailable("打开目录", "open", "button");
-    addAvailable("查看用途", "describe", "button");
-    if (entry.kind === "git") addAvailable("Git 状态", "status", "button");
+    if (entry.reason) {
+      const open = button("打开目录", () => dailyAction("open-location", {key: entry.key}, false));
+      open.disabled = true;
+      availableButtons.push(open);
+      actions.append(open);
+    } else {
+      addAvailable("打开目录", "open", "button");
+    }
+    if (!["archive", "resource"].includes(entry.kind)) addAvailable("查看用途", "describe", "button");
+    if (entry.kind === "git") {
+      const git = button("Git 详情", () => showGitDetails(entry.id));
+      git.disabled = true;
+      availableButtons.push(git);
+      actions.append(git);
+      addAvailable("Git 状态", "status", "button");
+    }
     actions.append(
       button("编辑", () => openEditor(data.entries.find((item) => item.id === entry.id))),
       button((entry.primary_favorite ?? entry.favorite) ? "取消收藏主记录" : "收藏主记录",
@@ -385,7 +483,7 @@
     inspector.append(header, details, actions);
     if (entry.reason) detail("识别依据", element("span", entry.reason));
     showGroupDetails(entry, inspector, header);
-    api(`entry?id=${entry.id}`).then(({available}) => {
+    api(`entry?id=${entry.id}&key=${encodeURIComponent(entry.key)}`).then(({available}) => {
       availability.textContent = available ? "可用" : "暂不可用";
       for (const node of availableButtons) node.disabled = !available;
     }).catch(() => { availability.textContent = "无法检查路径"; });
@@ -400,7 +498,7 @@
     get("entry-name").required = Boolean(entry);
     get("input-kind").value = "folder";
     get("entry-kind").replaceChildren(...Object.entries(data.kinds)
-      .filter(([kind]) => !["package", "tool"].includes(kind) && (!entry || ((entry.kind === "app") === (kind === "app"))))
+      .filter(([kind]) => !["package", "tool", "archive", "resource"].includes(kind) && (!entry || ((entry.kind === "app") === (kind === "app"))))
       .map(([kind, label]) => new Option(label, kind)));
     if (entry) get("entry-kind").value = entry.kind;
     get("entry-path").value = entry?.path ?? "";
@@ -459,6 +557,7 @@
   function renderRoots() {
     const checked = new Set(rootSelection());
     const running = scanState.phase === "running";
+    get("scan-profile").disabled = running;
     const rows = data.roots.map(([path, depth]) => {
       const row = element("label", null, "root-row");
       const input = element("input");
@@ -540,7 +639,7 @@
   async function startScan(paths, organize = false) {
     get("scan-error").textContent = "";
     try {
-      updateScan(await api("scan/start", {paths, organize}));
+      updateScan(await api("scan/start", {paths, organize, profile: get("scan-profile").value}));
       renderRoots();
       await pollScan();
     } catch (error) {
@@ -605,15 +704,22 @@
     get("review-excluded").querySelector("summary").textContent = `查看排除依据（${scanState.excludedCount}）`;
     get("review-excluded").querySelector("pre").textContent =
       scanState.excluded.map((item) => [item.path, item.reason, ...item.active].join(" · ")).join("\n");
+    const changes = get("scan-changes");
+    const status = {first: "首次扫描", new: "新发现", updated: "程序或入口变更", moved: "可能移动",
+      missing: "路径失效", offline: "盘符离线", unreadable: "无法读取"};
+    changes.hidden = !scanState.changes.length;
+    changes.open = Boolean(scanState.changes.length);
+    changes.querySelector("div").replaceChildren(...scanState.changes.map((item) =>
+      element("div", [status[item.kind], item.before, item.path].filter(Boolean).join(" · "), "item-line")));
     updateReviewCount();
     get("review-dialog").showModal();
   }
 
   function updateReviewCount() {
     const count = get("candidates").querySelectorAll("input:checked").length;
-    const label = scanState.organize ? "确认整理" : "登记所选";
-    get("save-review").textContent = `${label}（${count}）${ignored.size ? ` · 忽略 ${ignored.size}` : ""}`;
-    get("save-review").disabled = !count && !ignored.size;
+    const label = scanState.organize ? "确认整理" : count || ignored.size ? "登记所选" : "记录本次扫描";
+    get("save-review").textContent = `${label}${count ? `（${count}）` : ""}${ignored.size ? ` · ${scanState.organize ? "保留" : "忽略"} ${ignored.size}` : ""}`;
+    get("save-review").disabled = !count && !ignored.size && !scanState.canRecord;
   }
 
   async function finishReview(action) {
@@ -718,6 +824,36 @@
   }
 
   get("add-entry").addEventListener("click", () => openEditor());
+  get("index-purpose").addEventListener("click", async () => {
+    const control = get("index-purpose");
+    control.disabled = true;
+    get("status").textContent = "正在读取本机用途说明…";
+    try {
+      const {ok, result} = await dailyAction("index");
+      get("status").textContent = ok ? "" : "用途索引更新失败。";
+      if (ok) notify("已更新 " + result.indexed + " 项用途说明。");
+    } finally {
+      control.disabled = false;
+    }
+  });
+  get("work-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const submit = form.querySelector("button[type=submit]");
+    const argumentsText = get("work-arguments").value;
+    const values = {
+      id: editingWork.id, name: get("work-name").value, program: get("work-program").value,
+      cwd: get("work-cwd").value, arguments: argumentsText ? argumentsText.split("\n") : [],
+    };
+    submit.disabled = true;
+    try {
+      if ((await dailyAction("save-work", {key: editingWork.key, work: values})).ok) {
+        get("work-dialog").close();
+      }
+    } finally {
+      submit.disabled = false;
+    }
+  });
   get("pick-entry").addEventListener("click", () => pick("entry-path",
     editing ? editing.kind === "app" : get("input-kind").value === "app", "edit-error"));
   for (const id of ["open-scan", "empty-scan"]) get(id).addEventListener("click", openScan);

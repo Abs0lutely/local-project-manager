@@ -27,6 +27,10 @@ SNAPSHOT_COLUMNS = {
     "inventory_members": "id,owner",
     "inventory_decisions": "key,value",
 }
+DEPENDENT_COLUMNS = {
+    "item_work_actions": "id,entry_id,name,name_key,program,arguments,cwd",
+    "item_location_role": "owner,path_key,role",
+}
 
 
 def encode(value):
@@ -46,10 +50,16 @@ class Inventory:
 
     def snapshot(self, db):
         tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        return {
+        state = {
             key: [list(row) for row in db.execute(f"SELECT {columns} FROM {key} ORDER BY 1")] if key in tables else []
             for key, columns in SNAPSHOT_COLUMNS.items()
         }
+        for key, columns in DEPENDENT_COLUMNS.items():
+            if key in tables:
+                rows = [list(row) for row in db.execute(f"SELECT {columns} FROM {key} ORDER BY {columns}")]
+                if rows:
+                    state[key] = rows
+        return state
 
     def groups(self):
         with self.catalog.connect() as db:
@@ -174,7 +184,7 @@ class Inventory:
                        ((entry_id, key) for entry_id in set(ids) | {entry["id"]}))
         return 1
 
-    def accept(self, choices, *, ignored=()):
+    def accept(self, choices, *, ignored=(), on_accept=None):
         with self.catalog.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             count = 0
@@ -197,6 +207,8 @@ class Inventory:
             db.executemany("""INSERT OR REPLACE INTO inventory_decisions
                 SELECT ?,'ignore' WHERE NOT EXISTS(SELECT 1 FROM inventory_groups WHERE key=?)""",
                            ((key, key) for key in ignored))
+            if on_accept:
+                on_accept(db)
             return count
 
     def organize(self, report):
