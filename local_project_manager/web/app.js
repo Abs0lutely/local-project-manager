@@ -2,13 +2,15 @@
   "use strict";
 
   const get = (id) => document.getElementById(id);
-  const symbols = {git: "⑂", project: "〈〉", app: "▣", folder: "▱"};
+  const symbols = {git: "⑂", project: "〈〉", app: "▣", folder: "▱", package: "▤", tool: "⌘"};
   const labels = {all: "全部条目", favorite: "收藏", cleanup: "待清理"};
   const cleanup = labels.cleanup;
   const pageSize = 60;
   const token = location.hash.slice(1);
   const table = get("inventory-scroll");
-  let data = {entries: [], roots: [], drives: [], kinds: {}, defaultDepth: 5};
+  let data = {entries: [], items: [], roots: [], drives: [], kinds: {}, defaultDepth: 5};
+  const expanded = new Set();
+  const ignored = new Set();
   let view = "all";
   let locationFilter = "";
   let selected = null;
@@ -62,7 +64,7 @@
 
   async function refresh(keep = selected) {
     data = await api("state");
-    selected = keep;
+    selected = typeof keep === "number" ? (data.items.find((item) => item.id === keep)?.key ?? null) : keep;
     get("add-drives").hidden = !data.drives.length;
     render();
   }
@@ -79,7 +81,7 @@
     for (const node of get("views").querySelectorAll("button")) {
       node.setAttribute("aria-pressed", String(node.dataset.view === view && !locationFilter));
     }
-    const drives = [...new Set(data.entries.map((entry) => entry.location).filter(Boolean))].sort();
+    const drives = [...new Set(data.items.flatMap(itemDrives).filter(Boolean))].sort();
     if (!drives.includes(locationFilter)) locationFilter = "";
     get("locations").parentElement.hidden = drives.length === 0;
     get("locations").replaceChildren(...drives.map((drive) => {
@@ -91,7 +93,7 @@
       return node;
     }));
     const counts = new Map();
-    for (const entry of data.entries) counts.set(entry.kind, (counts.get(entry.kind) ?? 0) + 1);
+    for (const entry of data.items) counts.set(entry.kind, (counts.get(entry.kind) ?? 0) + 1);
     get("categories").replaceChildren(...Object.entries(data.kinds).map(([kind, label]) => {
       const node = button(null, () => changeView(view === kind ? "all" : kind), "metric");
       node.dataset.view = kind;
@@ -124,30 +126,65 @@
     return node;
   }
 
+  function itemDrives(item) {
+    return [item.location, ...item.locations.map(({path}) => path.match(/^[A-Za-z]:[\\/]/)?.[0] ?? "")];
+  }
+
+  function section(title, nodes) {
+    const details = element("details", null, "item-section");
+    details.append(element("summary", title), ...nodes);
+    return details;
+  }
+
   function render() {
     renderNavigation();
     const words = get("search").value.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
-    const entries = data.entries.filter((entry) => {
-      if (locationFilter && entry.location !== locationFilter) return false;
+    const children = new Map();
+    const byKey = new Map(data.items.map((item) => [item.key, item]));
+    for (const entry of data.items) {
+      if (!children.has(entry.parent)) children.set(entry.parent, []);
+      children.get(entry.parent).push(entry);
+    }
+    const visibleInTree = (entry) => {
+      for (let parent = entry.parent; parent; parent = byKey.get(parent)?.parent) {
+        if (!expanded.has(parent)) return false;
+      }
+      return true;
+    };
+    const matches = data.items.filter((entry) => {
+      if (locationFilter && !itemDrives(entry).some((drive) => drive.toLowerCase() === locationFilter.toLowerCase())) return false;
+      if (entry.parent && !entry.pinned && view === "all" && !words.length && !visibleInTree(entry)) return false;
       if (view === "favorite" && !entry.favorite) return false;
-      if (view === "cleanup" && !entry.tags.includes(cleanup)) return false;
+      if (view === "cleanup" && !entry.tags.includes(cleanup) && !entry.member_tags?.includes(cleanup)) return false;
       if (view in data.kinds && entry.kind !== view) return false;
-      const search = [entry.name, entry.path, entry.notes, ...entry.tags].join(" ").toLocaleLowerCase();
+      const search = [entry.name, entry.path, entry.notes, ...(entry.search_terms ?? []),
+        ...entry.locations.map((location) => location.path), ...entry.tags].join(" ").toLocaleLowerCase();
       return words.every((word) => search.includes(word));
     });
+    const entries = [];
+    const matched = new Set(matches.map((entry) => entry.key));
+    const append = (entry) => {
+      entries.push(entry);
+      for (const child of children.get(entry.key) ?? []) {
+        if (matched.has(child.key)) append(child);
+      }
+    };
+    for (const entry of matches) {
+      if (!matched.has(entry.parent)) append(entry);
+    }
     const pages = Math.max(1, Math.ceil(entries.length / pageSize));
-    const selectionIndex = entries.findIndex((entry) => entry.id === selected);
+    const selectionIndex = entries.findIndex((entry) => entry.key === selected);
     if (selectionIndex !== -1) page = Math.floor(selectionIndex / pageSize);
     else page = Math.min(page, pages - 1);
     const visible = entries.slice(page * pageSize, (page + 1) * pageSize);
-    if (selectionIndex === -1) selected = visible[0]?.id ?? null;
+    if (selectionIndex === -1) selected = visible[0]?.key ?? null;
     const title = labels[view] ?? data.kinds[view];
     get("list-title").textContent = title;
-    get("list-count").textContent = `${entries.length} 项${entries.length === data.entries.length ? "" : ` · 全部 ${data.entries.length} 项`}`;
+    get("list-count").textContent = `${entries.length} 项${entries.length === data.items.length ? "" : ` · 全部 ${data.items.length} 项`}`;
     get("list-location").textContent = locationFilter || "所有盘符";
     get("empty").hidden = entries.length > 0;
-    get("empty-title").textContent = data.entries.length ? "没有符合筛选条件的条目" : "台账还没有条目";
-    get("empty-scan").hidden = data.entries.length > 0;
+    get("empty-title").textContent = data.items.length ? "没有符合筛选条件的条目" : "台账还没有条目";
+    get("empty-scan").hidden = data.items.length > 0;
     get("inventory-table").hidden = entries.length === 0;
     get("pagination").hidden = pages === 1;
     get("page").textContent = `${page + 1} / ${pages}`;
@@ -156,10 +193,25 @@
     const rows = document.createDocumentFragment();
     for (const entry of visible) {
       const row = element("tr");
-      row.dataset.id = entry.id;
-      row.setAttribute("aria-selected", String(entry.id === selected));
+      row.dataset.id = entry.key;
+      row.setAttribute("aria-selected", String(entry.key === selected));
       row.addEventListener("click", () => choose(entry));
-      cell(row, button(`${entry.favorite ? "★ " : ""}${entry.name}`, () => choose(entry), "row-name"));
+      const name = element("div", null, "cluster");
+      if (children.has(entry.key)) {
+        const toggle = button(expanded.has(entry.key) ? "▾" : "▸", (event) => {
+          event.stopPropagation();
+          if (expanded.has(entry.key)) expanded.delete(entry.key);
+          else expanded.add(entry.key);
+          render();
+        }, "icon-button");
+        toggle.setAttribute("aria-label", "展开或折叠子项目");
+        toggle.setAttribute("aria-expanded", String(expanded.has(entry.key)));
+        name.append(toggle);
+      }
+      name.append(button(`${entry.favorite ? "★ " : ""}${entry.name}`, () => choose(entry), "row-name"));
+      const parent = byKey.get(entry.parent);
+      if (parent) name.append(element("small", parent.name, "group-parent"));
+      cell(row, name);
       cell(row, kindBadge(entry.kind));
       cell(row, entry.location || "—");
       cell(row, entry.path);
@@ -168,15 +220,79 @@
       rows.append(row);
     }
     get("items").replaceChildren(rows);
-    renderInspector(visible.find((entry) => entry.id === selected));
+    renderInspector(visible.find((entry) => entry.key === selected));
     updateScrollButtons();
   }
 
   function choose(entry) {
-    if (selected === entry.id) return;
-    selected = entry.id;
-    for (const row of get("items").rows) row.setAttribute("aria-selected", String(Number(row.dataset.id) === selected));
+    if (selected === entry.key) return;
+    selected = entry.key;
+    for (const row of get("items").rows) row.setAttribute("aria-selected", String(row.dataset.id === selected));
     renderInspector(entry);
+  }
+
+  async function inventoryAction(action, fields = {}) {
+    try {
+      await api("inventory", {action, ...fields});
+      if (action !== "launch") await refresh();
+      return true;
+    } catch (error) {
+      showError(error);
+      return false;
+    }
+  }
+
+  function showGroupDetails(entry, inspector, heading) {
+    if (!entry.reason) {
+      const eligible = data.items.filter((item) => item.reason);
+      if (!eligible.length || entry.kind === "git") return;
+      const select = element("select");
+      select.setAttribute("aria-label", "选择归属分组");
+      select.append(new Option("选择归属分组", ""), ...eligible.map((item) => new Option(item.name, item.key)));
+      inspector.append(section("调整归属", [select, button("归入所选分组", () => {
+        if (select.value) inventoryAction("attach", {key: select.value, id: entry.id});
+      })]));
+      return;
+    }
+    api(`item?key=${encodeURIComponent(entry.key)}`).then((item) => {
+      if (selected !== entry.key || !heading.isConnected) return;
+      const paths = item.locations.map((location) => {
+        const line = element("div", null, "item-line");
+        line.append(element("span", location.path, "path-value"));
+        if (location.key !== item.key) {
+          line.append(button("拆分此位置", () => inventoryAction("unmerge", {key: location.key})));
+        }
+        return line;
+      });
+      const launches = item.launchers.map((link) => {
+        const line = element("div", null, "item-line");
+        const description = [link.target, link.arguments, link.cwd].filter(Boolean).join(" · ");
+        line.append(button(link.label, () => inventoryAction("launch", {key: item.key, path: link.path})),
+          element("small", description, "group-parent"));
+        return line;
+      });
+      if (launches.length) {
+        const launchSection = section("启动入口", launches);
+        launchSection.open = true;
+        inspector.append(launchSection);
+      }
+      if (paths.length) inspector.append(section("安装位置", paths));
+      if (item.parent) inspector.append(button(item.pinned ? "取消置顶子项目" : "置顶子项目",
+        () => inventoryAction("pin", {key: item.key, value: !item.pinned})));
+      const evidence = item.members.map((member) => element("div",
+        [member.path, member.reason, member.active.length ? `当前 PATH · ${member.active.join(", ")}` : ""]
+          .filter(Boolean).join(" · "), "item-line"));
+      if (evidence.length) inspector.append(section("识别依据与随附文件", evidence));
+      const links = item.records.filter((record) => record.id !== item.id).map((record) => {
+        const line = element("div", null, "item-line");
+        line.append(element("span", [record.favorite ? "★ " + record.name : record.name, record.path, record.notes,
+          ...record.tags, ...record.command].filter(Boolean).join(" · ")),
+          button("恢复为独立记录", () => inventoryAction("split", {id: record.id})));
+        if (record.command.length) line.append(button("运行此记录的自定义命令", () => entryAction("launch", record.id)));
+        return line;
+      });
+      if (links.length) inspector.append(section("已归组的旧记录", links));
+    }).catch(showError);
   }
 
   async function entryAction(action, id, fields, success) {
@@ -244,25 +360,31 @@
       availableButtons.push(node);
       actions.append(node);
     };
-    if (entry.kind === "app" || entry.command.length) addAvailable("启动", "launch", "button primary");
+    if ((!entry.reason && entry.kind === "app") || entry.command.length) addAvailable("启动", "launch", "button primary");
     addAvailable("打开目录", "open", "button");
     addAvailable("查看用途", "describe", "button");
     if (entry.kind === "git") addAvailable("Git 状态", "status", "button");
     actions.append(
-      button("编辑", () => openEditor(entry)),
-      button(entry.favorite ? "取消收藏" : "收藏",
-        () => entryAction("edit", entry.id, {favorite: !entry.favorite})),
+      button("编辑", () => openEditor(data.entries.find((item) => item.id === entry.id))),
+      button((entry.primary_favorite ?? entry.favorite) ? "取消收藏主记录" : "收藏主记录",
+        () => entryAction("edit", entry.id, {favorite: !(entry.primary_favorite ?? entry.favorite)})),
       button(entry.tags.includes(cleanup) ? "取消待清理" : "标记待清理", () => {
         const tags = entry.tags.includes(cleanup) ? entry.tags.filter((tag) => tag !== cleanup) : [...entry.tags, cleanup];
         return entryAction("edit", entry.id, {tags: tags.join(",")});
       }),
       button("移出台账", async () => {
         if (await confirm("移出台账", `从台账移除「${entry.name}」？磁盘上的文件会保留。`)) {
-          await entryAction("remove", entry.id, undefined, "已移出台账。");
+          if (entry.reason) {
+            if (await inventoryAction("hide", {key: entry.key})) notify("已移出台账。");
+          } else {
+            await entryAction("remove", entry.id, undefined, "已移出台账。");
+          }
         }
       })
     );
     inspector.append(header, details, actions);
+    if (entry.reason) detail("识别依据", element("span", entry.reason));
+    showGroupDetails(entry, inspector, header);
     api(`entry?id=${entry.id}`).then(({available}) => {
       availability.textContent = available ? "可用" : "暂不可用";
       for (const node of availableButtons) node.disabled = !available;
@@ -278,7 +400,7 @@
     get("entry-name").required = Boolean(entry);
     get("input-kind").value = "folder";
     get("entry-kind").replaceChildren(...Object.entries(data.kinds)
-      .filter(([kind]) => !entry || ((entry.kind === "app") === (kind === "app")))
+      .filter(([kind]) => !["package", "tool"].includes(kind) && (!entry || ((entry.kind === "app") === (kind === "app"))))
       .map(([kind, label]) => new Option(label, kind)));
     if (entry) get("entry-kind").value = entry.kind;
     get("entry-path").value = entry?.path ?? "";
@@ -387,9 +509,9 @@
   function scanMessage(state) {
     if (state.phase === "running") return `已检查 ${state.directories} 个目录 · 识别 ${state.found} 项${state.path ? ` · ${state.path}` : ""}`;
     if (state.phase === "canceled") return "扫描已取消。";
-    if (state.phase === "saved") return `已登记 ${state.added} 项。`;
+    if (state.phase === "saved") return `${state.organize ? "已整理" : "已登记"} ${state.added} 项。`;
     if (state.phase === "empty" || state.phase === "review") {
-      return `已检查 ${state.directories} 个目录 · ${state.candidates.length} 项新候选 · ${state.inaccessible} 个不可读位置`;
+      return `已检查 ${state.directories} 个目录 · ${state.candidates.length} 项${state.organize ? "整理建议" : "新候选"} · ${state.inaccessible} 个不可读位置`;
     }
     return "";
   }
@@ -415,10 +537,10 @@
     }
   }
 
-  async function startScan(paths) {
+  async function startScan(paths, organize = false) {
     get("scan-error").textContent = "";
     try {
-      updateScan(await api("scan/start", {paths}));
+      updateScan(await api("scan/start", {paths, organize}));
       renderRoots();
       await pollScan();
     } catch (error) {
@@ -427,7 +549,10 @@
   }
 
   function renderReview() {
+    ignored.clear();
+    get("review-title").textContent = scanState.organize ? "预览旧台账整理" : "确认扫描结果";
     const ordered = [...scanState.candidates].sort((a, b) => Number(a.uncertain) - Number(b.uncertain) || a.name.localeCompare(b.name));
+    const names = new Map([...data.items, ...ordered].map((item) => [item.key, item.name]));
     const rows = document.createDocumentFragment();
     for (const item of ordered) {
       const row = element("tr");
@@ -437,24 +562,58 @@
       check.value = item.index;
       check.checked = !item.uncertain;
       check.setAttribute("aria-label", `登记 ${item.name}`);
-      cell(row, check);
-      cell(row, item.name);
+      const actions = element("div", null, "item-line");
+      actions.append(check);
+      if (!item.update) {
+        const label = scanState.organize ? "保留独立" : "忽略";
+        const ignore = button(label, () => {
+          if (ignored.delete(item.index)) {
+            ignore.textContent = label;
+            check.disabled = false;
+          } else {
+            ignored.add(item.index);
+            ignore.textContent = "取消" + label;
+            check.checked = false;
+            check.disabled = true;
+          }
+          updateReviewCount();
+        });
+        actions.append(ignore);
+      }
+      cell(row, actions);
+      const name = element("div", item.name);
+      if (names.has(item.parent)) name.append(element("div", names.get(item.parent), "group-parent"));
+      cell(row, name);
       cell(row, kindBadge(item.kind));
-      cell(row, item.evidence);
+      const evidence = element("div", null, "review-evidence");
+      const label = {group: "归组", merge: "合并位置", hide: "移出台账"};
+      evidence.append(element("span", [item.update ? "更新入口与依据" : label[item.action], item.evidence]
+        .filter(Boolean).join(" · ")));
+      const contained = [...item.members, ...item.launchers].map((member) =>
+        element("div", [member.name || member.label, member.path, member.reason].filter(Boolean).join(" · "), "item-line"));
+      if (contained.length) evidence.append(section(`${contained.length} 个成员或入口`, contained));
+      if (item.canonical) evidence.append(element("div", "合并到 " + item.canonical, "group-parent"));
+      cell(row, evidence);
       cell(row, item.path);
       rows.append(row);
     }
     get("candidates").replaceChildren(rows);
     get("review-error").textContent = "";
-    get("review-summary").textContent = `${scanMessage(scanState)}。用途待确认的候选默认未勾选。`;
+    get("review-summary").textContent = scanState.organize ? scanMessage(scanState) :
+      `${scanMessage(scanState)}。待确认项默认未勾选。`;
+    get("review-excluded").hidden = !scanState.excludedCount;
+    get("review-excluded").querySelector("summary").textContent = `查看排除依据（${scanState.excludedCount}）`;
+    get("review-excluded").querySelector("pre").textContent =
+      scanState.excluded.map((item) => [item.path, item.reason, ...item.active].join(" · ")).join("\n");
     updateReviewCount();
     get("review-dialog").showModal();
   }
 
   function updateReviewCount() {
     const count = get("candidates").querySelectorAll("input:checked").length;
-    get("save-review").textContent = `登记所选（${count}）`;
-    get("save-review").disabled = !count;
+    const label = scanState.organize ? "确认整理" : "登记所选";
+    get("save-review").textContent = `${label}（${count}）${ignored.size ? ` · 忽略 ${ignored.size}` : ""}`;
+    get("save-review").disabled = !count && !ignored.size;
   }
 
   async function finishReview(action) {
@@ -462,7 +621,7 @@
     get("save-review").disabled = true;
     try {
       const selected = [...get("candidates").querySelectorAll("input:checked")].map((input) => Number(input.value));
-      updateScan(await api(`scan/${action}`, {selected}));
+      updateScan(await api(`scan/${action}`, {selected, preview: scanState.preview, ignored: [...ignored]}));
       get("review-dialog").close();
       if (action === "save") {
         if (get("scan-dialog").open) get("scan-dialog").close();
@@ -473,6 +632,52 @@
       showError(error, "review-error");
       updateReviewCount();
     }
+  }
+
+  function openOrganizer(title, nodes) {
+    get("organize-tools-title").textContent = title;
+    get("organize-tools-content").replaceChildren(...nodes);
+    if (!get("organize-tools").open) get("organize-tools").showModal();
+  }
+
+  async function showRemoved() {
+    try {
+      const entries = await api("removed");
+      const rows = entries.map((entry) => {
+        const row = element("div", null, "item-line");
+        row.append(element("span", `${entry.name} · ${entry.path}`),
+          button("恢复", async () => {
+            if (await inventoryAction("restore", {id: entry.id})) showRemoved();
+          }));
+        return row;
+      });
+      openOrganizer("恢复移出记录", rows.length ? rows : [element("p", "暂无移出的记录。")]);
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  function openExplain() {
+    const form = element("form", null, "item-line");
+    const input = element("input");
+    input.required = true;
+    input.placeholder = "输入要检查的绝对路径";
+    const result = element("div", null, "path-value");
+    const submit = element("button", "检查路径", "button primary");
+    form.append(input, submit, result);
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      try {
+        const explanation = await api(`explain?path=${encodeURIComponent(input.value)}`);
+        result.replaceChildren(element("p", explanation.reason));
+        if (explanation.ignored) result.append(button("取消忽略", async () => {
+          if (await inventoryAction("unignore", {key: explanation.path})) form.requestSubmit();
+        }));
+      } catch (error) {
+        result.textContent = error.message;
+      }
+    });
+    openOrganizer("检查未发现的路径", [form]);
   }
 
   function updateScrollButtons() {
@@ -516,6 +721,22 @@
   get("pick-entry").addEventListener("click", () => pick("entry-path",
     editing ? editing.kind === "app" : get("input-kind").value === "app", "edit-error"));
   for (const id of ["open-scan", "empty-scan"]) get(id).addEventListener("click", openScan);
+  get("organize").addEventListener("click", () => openOrganizer("整理旧台账", [
+    element("p", "根据已保存的扫描位置找出旧记录的归属，确认后写入台账。"),
+    button("生成整理预览", () => {
+      get("organize-tools").close();
+      openScan();
+      startScan(rootSelection().length ? rootSelection() : null, true);
+    }, "button primary"),
+    button("撤销最近一次整理", async () => {
+      if (await inventoryAction("undo")) {
+        get("organize-tools").close();
+        notify("已撤销最近一次整理。");
+      }
+    }),
+  ]));
+  get("removed").addEventListener("click", showRemoved);
+  get("explain").addEventListener("click", openExplain);
   get("roots").addEventListener("change", updateRootButtons);
   get("root-form").addEventListener("submit", (event) => { event.preventDefault(); changeRoots("add", [get("root-path").value]); });
   get("pick-root").addEventListener("click", () => pick("root-path", false, "scan-error"));
@@ -534,7 +755,10 @@
   });
   get("candidates").addEventListener("change", updateReviewCount);
   get("reset-review").addEventListener("click", () => {
-    for (const row of get("candidates").rows) row.querySelector("input").checked = row.dataset.uncertain === "false";
+    for (const row of get("candidates").rows) {
+      const checkbox = row.querySelector("input");
+      checkbox.checked = !checkbox.disabled && row.dataset.uncertain === "false";
+    }
     updateReviewCount();
   });
   get("save-review").addEventListener("click", () => finishReview("save"));

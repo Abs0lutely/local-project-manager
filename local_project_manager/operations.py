@@ -97,6 +97,23 @@ def launch(entry: Entry, *, wait=False, desktop=False) -> int | None:
     return process.wait() if wait else process.pid
 
 
+def launch_discovered(launcher: dict) -> None:
+    path = Path(launcher["path"])
+    cwd = Path(launcher["cwd"])
+    if not path.is_file() or not cwd.is_dir() or not Path(launcher["target"]).is_file():
+        raise ValueError("启动入口或工作目录已不可用。")
+    if os.name == "nt":
+        if path.suffix.casefold() == ".ps1":
+            powershell = shutil.which("powershell.exe")
+            if not powershell:
+                raise ValueError("找不到 PowerShell。")
+            subprocess.Popen([powershell, "-NoProfile", "-File", str(path)], cwd=cwd)
+        else:
+            os.startfile(str(path), cwd=str(cwd))
+    else:
+        subprocess.Popen([str(path)], cwd=cwd)
+
+
 def git_status(entry: Entry) -> str:
     _require_path(entry)
     if entry.kind != "git":

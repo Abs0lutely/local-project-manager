@@ -71,7 +71,10 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(self.catalog.list(), [])
         recommended = [item for item in report["candidates"] if not item["uncertain"]]
         self.assertEqual([item["name"] for item in recommended], ["Sample"])
-        self.api("scan/save", {"selected": [item["index"] for item in recommended]})
+        with self.assertRaises(HTTPError) as stale:
+            self.api("scan/save", {"preview": "old-preview", "selected": [recommended[0]["index"]]})
+        self.assertEqual(stale.exception.code, 400)
+        self.api("scan/save", {"preview": report["preview"], "selected": [item["index"] for item in recommended]})
         record, = self.api("state")["entries"]
         self.assertEqual(record["name"], "Sample")
         self.api("action", {"action": "edit", "id": record["id"], "fields": {

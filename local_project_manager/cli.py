@@ -8,11 +8,14 @@ import os
 import sqlite3
 import subprocess
 import sys
+from pathlib import Path
 from dataclasses import asdict
 
 from local_project_manager import __version__, operations
 from local_project_manager.catalog import Catalog, KINDS, tags_from
-from local_project_manager.discovery import DEFAULT_DEPTH, manual_candidate, scan
+from local_project_manager.discovery import DEFAULT_DEPTH, manual_candidate
+from local_project_manager.grouping import discover
+from local_project_manager.inventory import Inventory
 
 
 def as_json(data) -> str:
@@ -57,10 +60,12 @@ def build_parser():
     commands.add_parser("data-dir", help="显示本地数据库目录")
     listing = commands.add_parser("list", help="列出或搜索已登记的记录")
     catalog_filters(listing)
+    listing.add_argument("--grouped", action="store_true", help="按软件、整合包和项目分组")
     scanning = commands.add_parser("scan", help="扫描指定目录，或扫描已保存的位置")
     scanning.add_argument("paths", metavar="目录", nargs="*")
     scanning.add_argument("--depth", type=int, help=f"目录层数，0 为当前层，临时扫描默认 {DEFAULT_DEPTH}")
     scanning.add_argument("--include-uncertain", action="store_true", help="同时登记用途待确认的候选")
+    scanning.add_argument("--preview", action="store_true", help="只查看分组候选与识别依据")
     scanning.add_argument("--json", action="store_true", help="输出扫描摘要和错误的 JSON")
     roots = commands.add_parser("roots", help="管理扫描位置").add_subparsers(dest="root_action", required=True)
     roots.add_parser("list", help="列出已保存的位置")
@@ -134,19 +139,31 @@ def run_scan(catalog, args) -> int:
             roots = [(path, args.depth) for path, _ in roots]
     if not roots:
         raise ValueError("请提供扫描目录，或用 lpm roots add 保存扫描位置。")
-    report = scan(roots)
-    pending = catalog.unregistered(report.candidates)
-    uncertain = [item for item in pending if item.path in report.uncertain]
-    accepted = pending if args.include_uncertain else [item for item in pending if item.path not in report.uncertain]
-    report.added = catalog.discover(accepted)
+    grouped = discover(roots)
+    report = grouped.scan
+    inventory = Inventory(catalog, readonly=args.preview)
+    pending = inventory.choices(grouped)
+    uncertain = [item for item in pending if item["uncertain"] or item.get("update")]
+    if not args.preview:
+        report.added = inventory.accept([item for item in pending
+                                         if not item.get("update") and (args.include_uncertain or not item["uncertain"])])
     if args.json:
-        print(as_json({
-            "directories": report.directories, "found": len(report.candidates), "added": report.added,
+        result = {
+            "directories": report.directories, "found": len(grouped.groups), "added": report.added,
             "inaccessible": report.inaccessible, "errors": report.errors,
-            "uncertain": [{"path": item.path, "evidence": report.evidence[item.path]} for item in uncertain],
-        }))
+            "uncertain": [{"path": item["root"], "evidence": item["reason"]} for item in uncertain],
+        }
+        if args.preview:
+            result.update(groups=[{**item, "update": True} if item.get("update") else item for item in pending],
+                          excluded=[asdict(item) for item in grouped.excluded])
+        print(as_json(result))
+    elif args.preview:
+        for item in pending:
+            print(f'{item["name"]} · {item["root"]} · {item["reason"]}')
+        for item in grouped.excluded:
+            print(f"排除 · {item.path} · {item.reason}")
     else:
-        print(f"检查 {report.directories} 个目录，识别 {len(report.candidates)} 条，新增 {report.added} 条。")
+        print(f"检查 {report.directories} 个目录，识别 {len(grouped.groups)} 项，新增 {report.added} 项。")
         if uncertain and not args.include_uncertain:
             print(f"{len(uncertain)} 条用途待确认。使用 --json 查看路径和识别线索。")
         if report.inaccessible:
@@ -154,6 +171,29 @@ def run_scan(catalog, args) -> int:
             for error in report.errors:
                 print(error, file=sys.stderr)
     return int(report.directories == 0 and report.inaccessible > 0)
+
+
+def list_groups(catalog, args, location):
+    words = args.query.casefold().split()
+    result = []
+    for item in Inventory(catalog).list():
+        paths = [item["path"], *(value["path"] for value in item["locations"])]
+        if args.kind and item["kind"] != args.kind:
+            continue
+        if args.favorites and not item["favorite"]:
+            continue
+        if location and not any(Path(location) == Path(Path(path).anchor) for path in paths):
+            continue
+        if args.missing and any(Path(path).exists() for path in paths):
+            continue
+        text = " ".join((item["name"], item["notes"], *paths, *item["tags"], *item.get("search_terms", []))).casefold()
+        if all(word in text for word in words):
+            result.append(item)
+    if args.json:
+        print(as_json(result))
+    else:
+        for item in result:
+            print(f'{item["name"]} [{item["kind"]}]  {item["path"]}')
 
 
 def main(argv=None) -> int:
@@ -166,7 +206,7 @@ def main(argv=None) -> int:
         if args.action == "gui":
             from local_project_manager.gui import main as gui_main
             return gui_main()
-        catalog = Catalog()
+        catalog = Catalog(readonly=args.action == "scan" and args.preview)
         if args.action == "data-dir":
             print(catalog.file.parent)
         elif args.action == "scan":
@@ -183,6 +223,9 @@ def main(argv=None) -> int:
             location = args.location
             if location and len(location) == 2 and location.endswith(":"):
                 location += "\\"
+            if args.grouped:
+                list_groups(catalog, args, location)
+                return 0
             entries = catalog.list(args.query, args.kind, args.favorites, location)
             if args.missing:
                 entries = [entry for entry in entries if not entry.available]

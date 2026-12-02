@@ -135,6 +135,15 @@ input[type="checkbox"] { accent-color: var(--teal); width: 16px; height: 16px; }
 .review-table { min-width: 810px; }
 .review-table tr[data-uncertain="true"] { background: #fffaf2; }
 .review-table th:first-child, .review-table td:first-child { width: 60px; }
+.item-section { margin: 9px 0; padding: 7px; border: 1px solid var(--stroke); border-radius: 7px; }
+.item-section summary { cursor: pointer; font-weight: 600; }
+.item-line { display: grid; justify-items: start; gap: 4px; margin: 6px 0; overflow-wrap: anywhere; }
+.group-parent { color: var(--muted); overflow-wrap: anywhere; }
+.review-evidence { min-width: 205px; max-width: 430px; overflow-wrap: anywhere; }
+#organize-tools-content { display: grid; justify-items: start; gap: 9px; }
+#organize-tools-content form { width: 100%; }
+#organize-tools-content input { width: 100%; padding: 7px; }
+#review-excluded { margin-top: 9px; max-height: 24vh; overflow: auto; }
 pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.6 Consolas, "Microsoft YaHei UI", monospace; }
 .toast { position: fixed; z-index: 3; right: 20px; bottom: 18px; max-width: min(430px, 90vw); padding: 10px 14px; border-radius: 8px; color: #fff; background: #1c3c4b; box-shadow: var(--shadow); }
 .toast[data-error="true"] { background: #922d2c; }

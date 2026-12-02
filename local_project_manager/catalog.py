@@ -83,8 +83,11 @@ class Entry:
 
 
 class Catalog:
-    def __init__(self, file: Path | None = None):
+    def __init__(self, file: Path | None = None, *, readonly=False):
         self.file = file if file is not None else data_dir() / "catalog.sqlite3"
+        self.readonly = readonly
+        if readonly:
+            return
         self.file.parent.mkdir(parents=True, exist_ok=True)
         with self.connect() as db:
             db.executescript("""
@@ -110,7 +113,8 @@ class Catalog:
 
     @contextmanager
     def connect(self):
-        db = sqlite3.connect(self.file, timeout=15)
+        file = self.file.absolute().as_uri() + "?mode=ro" if self.readonly else self.file
+        db = sqlite3.connect(file, timeout=15, uri=self.readonly)
         db.row_factory = sqlite3.Row
         try:
             with db:
@@ -154,12 +158,16 @@ class Catalog:
 
     def discover(self, candidates: list[Candidate]) -> int:
         # Keep manually added records, edited names and entries removed from the inventory.
-        rows = [(path_key(item.path), item.path, item.kind, item.name, "scan") for item in candidates]
         with self.connect() as db:
-            cursor = db.executemany(
-                "INSERT OR IGNORE INTO entries(path_key, path, kind, name, source) VALUES(?, ?, ?, ?, ?)", rows,
-            )
-            return cursor.rowcount
+            return self.discover_in(db, candidates)
+
+    @staticmethod
+    def discover_in(db, candidates: list[Candidate]) -> int:
+        rows = [(path_key(item.path), item.path, item.kind, item.name, "scan") for item in candidates]
+        cursor = db.executemany(
+            "INSERT OR IGNORE INTO entries(path_key, path, kind, name, source) VALUES(?, ?, ?, ?, ?)", rows,
+        )
+        return cursor.rowcount
 
     def unregistered(self, candidates: list[Candidate]) -> list[Candidate]:
         with self.connect() as db:
@@ -231,6 +239,8 @@ class Catalog:
                 raise ValueError(f"找不到编号为 {entry_id} 的记录。")
 
     def roots(self) -> list[tuple[str, int]]:
+        if self.readonly and not self.file.is_file():
+            return []
         with self.connect() as db:
             return [(row["path"], row["depth"]) for row in db.execute("SELECT path, depth FROM roots ORDER BY path_key")]
 

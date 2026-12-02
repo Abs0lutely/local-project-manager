@@ -1,0 +1,154 @@
+"""Read-only Windows inventory sources."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+from collections import defaultdict
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from local_project_manager.catalog import normalize, path_key
+
+TOOLS = ("adb", "ffmpeg", "ffprobe", "git", "python", "pythonw", "node", "java")
+
+
+@dataclass(frozen=True)
+class Installed:
+    name: str
+    path: str
+    publisher: str = ""
+    target: str = ""
+
+
+@dataclass(frozen=True)
+class Shortcut:
+    path: str
+    target: str
+    arguments: str = ""
+    cwd: str = ""
+
+
+@dataclass
+class WindowsSources:
+    installed: list[Installed] = field(default_factory=list)
+    shortcuts: list[Shortcut] = field(default_factory=list)
+    active: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    errors: list[str] = field(default_factory=list)
+
+
+def in_scope(path: str, roots: list[tuple[str, int]]) -> bool:
+    return any(Path(path_key(path)).is_relative_to(path_key(root)) for root, _ in roots)
+
+
+def installed_programs(roots: list[tuple[str, int]]) -> list[Installed]:
+    import winreg
+
+    subkey = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"
+    entries = {}
+    for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+        for view in (winreg.KEY_WOW64_64KEY, winreg.KEY_WOW64_32KEY):
+            try:
+                with winreg.OpenKey(hive, subkey, 0, winreg.KEY_READ | view) as parent:
+                    for index in range(winreg.QueryInfoKey(parent)[0]):
+                        try:
+                            with winreg.OpenKey(parent, winreg.EnumKey(parent, index)) as item:
+                                program = read_install(item, roots)
+                                if program:
+                                    key = (path_key(program.path), program.name.casefold(), program.publisher.casefold())
+                                    if key not in entries or program.target:
+                                        entries[key] = program
+                        except OSError:
+                            continue
+            except OSError:
+                continue
+    return list(entries.values())
+
+
+def read_install(item, roots: list[tuple[str, int]]) -> Installed | None:
+    import winreg
+
+    def value(name):
+        try:
+            return winreg.QueryValueEx(item, name)[0]
+        except OSError:
+            return ""
+
+    name = str(value("DisplayName")).strip()
+    if not name or value("SystemComponent") == 1 or value("ParentKeyName"):
+        return None
+    folder = Path(os.path.expandvars(str(value("InstallLocation"))).strip().strip('"'))
+    icon = os.path.expandvars(str(value("DisplayIcon"))).strip()
+    icon = re.sub(r",\s*-?\d+$", "", icon).strip('"')
+    target = Path(icon)
+    if not folder.is_absolute() and target.is_absolute() and target.is_file() and target.suffix.casefold() == ".exe":
+        folder = target.parent
+    if (not folder.is_absolute() or folder == Path(folder.anchor) or str(folder).startswith("\\\\")
+            or not in_scope(str(folder), roots) or not folder.is_dir()):
+        return None
+    if not target.is_absolute() or not target.is_relative_to(folder) or not target.is_file() or target.suffix.casefold() != ".exe":
+        icon = ""
+    return Installed(name, normalize(folder), str(value("Publisher")).strip(), normalize(icon) if icon else "")
+
+
+def read_shortcuts(paths: list[str], *, shell_folders=False) -> list[Shortcut]:
+    if os.name != "nt" or not (powershell := shutil.which("powershell.exe")):
+        return []
+    script = r"""
+[Console]::InputEncoding = [Text.Encoding]::UTF8
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+$request = [Console]::In.ReadToEnd() | ConvertFrom-Json
+$links = @($request.paths)
+if ($request.shellFolders) {
+    foreach ($location in 'Programs','CommonPrograms','DesktopDirectory','CommonDesktopDirectory') {
+        $folder = [Environment]::GetFolderPath($location)
+        if ($folder -and (Test-Path -LiteralPath $folder -PathType Container)) {
+            $links += @(Get-ChildItem -LiteralPath $folder -Filter '*.lnk' -File -Recurse -ErrorAction SilentlyContinue).FullName
+        }
+    }
+}
+$shell = New-Object -ComObject WScript.Shell
+$rows = @(foreach ($path in ($links | Sort-Object -Unique)) {
+    try {
+        $link = $shell.CreateShortcut($path)
+        if ($link.TargetPath) {
+            @{path = $path; target = $link.TargetPath; arguments = $link.Arguments; cwd = $link.WorkingDirectory}
+        }
+    } catch {}
+})
+ConvertTo-Json -InputObject $rows -Compress
+"""
+    result = subprocess.run(
+        [powershell, "-NoProfile", "-NonInteractive", "-Command", script],
+        input=json.dumps({"paths": paths, "shellFolders": shell_folders}), capture_output=True,
+        encoding="utf-8-sig", timeout=18, creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+    if result.returncode:
+        raise OSError("无法读取 Windows 快捷方式。")
+    return [
+        Shortcut(normalize(row["path"]), normalize(row["target"]), row["arguments"] or "",
+                 row["cwd"] or str(Path(row["target"]).parent))
+        for row in json.loads(result.stdout) if row["target"] and Path(row["target"]).is_absolute()
+        and not row["target"].startswith("\\\\") and Path(row["target"]).is_file()
+    ]
+
+
+def sources(roots: list[tuple[str, int]], shortcuts: list[str]) -> WindowsSources:
+    if os.name != "nt":
+        return WindowsSources()
+    active = defaultdict(list)
+    for name in TOOLS:
+        path = shutil.which(name)
+        if path and in_scope(path, roots):
+            active[normalize(path)].append(name)
+    errors = []
+    try:
+        links = [link for link in read_shortcuts(shortcuts, shell_folders=True)
+                 if in_scope(link.target, roots)]
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        links = []
+        errors.append("读取 Windows 快捷方式失败，已继续使用磁盘候选。")
+    return WindowsSources(installed_programs(roots), links, {k: tuple(v) for k, v in active.items()}, errors)

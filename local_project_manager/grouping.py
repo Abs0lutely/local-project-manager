@@ -1,0 +1,349 @@
+"""Turn scan observations and Windows sources into software and project groups."""
+
+from __future__ import annotations
+
+import os
+import re
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+from local_project_manager import discovery, windows_sources
+from local_project_manager.catalog import Candidate, normalize, path_key
+
+ENVIRONMENT_MARKERS = {"conda-meta", "pyvenv.cfg"}
+COMPONENT_DIRS = {
+    "plugins", "extensions", "resources", "app.asar.unpacked", "runtime", "runtimes", "backup", "cache", "caches",
+    "node_cache", "_npx", "pkgs", "usr", "mingw64", "mingw32", "jbr", "lib", "lib64", "site-packages", "_internal",
+    "python", "python_embeded", "python_embedded", "models", "outputs", "deps", "cmd", "补丁",
+}
+RESOURCE_DIRS = {"模型文件", "ollama_models", "checkpoints"}
+SUPPORT_TOOLS = {
+    "adb", "ffmpeg", "ffprobe", "ffplay", "fastboot", "python", "pythonw", "pip", "pip3", "node", "java", "javaw",
+    "openssl", "7za", "7z", "aria2c", "busybox", "mp4box", "rubberband", "chromedriver", "msedgedriver",
+}
+START_SCRIPTS = re.compile(r"(?:^(?:go|run|start|launch|launching|webui|api)(?:[-_.\d]|$)|^\d+[.)、_-]|启动|运行|实时)", re.I)
+SCRIPT_TARGET = re.compile(r'(?:"([^"\r\n]+\.(?:py|exe|bat|cmd|ps1))"|([\w./\\-]+\.(?:py|exe|bat|cmd|ps1)))', re.I)
+README_NAMES = {"readme.md", "readme", "readme.txt", "readme_zh.md", "readme.zh-cn.md"}
+ENTRY_NAMES = ("server.py", "webui.py", "app.py", "main.py", "launch.py")
+
+
+@dataclass(frozen=True)
+class Evidence:
+    path: str
+    reason: str
+    active: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Launcher:
+    path: str
+    label: str
+    target: str
+    cwd: str
+    arguments: str = ""
+
+
+@dataclass
+class Group:
+    key: str
+    name: str
+    kind: str
+    root: str
+    reason: str
+    anchor: Candidate
+    parent: str | None = None
+    publisher: str = ""
+    uncertain: bool = False
+    directory_owner: bool = False
+    launchers: list[Launcher] = field(default_factory=list)
+    members: list[Evidence] = field(default_factory=list)
+
+    def record(self):
+        return asdict(self)
+
+
+@dataclass
+class GroupedScan:
+    scan: discovery.ScanReport
+    groups: list[Group] = field(default_factory=list)
+    excluded: list[Evidence] = field(default_factory=list)
+
+
+def ancestors(path: str):
+    value = Path(path_key(path))
+    return (str(part) for part in (value, *value.parents))
+
+
+def nearest_owner(path: str, owners: dict[str, Group]) -> Group | None:
+    return next((owners[part] for part in ancestors(path) if part in owners), None)
+
+
+def environment_at(path: Path) -> bool:
+    return ((path / "conda-meta").is_dir() or (path / "pyvenv.cfg").is_file()
+            or (path.name.casefold().startswith("wpy") and (path / "python" / "python.exe").is_file()))
+
+
+def explain(path: str, roots: list[tuple[str, int]], groups: list[dict]) -> dict:
+    path = normalize(path)
+    for group in groups:
+        if any(path_key(member["path"]) == path_key(path) for member in group["members"]):
+            return {"path": path, "reason": f"归入 {group['name']}"}
+        if path_key(group["root"]) == path_key(path):
+            return {"path": path, "reason": group["reason"]}
+    owners = {group["key"]: group for group in groups if group["directory_owner"]}
+    if owner := next((owners[part] for part in ancestors(path) if part in owners), None):
+        return {"path": path, "reason": f"位于 {owner['name']} 的目录内。可展开所属条目或手动登记。"}
+    containing = [(Path(path_key(root)), depth) for root, depth in roots
+                  if Path(path_key(path)).is_relative_to(path_key(root))]
+    if not containing:
+        return {"path": path, "reason": "路径不在已保存的扫描位置内。"}
+    if not Path(path).exists():
+        return {"path": path, "reason": "路径目前不可用。"}
+    folder = Path(path_key(path)) if Path(path).is_dir() else Path(path_key(path)).parent
+    eligible = []
+    for root, depth in containing:
+        relative = folder.relative_to(root)
+        if len(relative.parts) <= depth:
+            eligible.append((root, relative))
+    if not eligible:
+        return {"path": path, "reason": "超出已保存位置的扫描深度。"}
+    for root, relative in eligible:
+        for part in (folder, *folder.parents):
+            if not part.is_relative_to(root):
+                break
+            if environment_at(part):
+                return {"path": path, "reason": f"属于开发环境 · {part}"}
+        skipped = next((part for part in relative.parts if part in discovery.SKIP_DIRS or part.startswith(".")), None)
+        if skipped:
+            return {"path": path, "reason": f"命中默认排除目录 · {skipped}"}
+        resource = next((part for part in relative.parts if part in RESOURCE_DIRS), None)
+        if resource:
+            return {"path": path, "reason": f"属于资源目录 · {resource}"}
+    return {"path": path, "reason": "没有足够的项目、安装或启动入口线索，可手动登记。"}
+
+
+def launch_scripts(observation: discovery.DirectoryObservation) -> list[Launcher]:
+    result = []
+    folder = Path(observation.path)
+    for path in observation.scripts:
+        script = Path(path)
+        if not START_SCRIPTS.search(script.stem):
+            continue
+        if script.stem.casefold().startswith(("restart", "start-install", "start-update")):
+            continue
+        try:
+            with script.open("r", encoding="utf-8-sig", errors="replace") as stream:
+                lines = stream.read(32768).splitlines()
+        except OSError:
+            continue
+        targets = []
+        interpreter = None
+        inline_entry = any(re.search(r'(?i)(?:^|["\s])-(?:c|m)\s+["\w]', line)
+                           for line in lines if not line.lstrip().casefold().startswith(("rem ", "::", "#", "echo ")))
+        for line in lines:
+            if line.lstrip().casefold().startswith(("rem ", "::", "#", "echo ")):
+                continue
+            for match in SCRIPT_TARGET.finditer(line):
+                text = re.sub(r"^[a-zA-Z_]\w*=", "", match[1] or match[2])
+                text = re.sub(r"(?i)^%(?:~dp0|base_dir%|cd%)[\\/]*", "", text).replace("\\", os.sep)
+                target = Path(os.path.normpath(folder / text))
+                if target.is_relative_to(folder) and target != script and target.is_file():
+                    if target.stem.casefold() not in SUPPORT_TOOLS:
+                        targets.append(target)
+                    elif target.stem.casefold() in ("python", "pythonw"):
+                        interpreter = target
+        if not targets and inline_entry and interpreter:
+            targets.append(interpreter)
+        if targets:
+            chosen = next((target for target in targets if target.suffix.casefold() == ".py"), targets[0])
+            result.append(Launcher(path, script.stem, str(chosen), str(folder)))
+    return result
+
+
+def executable(candidate: Candidate) -> Launcher:
+    return Launcher(candidate.path, candidate.name, candidate.path, str(Path(candidate.path).parent))
+
+
+def discover(roots, *, cancel=None, progress=None, windows=None) -> GroupedScan:
+    raw = discovery.scan(roots, cancel=cancel, progress=progress, observe=True)
+    result = GroupedScan(raw)
+    if raw.canceled:
+        return result
+    observations = sorted(raw.observations.values(), key=lambda item: (len(Path(item.path).parts), path_key(item.path)))
+    links = [app.path for item in observations for app in item.apps if Path(app.path).suffix.casefold() == ".lnk"]
+    sources = windows(roots) if windows else windows_sources.sources(roots, links)
+    raw.errors.extend(sources.errors)
+    active = {path_key(path): names for path, names in sources.active.items()}
+    owners = {}
+    groups = {}
+    confined = {}
+    for root, _ in roots:
+        for part in (Path(root), *Path(root).parents):
+            if part.name.casefold() in RESOURCE_DIRS or environment_at(part):
+                confined[path_key(part)] = "资源目录" if part.name.casefold() in RESOURCE_DIRS else "开发环境"
+                break
+
+    def excluded(path, reason, parent=None):
+        item = Evidence(path, reason, active.get(path_key(path), ()))
+        result.excluded.append(item)
+        if parent:
+            parent.members.append(item)
+
+    def register(path, name, kind, reason, anchor, *, parent=None, publisher="", uncertain=False, owner=False, launchers=()):
+        key = path_key(path)
+        group = Group(key, name, kind, path, reason, anchor, parent.key if parent else None,
+                      publisher, uncertain, owner, list(launchers))
+        groups[key] = group
+        if owner:
+            owners[key] = group
+        return group
+
+    for item in sorted(sources.installed, key=lambda item: (path_key(item.path), not bool(item.target), item.name.casefold())):
+        if path_key(item.path) in owners:
+            continue
+        path = Path(item.path)
+        if path.name.casefold() in {"program files", "program files (x86)", "programdata", "windows", "appdata"}:
+            continue
+        localized = raw.observations.get(path_key(item.path))
+        target = item.target if item.target and discovery.executable_candidate(Path(item.target)) else ""
+        has_shortcut = target and any(path_key(link.target) == path_key(target) for link in sources.shortcuts)
+        if target and not has_shortcut and not discovery.portable_match(Path(target)):
+            target = ""
+        if not target and localized:
+            names = [app for app in localized.apps if Path(app.path).suffix.casefold() == ".exe"
+                     and Path(app.path).stem.casefold() not in SUPPORT_TOOLS]
+            primary = next((app for app in names if discovery.portable_match(Path(app.path))), None)
+            if primary or len(names) == 1:
+                target = (primary or names[0]).path
+        anchor = Candidate(target, "app", item.name) if target else Candidate(item.path, "folder", item.name)
+        register(item.path, item.name, "app", "Windows 安装记录", anchor, publisher=item.publisher,
+                 owner=True, launchers=[executable(anchor)] if target else [])
+
+    for item in observations:
+        if cancel is not None and cancel.is_set():
+            raw.canceled = True
+            return GroupedScan(raw)
+        folder = Path(item.path)
+        name = folder.name or item.path
+        key = path_key(item.path)
+        existing = owners.get(key)
+        up = nearest_owner(str(folder.parent), owners) if folder.parent != folder else None
+        private = False
+        if up:
+            parts = Path(key).relative_to(up.key).parts
+            private = any(part.casefold() in COMPONENT_DIRS for part in parts)
+        in_environment = bool(item.names & ENVIRONMENT_MARKERS)
+        winpython = name.casefold().startswith("wpy") and "python" in item.names and environment_at(folder)
+        if (in_environment or winpython) and not existing:
+            markers = ", ".join(sorted(item.names & ENVIRONMENT_MARKERS)) or "WinPython"
+            confined[key] = "开发环境"
+            excluded(item.path, "开发环境 · " + markers, up)
+            for app in item.apps:
+                excluded(app.path, "开发环境中的程序", up)
+            continue
+        resource = next((part for part in (folder, *folder.parents) if part.name.casefold() in RESOURCE_DIRS), None)
+        if (resource or any(part in confined for part in ancestors(item.path))) and not existing:
+            if resource and path_key(resource) not in confined:
+                confined[path_key(resource)] = "资源目录"
+                excluded(str(resource), "资源目录", up)
+            if name.casefold() in RESOURCE_DIRS:
+                confined[key] = "资源目录"
+            continue
+        scripts = launch_scripts(item) if not private and item.scripts else []
+        docs = bool(item.names & README_NAMES)
+        python_entry = next((entry for entry in ENTRY_NAMES if entry in item.names), None)
+        standalone_service = docs and python_entry and "requirements.txt" in item.names
+        possible_tool = up and python_entry == "webui.py" and folder.parent.name.casefold() == "tools" and not private
+        programs = [app for app in item.apps if Path(app.path).suffix.casefold() != ".lnk"
+                    and Path(app.path).stem.casefold() not in SUPPORT_TOOLS]
+        named = next((app for app in programs if discovery.portable_match(Path(app.path))), None)
+        git_install = {"git-bash.exe", "cmd", "usr"} <= item.names
+        android_sdk = {"adb.exe", "fastboot.exe", "source.properties"} <= item.names
+        has_uninstaller = any(val.startswith(("unins", "uninstall")) and val.endswith(".exe") for val in item.names)
+        if existing:
+            existing.launchers.extend(scripts)
+        elif item.git and (not private or up is None):
+            register(item.path, name, "git", "Git 仓库", Candidate(item.path, "git", name),
+                     parent=up, owner=True, launchers=scripts)
+        elif android_sdk and not up:
+            anchor = Candidate(str(folder / "adb.exe"), "app", name)
+            register(item.path, name, "tool", "Android SDK Platform-Tools", anchor,
+                     owner=True, launchers=[executable(anchor)])
+        elif git_install and not up:
+            anchor = Candidate(str(folder / "git-bash.exe"), "app", "Git for Windows")
+            cmds = [executable(anchor)] + [executable(app) for app in programs if app.name.casefold() == "git-cmd"]
+            register(item.path, "Git for Windows", "tool", "Git for Windows 的目录布局", anchor, owner=True, launchers=cmds)
+        elif not private and (scripts or standalone_service or possible_tool or
+                              (item.markers and (not up or up.kind in {"git", "project", "package"}))):
+            reason = ("本机启动脚本" if scripts else "README 和服务入口" if standalone_service else
+                      "子工具 WebUI 线索" if possible_tool else "项目清单 · " + ", ".join(item.markers))
+            kind = "package" if scripts and (item.names & {"runtime", "build_venv", "env", "models"}) else "project"
+            register(item.path, name, kind, reason, Candidate(item.path, "project", name), parent=up,
+                     owner=True, uncertain=bool(possible_tool and not scripts and not standalone_service), launchers=scripts)
+        elif not private and (named or (has_uninstaller and programs)) and folder.parent != folder:
+            primary = named or programs[0]
+            register(item.path, primary.name, "app", "软件目录中的启动程序", primary,
+                     parent=up, owner=True, launchers=[executable(primary)])
+        elif not private and not up and item.configs:
+            register(item.path, name, "project", "仅有配置线索 · " + ", ".join(item.configs),
+                     Candidate(item.path, "project", name), uncertain=True)
+        elif up and (item.markers or item.configs):
+            excluded(item.path, "所属软件中的插件、备份或项目组件", up)
+
+    resolved = {path_key(link.path) for link in sources.shortcuts}
+    for item in observations:
+        home = nearest_owner(item.path, owners)
+        is_environment = bool(item.names & ENVIRONMENT_MARKERS)
+        for app in item.apps:
+            if path_key(app.path) in resolved or (home and any(path_key(x.path) == path_key(app.path) for x in home.launchers)):
+                continue
+            if home:
+                excluded(app.path, "随所属软件提供的程序", home)
+            elif not is_environment and not any(part in confined for part in ancestors(app.path)):
+                suffix = Path(app.path).suffix.casefold()
+                only_tool = Path(app.path).stem.casefold() in SUPPORT_TOOLS
+                fallback = executable(app)
+                register(app.path, app.name, "tool" if only_tool else "app",
+                         "用途待确认的独立工具" if only_tool else "磁盘上的启动文件",
+                         app, uncertain=only_tool or not item.explicit or suffix == ".lnk", launchers=[fallback])
+
+    for link in sources.shortcuts:
+        target = path_key(link.target)
+        group = groups.get(target) or nearest_owner(link.target, owners)
+        if Path(link.target).suffix.casefold() not in discovery.APP_SUFFIXES + discovery.SCRIPT_SUFFIXES:
+            continue
+        if (Path(link.target).suffix.casefold() in discovery.APP_SUFFIXES and not discovery.executable_candidate(Path(link.target))
+                or not discovery.executable_candidate(Path(link.path))
+                or any(word in Path(link.path).stem for word in ("卸载", "安装程序"))):
+            excluded(link.path, "安装或维护程序", group)
+            continue
+        if any(part in confined for part in ancestors(link.target)):
+            excluded(link.path, "指向环境或资源目录的快捷方式", group)
+            continue
+        launcher = Launcher(link.path, Path(link.path).stem, link.target, link.cwd or str(Path(link.target).parent), link.arguments)
+        if group is None:
+            anchor = Candidate(link.target, "app", launcher.label)
+            group = register(link.target, anchor.name, "app", "Windows 快捷方式目标", anchor, launchers=[])
+        duplicate = any(
+            path_key(known.path) == path_key(launcher.path)
+            or (target in (path_key(known.path), path_key(known.target))
+                and known.arguments == launcher.arguments and path_key(known.cwd) == path_key(launcher.cwd))
+            for known in group.launchers
+        )
+        if duplicate:
+            excluded(launcher.path, "指向已有入口的快捷方式", group)
+        else:
+            group.launchers.append(launcher)
+            if group.anchor.kind == "folder":
+                group.anchor = Candidate(link.target, "app", group.name)
+        group.uncertain = False
+
+    for path, commands in sources.active.items():
+        group = groups.get(path_key(path)) or nearest_owner(path, owners)
+        if group and not any(path_key(member.path) == path_key(path) for member in group.members):
+            group.members.append(Evidence(path, "当前 PATH 指向的程序", commands))
+        elif not group:
+            excluded(path, "当前 PATH 指向的程序，所属软件待确认")
+
+    result.groups = list(groups.values())
+    return result

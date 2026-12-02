@@ -21,6 +21,9 @@
         <nav id="locations" class="navigation" aria-label="按盘符筛选"></nav>
       </div>
       <div class="sidebar-bottom">
+        <button type="button" class="quiet-button" id="organize">整理旧台账</button>
+        <button type="button" class="quiet-button" id="removed">恢复移出记录</button>
+        <button type="button" class="quiet-button" id="explain">检查未发现的路径</button>
         <button type="button" class="quiet-button" id="export">↓ 导出台账</button>
         <button type="button" class="quiet-button" id="quit">退出盘点</button>
       </div>
@@ -108,8 +111,14 @@
       <div class="table-scroll review-scroll" tabindex="0" aria-label="扫描候选，可横向滚动">
         <table class="review-table"><thead><tr><th scope="col">登记</th><th scope="col">名称</th><th scope="col">类型</th><th scope="col">识别线索</th><th scope="col">完整路径</th></tr></thead><tbody id="candidates"></tbody></table>
       </div>
+      <details id="review-excluded" hidden><summary></summary><pre></pre></details>
     </div>
     <footer class="dialog-footer"><span class="form-error" id="review-error" role="alert"></span><button class="button" id="reset-review">仅勾选推荐</button><button class="button primary" id="save-review"></button></footer>
+  </dialog>
+
+  <dialog id="organize-tools" class="wide" aria-labelledby="organize-tools-title">
+    <header class="dialog-heading"><h2 id="organize-tools-title">整理旧台账</h2><button type="button" class="icon-button" data-close aria-label="关闭">×</button></header>
+    <div id="organize-tools-content" class="dialog-content"></div>
   </dialog>
 
   <dialog id="text-dialog" class="wide" aria-labelledby="text-title">
