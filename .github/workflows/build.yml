@@ -37,8 +37,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not (Test-Path .\.venv\Scripts\lpm-gui.exe)) { throw 'GUI entry point was not installed' }
       - name: Test the catalog and the desktop
-        env:
-          LPM_RUN_GUI_TESTS: '1'
         run: .\.venv\Scripts\python.exe -m unittest discover -s tests -v
       - name: Build Windows executables
         run: |
@@ -47,9 +45,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $python -m pip check
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $python -m PyInstaller --noconfirm --onefile --windowed --paths . --name LocalProjectManager local_project_manager/desktop.pyw
+          & $python -m PyInstaller --noconfirm --onefile --windowed --paths . --add-data "local_project_manager/web:local_project_manager/web" --name LocalProjectManager local_project_manager/desktop.pyw
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $python -m PyInstaller --noconfirm --onefile --console --paths . --name lpm local_project_manager/__main__.py
+          & $python -m PyInstaller --noconfirm --onefile --console --paths . --add-data "local_project_manager/web:local_project_manager/web" --name lpm local_project_manager/__main__.py
       - name: Smoke test the packaged programs
         run: |
           $ErrorActionPreference = 'Stop'
@@ -62,7 +60,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Packaged scan failed' }
           $entries = & "./dist/lpm.exe" list --json | ConvertFrom-Json
           if ($LASTEXITCODE -ne 0 -or $entries.name -ne 'Example') { throw 'Packaged catalog failed' }
-          $desktop = Start-Process -FilePath "$PWD/dist/LocalProjectManager.exe" -PassThru
+          $desktop = Start-Process -FilePath "$PWD/dist/LocalProjectManager.exe" -WindowStyle Hidden -PassThru
           try {
             Start-Sleep -Seconds 5
             if ($desktop.HasExited) { throw "Packaged desktop exited with code $($desktop.ExitCode)" }
@@ -98,5 +96,5 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "盘点 $GITHUB_REF_NAME" \
-            --notes 'Windows x64 便携版。解压后双击 LocalProjectManager.exe，命令行使用 lpm.exe。桌面界面与 CLI 共用本地台账。' \
+            --notes-from-tag \
             LocalProjectManager-windows-x64.zip SHA256SUMS.txt

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -9,6 +10,46 @@ import sys
 from pathlib import Path
 
 from local_project_manager.catalog import Entry
+
+
+def pick_path(*, file: bool) -> str:
+    if os.name == "nt":
+        powershell = shutil.which("powershell.exe")
+        if not powershell:
+            raise ValueError("请选择手动输入路径。")
+        dialog = "OpenFileDialog" if file else "FolderBrowserDialog"
+        selected = "$dialog.FileName" if file else "$dialog.SelectedPath"
+        script = (
+            "Add-Type -AssemblyName System.Windows.Forms; "
+            "[Console]::OutputEncoding = [Text.Encoding]::UTF8; "
+            "$owner = New-Object System.Windows.Forms.Form; $owner.TopMost = $true; "
+            f"$dialog = New-Object System.Windows.Forms.{dialog}; "
+            f"try {{ if ($dialog.ShowDialog($owner) -eq 'OK') {{ {selected} }} }} "
+            "finally { $dialog.Dispose(); $owner.Dispose() }"
+        )
+        result = subprocess.run([powershell, "-NoProfile", "-Sta", "-Command", script], capture_output=True,
+                                encoding="utf-8-sig", errors="replace", creationflags=subprocess.CREATE_NO_WINDOW)
+    else:
+        chooser = shutil.which("zenity")
+        if not chooser:
+            raise ValueError("请选择手动输入路径。")
+        result = subprocess.run([chooser, "--file-selection", *([] if file else ["--directory"])],
+                                capture_output=True, text=True)
+    if result.returncode != 0 and result.stderr.strip():
+        raise ValueError("无法打开系统路径选择器，请手动输入路径。")
+    return result.stdout.rstrip("\r\n") if result.returncode == 0 else ""
+
+
+def local_drives() -> list[str]:
+    if os.name != "nt":
+        return []
+    from ctypes import windll
+    from string import ascii_uppercase
+
+    kernel32 = windll.kernel32
+    mask = kernel32.GetLogicalDrives()
+    available = [f"{letter}:\\" for index, letter in enumerate(ascii_uppercase) if mask & (1 << index)]
+    return [root for root in available if kernel32.GetDriveTypeW(root) in (2, 3)]
 
 
 def _require_path(entry: Entry) -> None:
@@ -72,3 +113,37 @@ def git_status(entry: Entry) -> str:
     if result.returncode:
         raise ValueError(result.stderr.strip() or "Git 状态读取失败。")
     return result.stdout.rstrip()
+
+
+def describe(entry: Entry) -> str:
+    _require_path(entry)
+    details = []
+    path = Path(entry.path)
+    if os.name == "nt" and entry.kind == "app" and path.suffix.casefold() == ".exe":
+        powershell = shutil.which("powershell.exe")
+        if powershell:
+            result = subprocess.run(
+                [powershell, "-NoProfile", "-NonInteractive", "-Command",
+                 "[Console]::OutputEncoding = [Text.Encoding]::UTF8; "
+                 "$v = (Get-Item -LiteralPath $env:LPM_INSPECT_FILE).VersionInfo; "
+                 "$v | Select-Object ProductName, FileDescription, CompanyName, ProductVersion | ConvertTo-Json -Compress"],
+                env={**os.environ, "LPM_INSPECT_FILE": entry.path}, capture_output=True,
+                encoding="utf-8-sig", errors="replace", creationflags=subprocess.CREATE_NO_WINDOW, timeout=8,
+            )
+            if result.returncode == 0 and result.stdout.strip():
+                metadata = json.loads(result.stdout)
+                fields = {"ProductName": "产品", "FileDescription": "说明", "CompanyName": "发布者", "ProductVersion": "版本"}
+                details.extend(f"{label}：{metadata[key]}" for key, label in fields.items() if metadata.get(key))
+
+    for name in ("README.zh-CN.md", "README_zh.md", "README.md", "README.txt", "README"):
+        readme = entry.directory / name
+        if readme.is_file() and not readme.is_symlink():
+            with readme.open("r", encoding="utf-8-sig", errors="replace") as file:
+                excerpt = file.read(2401).strip()
+            if excerpt:
+                details.append(f"{name}\n{excerpt[:2400]}{'…' if len(excerpt) > 2400 else ''}")
+                break
+
+    if not details:
+        details.append("没有找到本机产品说明或 README。你可以在备注中记录用途。")
+    return "\n\n".join([entry.path, *details])

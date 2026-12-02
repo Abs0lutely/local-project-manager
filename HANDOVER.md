@@ -13,7 +13,7 @@
 | 路径 | 职责 |
 | --- | --- |
 | `local_project_manager/cli.py`、`__main__.py` | 解析和执行 CLI 命令，输出文本或 JSON。 |
-| `local_project_manager/gui.py`、`desktop.pyw` | Tkinter 界面、目录扫描对话框、条目编辑和结果展示。扫描及 Git 状态读取在后台线程中运行，通过队列向界面返回结果。 |
+| `local_project_manager/gui.py`、`desktop.pyw`、`web/` | 桌面启动器、本机 HTTP 服务和 HTML/CSS 界面。后台扫描通过轮询发送进度和待登记候选。 |
 | `local_project_manager/discovery.py` | 按扫描位置和深度识别 Git 仓库、项目清单和启动文件，返回候选项及读取错误。 |
 | `local_project_manager/catalog.py` | SQLite 数据层。`entries` 记录条目元数据和隐藏状态，`roots` 记录扫描位置及深度。CLI 和 GUI 使用同一个数据目录。 |
 | `local_project_manager/operations.py` | 用户触发的打开目录、进程启动和 Git 状态读取。 |

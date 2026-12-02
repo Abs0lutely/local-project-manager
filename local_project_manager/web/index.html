@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>盘点 · 本地台账</title>
+  <link rel="stylesheet" href="/app.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <div class="layout">
+    <aside class="sidebar" aria-label="分类导航">
+      <div class="brand"><span class="brand-mark" aria-hidden="true">▤</span><strong>盘点</strong></div>
+      <nav id="views" class="navigation" aria-label="台账分类">
+        <button type="button" data-view="all" aria-pressed="true"><span aria-hidden="true">▦</span>全部条目</button>
+        <button type="button" data-view="favorite" aria-pressed="false"><span aria-hidden="true">☆</span>收藏</button>
+        <button type="button" data-view="cleanup" aria-pressed="false"><span aria-hidden="true">◇</span>待清理</button>
+      </nav>
+      <div class="locations">
+        <h2>位置</h2>
+        <nav id="locations" class="navigation" aria-label="按盘符筛选"></nav>
+      </div>
+      <div class="sidebar-bottom">
+        <button type="button" class="quiet-button" id="export">↓ 导出台账</button>
+        <button type="button" class="quiet-button" id="quit">退出盘点</button>
+      </div>
+    </aside>
+
+    <main>
+      <header class="topbar">
+        <h1>本地台账</h1>
+        <div class="cluster">
+          <button type="button" class="button" id="add-entry">＋ 手动登记</button>
+          <button type="button" class="button primary" id="open-scan">扫描位置</button>
+        </div>
+      </header>
+
+      <section id="categories" class="metrics" aria-label="按类型筛选"></section>
+
+      <div class="workspace">
+        <section class="panel inventory" aria-label="条目列表">
+          <div class="list-heading">
+            <div><h2 id="list-title">全部条目</h2><p id="list-count"></p></div>
+            <label class="search"><span aria-hidden="true">⌕</span><input id="search" type="search" aria-label="搜索台账" placeholder="搜索名称、路径、标签或备注"><kbd>Ctrl F</kbd></label>
+          </div>
+          <div class="table-controls">
+            <span id="list-location"></span>
+            <div class="cluster" role="group" aria-label="横向滚动">
+              <button type="button" class="icon-button" id="left" aria-label="列表向左滚动" title="向左滚动">‹</button>
+              <button type="button" class="icon-button" id="right" aria-label="列表向右滚动" title="向右滚动">›</button>
+            </div>
+          </div>
+          <div class="table-scroll" id="inventory-scroll" tabindex="0" aria-label="台账表格，可横向滚动">
+            <table id="inventory-table">
+              <thead><tr><th scope="col">名称</th><th scope="col">类型</th><th scope="col">盘符</th><th scope="col">完整路径</th><th scope="col">标签</th><th scope="col">来源</th></tr></thead>
+              <tbody id="items"></tbody>
+            </table>
+            <div class="empty-state" id="empty" hidden>
+              <strong id="empty-title"></strong>
+              <button type="button" class="button primary" id="empty-scan">添加扫描位置</button>
+            </div>
+          </div>
+          <footer class="list-footer"><span id="status" role="status"></span><div class="cluster" id="pagination"><button class="icon-button" id="previous" aria-label="上一页">‹</button><span id="page"></span><button class="icon-button" id="next" aria-label="下一页">›</button></div></footer>
+        </section>
+
+        <aside class="panel inspector" aria-label="条目详情" id="inspector"></aside>
+      </div>
+    </main>
+  </div>
+
+  <dialog id="edit-dialog" aria-labelledby="edit-title">
+    <form id="editor">
+      <header class="dialog-heading"><h2 id="edit-title"></h2><button type="button" class="icon-button" data-close aria-label="关闭">×</button></header>
+      <div class="dialog-content editor-fields">
+        <label class="span">路径<span class="input-group"><input id="entry-path" required><button type="button" class="button" id="pick-entry">浏览…</button></span></label>
+        <label id="input-kind-label">登记类型<select id="input-kind"><option value="folder">文件夹或项目</option><option value="app">软件文件</option></select></label>
+        <label>显示名称<input id="entry-name" placeholder="留空时使用文件名"></label>
+        <label id="entry-kind-label" hidden>条目类型<select id="entry-kind"></select></label>
+        <label>标签<input id="entry-tags" placeholder="用逗号分隔"></label>
+        <label class="span">备注<textarea id="entry-notes" rows="3"></textarea></label>
+        <label class="span">启动程序<input id="entry-program"></label>
+        <label class="span">启动参数<textarea id="entry-args" rows="2" placeholder="每行一个参数"></textarea></label>
+      </div>
+      <footer class="dialog-footer"><span class="form-error" id="edit-error" role="alert"></span><button type="button" class="button" data-close>取消</button><button type="submit" class="button primary" id="save-entry">保存</button></footer>
+    </form>
+  </dialog>
+
+  <dialog id="scan-dialog" class="wide" aria-labelledby="scan-title">
+    <header class="dialog-heading"><h2 id="scan-title">扫描位置</h2><button type="button" class="icon-button" data-close aria-label="关闭">×</button></header>
+    <div class="dialog-content">
+      <form id="root-form" class="root-form">
+        <label>目录或盘符<span class="input-group"><input id="root-path" placeholder="例如 E:\Projects" required><button type="button" class="button" id="pick-root">浏览…</button></span></label>
+        <label>扫描深度<input id="depth" type="number" min="0" max="32" required></label>
+        <button class="button" type="submit">添加</button>
+      </form>
+      <div class="cluster root-actions"><button class="button" id="add-drives">添加本地盘符</button><button class="button" id="set-depth">对所选设置深度</button><button class="button" id="remove-roots">移除所选位置</button></div>
+      <div id="roots"></div>
+      <p id="scan-progress" role="status"></p>
+      <details id="scan-errors" hidden><summary>查看不可读位置</summary><pre></pre></details>
+    </div>
+    <footer class="dialog-footer"><span class="form-error" id="scan-error" role="alert"></span><button class="button" id="cancel-scan" hidden>取消扫描</button><button class="button" id="scan-selected">扫描选中</button><button class="button primary" id="scan-all">扫描全部</button></footer>
+  </dialog>
+
+  <dialog id="review-dialog" class="wide" aria-labelledby="review-title">
+    <header class="dialog-heading"><h2 id="review-title">确认扫描结果</h2><button type="button" class="icon-button" id="discard-review" aria-label="放弃本次结果">×</button></header>
+    <div class="dialog-content">
+      <p id="review-summary"></p>
+      <div class="table-scroll review-scroll" tabindex="0" aria-label="扫描候选，可横向滚动">
+        <table class="review-table"><thead><tr><th scope="col">登记</th><th scope="col">名称</th><th scope="col">类型</th><th scope="col">识别线索</th><th scope="col">完整路径</th></tr></thead><tbody id="candidates"></tbody></table>
+      </div>
+    </div>
+    <footer class="dialog-footer"><span class="form-error" id="review-error" role="alert"></span><button class="button" id="reset-review">仅勾选推荐</button><button class="button primary" id="save-review"></button></footer>
+  </dialog>
+
+  <dialog id="text-dialog" class="wide" aria-labelledby="text-title">
+    <header class="dialog-heading"><h2 id="text-title"></h2><button type="button" class="icon-button" data-close aria-label="关闭">×</button></header>
+    <pre class="text-content" id="text-content"></pre>
+  </dialog>
+
+  <dialog id="confirm-dialog" aria-labelledby="confirm-title">
+    <form method="dialog"><header class="dialog-heading"><h2 id="confirm-title"></h2></header><p class="dialog-content" id="confirm-text"></p><footer class="dialog-footer"><button class="button" value="cancel">取消</button><button class="button danger" value="confirm">确认</button></footer></form>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" hidden></div>
+</body>
+</html>

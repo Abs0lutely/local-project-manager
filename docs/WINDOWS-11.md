@@ -1,6 +1,6 @@
 # Windows 11 本地开发教程
 
-以下命令在 Windows 11 x64 的 PowerShell 中执行。项目使用 Python 标准库运行，图形界面依赖 Python 安装自带的 Tkinter。打包使用独立的依赖清单。
+以下命令在 Windows 11 x64 的 PowerShell 中执行。项目使用 Python 标准库运行，桌面界面使用本机 Edge 或 Chrome 的独立窗口。打包使用独立的依赖清单。
 
 ## 1. 安装开发工具
 
@@ -11,15 +11,15 @@ winget install --id Git.Git --exact --source winget
 winget install --id Python.Python.3.12 --exact --source winget
 ~~~
 
-安装结束后，在新开的 PowerShell 中检查 Git、Python、Tkinter 和 SQLite。
+安装结束后，在新开的 PowerShell 中检查 Git、Python 和 SQLite。
 
 ~~~powershell
 git --version
 py -3.12 --version
-py -3.12 -c "import tkinter, sqlite3; print('Tk', tkinter.TkVersion, 'SQLite', sqlite3.sqlite_version)"
+py -3.12 -c "import sqlite3; print('SQLite', sqlite3.sqlite_version)"
 ~~~
 
-如果机器无法使用 WinGet，可用 [Git for Windows](https://gitforwindows.org/) 和 [Python for Windows](https://www.python.org/downloads/windows/) 的官方安装程序。安装 Python 3.12 x64 时保留 Python Launcher 和 Tcl/Tk 组件。
+如果机器无法使用 WinGet，可用 [Git for Windows](https://gitforwindows.org/) 和 [Python for Windows](https://www.python.org/downloads/windows/) 的官方安装程序。安装 Python 3.12 x64 时保留 Python Launcher。
 
 ## 2. 克隆迁移分支并安装
 
@@ -51,12 +51,10 @@ git status --short --branch
 .\.venv\Scripts\lpm.exe list --location D:
 ~~~
 
-在已登录的 Windows 桌面运行以下测试。用例会创建临时目录和测试台账，并用 `subst` 模拟两个盘符。
+以下测试会创建临时目录和测试台账，在 Windows 上用 `subst` 模拟两个盘符。
 
 ~~~powershell
-$env:LPM_RUN_GUI_TESTS = '1'
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
-Remove-Item Env:LPM_RUN_GUI_TESTS
 ~~~
 
 ## 4. 重新打包 Windows 程序
@@ -67,8 +65,8 @@ Remove-Item Env:LPM_RUN_GUI_TESTS
 $python = '.\.venv\Scripts\python.exe'
 & $python -m pip install -r requirements-build.txt
 & $python -m pip check
-& $python -m PyInstaller --noconfirm --onefile --windowed --paths . --name LocalProjectManager local_project_manager/desktop.pyw
-& $python -m PyInstaller --noconfirm --onefile --console --paths . --name lpm local_project_manager/__main__.py
+& $python -m PyInstaller --noconfirm --onefile --windowed --paths . --add-data "local_project_manager/web:local_project_manager/web" --name LocalProjectManager local_project_manager/desktop.pyw
+& $python -m PyInstaller --noconfirm --onefile --console --paths . --add-data "local_project_manager/web:local_project_manager/web" --name lpm local_project_manager/__main__.py
 .\dist\lpm.exe --version
 .\dist\LocalProjectManager.exe
 ~~~
@@ -85,4 +83,4 @@ Get-FileHash .\LocalProjectManager-windows-x64.zip -Algorithm SHA256
 - CLI 和 GUI 默认共用 `%LOCALAPPDATA%\LocalProjectManager\catalog.sqlite3`。用 `.\.venv\Scripts\lpm.exe data-dir` 查看实际目录。
 - 开发时若要使用独立台账，在启动 CLI 或 GUI 前执行 `$env:LOCAL_PROJECT_MANAGER_DATA = Join-Path $PWD.Path '.lpm-data'`。从同一终端启动的程序会使用该目录。
 - 搬迁已有台账时，先退出两边的程序并备份原数据库和目标数据库，再复制 `catalog.sqlite3`。台账保存绝对路径，磁盘位置变化后可编辑条目路径、更新扫描位置，再重新扫描。
-- 如果提示找不到 Tkinter，重新安装或修改 Python 安装，勾选 Tcl/Tk，并重新创建虚拟环境。如果 Git 状态按钮报找不到 Git，用 `git --version` 检查当前 PowerShell 能否找到 Git。
+- 如果桌面窗口无法打开，检查能否在本机启动 Edge 或 Chrome。如果 Git 状态按钮报找不到 Git，用 `git --version` 检查当前 PowerShell 能否找到 Git。

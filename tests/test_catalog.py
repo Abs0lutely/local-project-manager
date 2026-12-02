@@ -10,7 +10,7 @@ from pathlib import Path
 
 from local_project_manager.catalog import Catalog, path_key, tags_from
 from local_project_manager.discovery import manual_candidate, scan
-from local_project_manager.operations import git_status, launch
+from local_project_manager.operations import describe, git_status, launch
 
 
 class CatalogTests(unittest.TestCase):
@@ -89,6 +89,38 @@ class CatalogTests(unittest.TestCase):
             self.skipTest("Creating a symlink requires additional privileges on this host")
         self.assertEqual(scan([(str(self.tools), 3)]).candidates, [])
 
+    def test_broad_scan_separates_weak_hits_and_finds_nested_git(self):
+        outer = self.projects / "outer"
+        outer.mkdir()
+        (outer / "pyproject.toml").write_text('[project]\nname = "outer"\n', encoding="utf-8")
+        nested = outer / "modules" / "nested"
+        (nested / ".git").mkdir(parents=True)
+        (nested / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+        (outer / "helper.exe").touch()
+        (outer / "dist").mkdir()
+        (outer / "dist" / "noise.exe").touch()
+        (self.tools / "compose.yaml").touch()
+        (self.tools / "package.json").mkdir()
+        (self.tools / "pyproject.toml").write_text('[tool.ruff]\nline-length = 99\n', encoding="utf-8")
+        (self.tools / "unknown.exe").touch()
+        portable = self.tools / "Viewer Portable"
+        portable.mkdir()
+        (portable / "Viewer.exe").touch()
+
+        report = scan([(str(self.base), 5)])
+        by_name = {item.name: item for item in report.candidates}
+        self.assertEqual(set(by_name), {"outer", "nested", "软件盘", "unknown", "Viewer"})
+        self.assertEqual({by_name[name].path for name in ("软件盘", "unknown")}, report.uncertain)
+        self.assertIn("pyproject.toml", report.evidence[by_name["outer"].path])
+        self.assertIn(".git", report.evidence[by_name["nested"].path])
+        overlapping = scan([(str(self.base), 5), (str(self.tools), 0)])
+        self.assertNotIn(by_name["unknown"].path, overlapping.uncertain)
+
+    def test_describe_reads_local_readme(self):
+        (self.projects / "README_zh.md").write_text("本机说明", encoding="utf-8")
+        entry = self.catalog.add(manual_candidate(str(self.projects)))
+        self.assertIn("README_zh.md\n本机说明", describe(entry))
+
     def test_relocating_offline_entry_retains_id_and_settings(self):
         old = self.projects / "old"
         old.mkdir()
@@ -124,6 +156,7 @@ class CatalogTests(unittest.TestCase):
 
     def test_cli_and_catalog_share_storage(self):
         (self.tools / "测试.exe").touch()
+        (self.tools / "compose.yaml").touch()
         env = {**os.environ, "LOCAL_PROJECT_MANAGER_DATA": str(self.catalog.file.parent),
                "PYTHONIOENCODING": "utf-8"}
 
@@ -133,7 +166,10 @@ class CatalogTests(unittest.TestCase):
 
         cli("roots", "add", str(self.tools), "--depth", "0")
         self.assertEqual(self.catalog.roots(), [(str(self.tools), 0)])
-        self.assertEqual(json.loads(cli("scan", "--json"))["added"], 1)
+        report = json.loads(cli("scan", "--json"))
+        self.assertEqual(report["added"], 1)
+        self.assertEqual([row["path"] for row in report["uncertain"]], [str(self.tools)])
+        self.assertEqual(json.loads(cli("scan", "--include-uncertain", "--json"))["added"], 1)
         item, = json.loads(cli("list", "测试", "--kind", "app", "--json"))
         cli("edit", str(item["id"]), "--favorite", "--tags", "便携")
         updated, = self.catalog.list(favorites=True)
@@ -151,7 +187,7 @@ class CatalogTests(unittest.TestCase):
         (self.tools / "Portable.exe").touch()
         project = self.projects / "sample"
         project.mkdir()
-        (project / "package.json").touch()
+        (project / "package.json").write_text('{"name": "sample"}', encoding="utf-8")
         self.catalog.add_root(software + "\\", 0)
         self.catalog.add_root(source + "\\", 1)
         self.catalog.discover(scan(self.catalog.roots()).candidates)
