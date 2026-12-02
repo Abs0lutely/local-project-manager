@@ -58,6 +58,8 @@ htmlcov/
 .lpm-data/
 catalog.sqlite3
 catalog.sqlite3-*
+before-restore-*.sqlite3
+before-relocation-*.sqlite3
 local-project-manager.json
 Thumbs.db
 Desktop.ini

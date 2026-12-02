@@ -96,6 +96,26 @@ class GroupedInventoryTests(unittest.TestCase):
         inventory.change("restore", entry_id=original.id)
         self.assertEqual([item["name"] for item in inventory.list()], ["Editor"])
 
+    def test_folder_labels_do_not_override_project_or_environment_evidence(self):
+        self.file("Unrelated/checkpoints/pyproject.toml", '[project]\nname="document-revisions"')
+        self.file("Unrelated/checkpoints/preview.safetensors")
+        self.file("Shared datasets/weights.safetensors")
+        self.file("Launcher kit/start.bat", r'"Unpack Bin\python.exe" app.py')
+        self.file("Launcher kit/app.py")
+        self.file("Launcher kit/Unpack Bin/python.exe")
+        self.file("Launcher kit/Unpack Bin/Lib/os.py")
+        self.file("Launcher kit/Extras/Child Tool/webui.py")
+        self.file("Build tools/Portable interpreter/python/python.exe")
+        self.file("Build tools/Portable interpreter/python/Lib/os.py")
+        self.file("Build tools/Portable interpreter/scripts/notebook.exe")
+        report = discover([(str(self.root), 6)], windows=lambda roots: WindowsSources())
+        groups = {item.name: item for item in report.groups}
+        self.assertEqual(groups["checkpoints"].kind, "project")
+        self.assertEqual(groups["Shared datasets"].kind, "resource")
+        self.assertEqual(groups["Launcher kit"].kind, "package")
+        self.assertEqual(groups["Child Tool"].parent, groups["Launcher kit"].key)
+        self.assertNotIn("notebook", groups)
+
     def test_cross_location_merge_requires_confirmation_and_retains_launchers(self):
         first = self.file("SSD/App/app.exe")
         second = self.file("Backup/App/app.exe")

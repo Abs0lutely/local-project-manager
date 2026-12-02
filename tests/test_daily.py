@@ -41,20 +41,22 @@ class DailyTests(unittest.TestCase):
         return preview
 
     def test_archive_profile_records_files_and_associates_matching_project(self):
-        self.file("RVC/pyproject.toml", '[project]\nname="RVC"')
-        self.file("RVC/runtime/Lib/test/python39.zip")
-        self.file("RVC/base_library.zip")
-        archive = self.file("AI zips/RVC.7z")
-        self.file("ollama_models/weights.gguf")
+        self.file("Studio/pyproject.toml", '[project]\nname="studio"')
+        self.file("Studio/Engine Core/python.exe")
+        self.file("Studio/Engine Core/Lib/test/python39.zip")
+        self.file("Studio/base_library.zip")
+        self.file("Studio/python311.dll")
+        archive = self.file("Imported files/Studio.7z")
+        self.file("Shared artifacts/compute/weights.gguf")
         project_scan = self.scan("projects")
-        self.assertEqual([item.name for item in project_scan.groups], ["RVC"])
+        self.assertEqual([item.name for item in project_scan.groups], ["Studio"])
         self.confirm(project_scan, "projects")
         resources = self.scan("archives")
         self.assertEqual({item.kind for item in resources.groups}, {"archive", "resource"})
-        self.assertEqual({item.name for item in resources.groups}, {"RVC.7z", "ollama_models"})
+        self.assertEqual({item.name for item in resources.groups}, {"Studio.7z", "compute"})
         self.confirm(resources, "archives")
         item = next(item for item in self.daily.enrich(self.inventory.list()) if item["path"] == str(archive))
-        self.assertEqual(item["related"][0]["name"], "RVC")
+        self.assertEqual(item["related"][0]["name"], "Studio")
         self.assertEqual(item["launchers"], [])
 
     def test_preferred_location_reorders_launchers_but_keeps_legacy_id(self):

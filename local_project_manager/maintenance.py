@@ -1,0 +1,84 @@
+"""Catalog maintenance shared by the desktop app and CLI."""
+
+from collections import defaultdict
+from uuid import uuid4
+
+from local_project_manager.catalog_state import backup_file, describe_state, read_backup, read_state, replace_tables, write_backup
+from local_project_manager.daily import Daily
+from local_project_manager.inventory import Inventory, revision
+from local_project_manager.relocation import Relocation
+from local_project_manager.storage import cleanup_report
+
+
+class Maintenance:
+    def __init__(self, catalog):
+        self.catalog = catalog
+        self.inventory = Inventory(catalog)
+        self.daily = Daily(catalog)
+
+    def cleanup(self, key):
+        items = self.daily.enrich(self.inventory.list())
+        item = next((item for item in items if key in (item["key"], item["id"])), None)
+        if item is None and isinstance(key, int):
+            item = next((item for item in items if any(row["id"] == key for row in item["records"])), None)
+        if item is None:
+            raise ValueError("找不到这条软件或项目记录。")
+        entry_ids = {record["id"] for item in items for record in [item, *item["records"]]}
+        actions = defaultdict(list)
+        for row in self.daily.actions_for(entry_ids):
+            actions[row["entry_id"]].append(row)
+        return cleanup_report(item, items, actions, self.catalog.file)
+
+    def backup(self, filename):
+        path = backup_file(self.catalog, filename)
+        write_backup(self.catalog, path)
+        return {"path": str(path)}
+
+    def restore_preview(self, filename):
+        path, incoming = read_backup(self.catalog, filename)
+        with self.catalog.connect() as db:
+            db.execute("BEGIN")
+            return self._restore_plan(path, incoming, read_state(db))
+
+    def restore(self, filename, token):
+        path, incoming = read_backup(self.catalog, filename)
+        with self.catalog.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            plan = self._restore_plan(path, incoming, read_state(db))
+            if token != plan["token"]:
+                raise ValueError("台账或备份已变化，请重新预览恢复。")
+            recovery = self._recovery("restore")
+            replace_tables(db, incoming)
+        return {"recovery": str(recovery), "restored": plan["incoming"]}
+
+    @staticmethod
+    def _restore_plan(path, incoming, current):
+        return {"path": str(path), "incoming": describe_state(incoming), "current": describe_state(current),
+                "token": revision([str(path), incoming, current])}
+
+    def relocate_preview(self, old, new):
+        relocation = Relocation(old, new)
+        with self.catalog.connect() as db:
+            db.execute("BEGIN")
+            plan, _ = relocation.plan(read_state(db))
+        return plan
+
+    def relocate(self, old, new, token):
+        relocation = Relocation(old, new)
+        with self.catalog.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            plan, changed = relocation.plan(read_state(db))
+            if token != plan["token"]:
+                raise ValueError("台账或目标路径已变化，请重新预览迁移。")
+            if not changed:
+                raise ValueError("没有与源目录匹配的记录。")
+            if plan["conflicts"]:
+                raise ValueError("目标路径已有台账记录，请先处理冲突。")
+            recovery = self._recovery("relocation")
+            replace_tables(db, changed)
+        return {"recovery": str(recovery), "updated": plan["counts"]}
+
+    def _recovery(self, operation):
+        path = self.catalog.file.absolute().with_name(f"before-{operation}-{uuid4().hex}.sqlite3")
+        write_backup(self.catalog, path)
+        return path
