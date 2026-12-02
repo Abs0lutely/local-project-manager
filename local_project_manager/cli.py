@@ -17,6 +17,7 @@ from local_project_manager.discovery import DEFAULT_DEPTH, manual_candidate
 from local_project_manager.grouping import PROFILES, discover
 from local_project_manager.daily import Daily, purpose_matches
 from local_project_manager.inventory import Inventory
+from local_project_manager.maintenance import Maintenance
 
 
 def as_json(data) -> str:
@@ -95,6 +96,19 @@ def build_parser():
     running = commands.add_parser("run", help="启动软件或运行项目的自定义命令")
     running.add_argument("id", type=int)
     running.add_argument("--wait", action="store_true", help="等待并返回进程退出码")
+    cleanup = commands.add_parser("cleanup", aliases=["space"], help="查看空间统计与清理影响")
+    cleanup.add_argument("id", type=int)
+    backup = commands.add_parser("backup", help="新建完整台账备份")
+    backup.add_argument("file", metavar="备份文件")
+    restore = commands.add_parser("restore", help="预览或确认恢复台账")
+    restore.add_argument("file", metavar="备份文件")
+    relocate = commands.add_parser("relocate", help="预览或确认批量更新台账路径")
+    relocate.add_argument("old", metavar="原目录")
+    relocate.add_argument("new", metavar="新目录")
+    for command in (cleanup, backup, restore, relocate):
+        command.add_argument("--json", action="store_true")
+    for command in (restore, relocate):
+        command.add_argument("--apply", metavar="确认码", help="使用确认码应用刚才的预览")
     return parser
 
 
@@ -215,6 +229,47 @@ def list_groups(catalog, args, location):
             print(f'{item["name"]} [{item["kind"]}]  {item["path"]}')
 
 
+def maintain(catalog, args):
+    maintenance = Maintenance(catalog)
+    if args.action in ("cleanup", "space"):
+        result = maintenance.cleanup(args.id)
+    elif args.action == "backup":
+        result = maintenance.backup(args.file)
+    elif args.action == "restore":
+        result = (maintenance.restore(args.file, args.apply) if args.apply is not None
+                  else maintenance.restore_preview(args.file))
+    elif args.apply is not None:
+        result = maintenance.relocate(args.old, args.new, args.apply)
+    else:
+        result = maintenance.relocate_preview(args.old, args.new)
+    if args.json:
+        print(as_json(result))
+    elif args.action in ("cleanup", "space"):
+        categories = {"files": "其他文件", "models": "模型", "archives": "归档", "environment": "运行环境",
+                      "nested": "其他已登记条目", "shared": "共享或正在使用"}
+        statuses = {"counted": "已检查", "offline": "盘符离线", "missing": "路径失效", "unreadable": "无法读取",
+                    "link": "跳过链接", "overlap": "已计入上层位置"}
+        print(f'{result["name"]} · 文件大小 {result["bytes"]:,} 字节')
+        for location in result["locations"]:
+            print(f'  {location["path"]} · {location["bytes"]:,} 字节 · {statuses[location["status"]]}')
+        for category, size in result["categories"].items():
+            print(f"  {categories[category]} · {size:,} 字节")
+        print(f'跳过链接 {result["links"]} 项，读取失败 {result["errors"]} 项。')
+        if args.action == "cleanup":
+            for detail in (*result["protected"], *result["external"], *result["user_data"]):
+                print(f'  {detail["path"]} · {detail["reason"]}')
+            if result["windows_installed"]:
+                print("Windows 安装记录可在系统设置的「已安装的应用」中核对。")
+    elif "recovery" in result:
+        print(f'操作完成。恢复点 · {result["recovery"]}')
+    elif args.action == "backup":
+        print(f'台账已备份到 {result["path"]}')
+    else:
+        print(as_json({key: value for key, value in result.items() if key != "token"}))
+        if args.action == "restore" or result["counts"] and not result["conflicts"]:
+            print(f'确认时加 --apply {result["token"]}')
+
+
 def main(argv=None) -> int:
     if os.name == "nt":
         for stream in (sys.stdout, sys.stderr):
@@ -288,6 +343,8 @@ def main(argv=None) -> int:
                 return result
             if result is not None:
                 print(f"已启动，PID {result}。")
+        elif args.action in ("space", "cleanup", "backup", "restore", "relocate"):
+            maintain(catalog, args)
     except (OSError, ValueError, sqlite3.Error, subprocess.TimeoutExpired) as error:
         print(f"错误：{error}", file=sys.stderr)
         return 1

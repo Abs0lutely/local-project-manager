@@ -24,6 +24,7 @@ from local_project_manager.daily import Daily, PURPOSE_TERMS
 from local_project_manager.discovery import DEFAULT_DEPTH, manual_candidate
 from local_project_manager.grouping import PROFILES, discover, explain
 from local_project_manager.inventory import Inventory
+from local_project_manager.maintenance import Maintenance
 from local_project_manager.windows_sources import version_metadata
 
 ASSETS = {
@@ -40,10 +41,12 @@ class DesktopServer(ThreadingHTTPServer):
         self.catalog = catalog
         self.inventory = Inventory(catalog)
         self.daily = Daily(catalog)
+        self.maintenance = Maintenance(catalog)
         self.origin = f"http://127.0.0.1:{self.server_port}"
         self.token = secrets.token_urlsafe(24)
         self.url = f"{self.origin}/#{self.token}"
         self.scan_lock = threading.Lock()
+        self.index_lock = threading.Lock()
         self.scan_state = {"phase": "idle"}
         self.scan_report = None
         self.cancel_scan = threading.Event()
@@ -69,7 +72,8 @@ class DesktopServer(ThreadingHTTPServer):
     def daily_action(self, data):
         action = data["action"]
         if action == "index":
-            return {"indexed": self.daily.index(self.inventory.list(), version_metadata)}
+            with self.index_lock:
+                return {"indexed": self.daily.index(self.inventory.list(), version_metadata)}
         item = self.item(data["key"])
         if action == "location":
             self.daily.set_role(item, data["path"], data["role"])
@@ -124,6 +128,32 @@ class DesktopServer(ThreadingHTTPServer):
         else:
             self.inventory.change(action, key=data.get("key", ""), entry_id=data.get("id"), value=data.get("value"))
 
+    def maintenance_action(self, data):
+        action = data["action"]
+        if action == "cleanup":
+            report = self.maintenance.cleanup(data["key"])
+            report["windows_installed"] = report["windows_installed"] and os.name == "nt"
+            return report
+        if action == "installed-apps":
+            item = self.item(data["key"])
+            if not any(location["reason"] == "Windows 安装记录" for location in item["locations"]):
+                raise ValueError("该条目没有已登记的 Windows 安装位置。")
+            return operations.open_installed_apps()
+        if action == "backup":
+            return self.maintenance.backup(data["file"])
+        if action == "restore-preview":
+            return self.maintenance.restore_preview(data["file"])
+        if action == "relocate-preview":
+            return self.maintenance.relocate_preview(data["old"], data["new"])
+        if action in ("restore", "relocate"):
+            with self.scan_lock, self.index_lock:
+                if self.scan_state["phase"] in ("running", "review"):
+                    raise ValueError("请完成或关闭当前扫描预览，再继续操作台账。")
+                if action == "restore":
+                    return self.maintenance.restore(data["file"], data["token"])
+                return self.maintenance.relocate(data["old"], data["new"], data["token"])
+        raise ValueError("未知台账维护操作。")
+
     def roots(self, data):
         action = data["action"]
         paths = data["paths"]
@@ -142,7 +172,7 @@ class DesktopServer(ThreadingHTTPServer):
     def act(self, data):
         action = data["action"]
         if action == "pick":
-            return operations.pick_path(file=data["file"])
+            return operations.pick_path(file=data["file"], save=bool(data.get("save")))
         if action in ("add", "edit"):
             fields = data["fields"]
             if "tags" in fields:
@@ -211,7 +241,8 @@ class DesktopServer(ThreadingHTTPServer):
 
     def index_scan(self, keys):
         try:
-            self.daily.index([item for item in self.inventory.list() if item["key"] in keys], version_metadata)
+            with self.index_lock:
+                self.daily.index([item for item in self.inventory.list() if item["key"] in keys], version_metadata)
         except (OSError, sqlite3.Error, ValueError):
             # The manual index action can retry after files are available.
             pass
@@ -345,6 +376,8 @@ class DesktopRequest(BaseHTTPRequestHandler):
                 value = self.server.inventory_action(data)
             elif path == "/api/daily":
                 value = self.server.daily_action(data)
+            elif path == "/api/maintenance":
+                value = self.server.maintenance_action(data)
             elif path.startswith("/api/scan/"):
                 value = self.server.scan_action(path.rsplit("/", 1)[-1], data)
             elif path == "/api/quit":

@@ -26,6 +26,7 @@
         <button type="button" class="quiet-button" id="removed">恢复移出记录</button>
         <button type="button" class="quiet-button" id="explain">检查未发现的路径</button>
         <button type="button" class="quiet-button" id="export">↓ 导出台账</button>
+        <button type="button" class="quiet-button" id="maintain">备份与迁移</button>
         <button type="button" class="quiet-button" id="quit">退出盘点</button>
       </div>
     </aside>
@@ -135,6 +136,27 @@
   <dialog id="organize-tools" class="wide" aria-labelledby="organize-tools-title">
     <header class="dialog-heading"><h2 id="organize-tools-title">整理旧台账</h2><button type="button" class="icon-button" data-close aria-label="关闭">×</button></header>
     <div id="organize-tools-content" class="dialog-content"></div>
+  </dialog>
+
+  <dialog id="storage-dialog" class="wide" aria-labelledby="storage-title">
+    <header class="dialog-heading"><h2 id="storage-title">空间与清理预览</h2><button type="button" class="icon-button" data-close aria-label="关闭">×</button></header>
+    <div id="storage-content" class="dialog-content" aria-live="polite"></div>
+  </dialog>
+
+  <dialog id="maintenance-dialog" class="wide" aria-labelledby="maintenance-title">
+    <form id="maintenance-form">
+      <header class="dialog-heading"><h2 id="maintenance-title">备份与迁移</h2><button type="button" class="icon-button" data-close aria-label="关闭">×</button></header>
+      <div class="dialog-content">
+        <div class="editor-fields">
+          <label class="span">操作<select id="maintenance-mode"><option value="backup">创建完整备份</option><option value="restore">从备份恢复</option><option value="relocate">批量迁移路径</option></select></label>
+          <label class="span"><span id="maintenance-path-label">备份文件</span><span class="input-group"><input id="maintenance-path" required><button type="button" class="button" data-maintenance-pick="maintenance-path">浏览…</button></span></label>
+          <label class="span" id="maintenance-target-label" hidden>新目录<span class="input-group"><input id="maintenance-target"><button type="button" class="button" data-maintenance-pick="maintenance-target">浏览…</button></span></label>
+        </div>
+        <p id="maintenance-description" class="muted"></p>
+        <div id="maintenance-result" aria-live="polite"></div>
+      </div>
+      <footer class="dialog-footer"><span id="maintenance-error" class="form-error" role="alert"></span><button type="button" class="button" data-close>关闭</button><button type="submit" class="button primary" id="maintenance-preview">保存备份</button><button type="button" class="button primary" id="maintenance-apply" hidden>确认</button></footer>
+    </form>
   </dialog>
 
   <dialog id="text-dialog" class="wide" aria-labelledby="text-title">

@@ -32,7 +32,7 @@ APP_SUFFIXES = (".exe", ".lnk", ".appimage")
 SOLUTION_SUFFIXES = (".sln", ".slnx", ".csproj")
 SCRIPT_SUFFIXES = (".bat", ".cmd", ".ps1")
 ARCHIVE_SUFFIXES = (".zip", ".7z", ".rar", ".tar", ".tar.gz", ".tgz")
-RESOURCE_DIRS = {"模型文件", "ollama_models", "checkpoints"}
+MODEL_SUFFIXES = (".gguf", ".safetensors", ".onnx", ".tflite")
 IGNORED_APP_NAMES = {
     "uninstall", "uninstaller", "setup", "install", "installer",
     "update", "updater", "maintenancetool", "crashreporter", "crashpad_handler",
@@ -65,6 +65,11 @@ class DirectoryObservation:
     configs: tuple[str, ...]
     explicit: bool
     archives: tuple[str, ...] = ()
+    model_files: tuple[str, ...] = ()
+
+
+def model_filename(name: str) -> bool:
+    return name.casefold().endswith(MODEL_SUFFIXES)
 
 
 def project_kind(names: set[str]) -> str | None:
@@ -203,6 +208,7 @@ def scan(
             environment = bool(names & {"conda-meta", "pyvenv.cfg"})
             scripts = []
             archives = []
+            models = []
             for item in items:
                 if cancel is not None and cancel.is_set():
                     report.canceled = True
@@ -226,6 +232,8 @@ def scan(
                         scripts.append(item.path)
                     elif observe and name.endswith(ARCHIVE_SUFFIXES) and item.is_file(follow_symlinks=False) and not is_link(item):
                         archives.append(item.path)
+                    elif observe and model_filename(name) and item.is_file(follow_symlinks=False) and not is_link(item):
+                        models.append(item.path)
                     elif ((observe or not git_only) and (name in PROJECT_MARKERS or name in CONFIG_MARKERS
                                             or name.endswith(SOLUTION_SUFFIXES + APP_SUFFIXES))
                           and item.is_file(follow_symlinks=False) and not is_link(item)):
@@ -249,12 +257,12 @@ def scan(
             if observe:
                 apps = tuple(candidate for item in files.values() if (candidate := app_candidate(item)) is not None)
                 previous = report.observations.get(directory_key)
-                if (apps or git or markers or configs or scripts or archives or environment
-                        or Path(current).name.casefold() in RESOURCE_DIRS
+                if (apps or git or markers or configs or scripts or archives or models or environment
+                        or {"python", "scripts"} <= names
                         or names & {"webui.py", "server.py", "app.py", "main.py", "launch.py"}):
                     report.observations[directory_key] = DirectoryObservation(
                         current, names, apps, tuple(scripts), git, tuple(sorted(markers)), tuple(sorted(configs)),
-                        explicit or bool(previous and previous.explicit), tuple(archives),
+                        explicit or bool(previous and previous.explicit), tuple(archives), tuple(models),
                     )
             if git:
                 record(Candidate(current, "git", name), "Git 仓库（.git）")

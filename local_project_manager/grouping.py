@@ -16,7 +16,6 @@ COMPONENT_DIRS = {
     "node_cache", "_npx", "pkgs", "usr", "mingw64", "mingw32", "jbr", "lib", "lib64", "site-packages", "_internal",
     "python", "python_embeded", "python_embedded", "models", "output", "outputs", "deps", "cmd", "补丁",
 }
-RESOURCE_DIRS = discovery.RESOURCE_DIRS
 PROFILES = {
     "all": "全部线索", "apps": "软件与整合包", "projects": "源码与 Git", "archives": "归档与模型资源",
 }
@@ -89,8 +88,23 @@ def nearest_owner(path: str, owners: dict[str, Group]) -> Group | None:
 
 
 def environment_at(path: Path) -> bool:
-    return ((path / "conda-meta").is_dir() or (path / "pyvenv.cfg").is_file()
-            or (path.name.casefold().startswith("wpy") and (path / "python" / "python.exe").is_file()))
+    return (path / "conda-meta").is_dir() or (path / "pyvenv.cfg").is_file()
+
+
+def embedded_environment(path: Path) -> bool:
+    def runtime(directory):
+        return (directory / "python.exe").is_file() and (directory / "Lib").is_dir()
+
+    return runtime(path) or (runtime(path / "python") and (path / "scripts").is_dir())
+
+
+def model_directory(path: Path) -> bool:
+    try:
+        with os.scandir(path) as entries:
+            return any(discovery.model_filename(entry.name) and entry.is_file(follow_symlinks=False)
+                       and not discovery.is_link(entry) for entry in entries)
+    except OSError:
+        return False
 
 
 def explain(path: str, roots: list[tuple[str, int]], groups: list[dict]) -> dict:
@@ -121,19 +135,19 @@ def explain(path: str, roots: list[tuple[str, int]], groups: list[dict]) -> dict
         for part in (folder, *folder.parents):
             if not part.is_relative_to(root):
                 break
-            if environment_at(part):
+            if environment_at(part) or embedded_environment(part):
                 return {"path": path, "reason": f"属于开发环境 · {part}"}
         skipped = next((part for part in relative.parts if part in discovery.SKIP_DIRS or part.startswith(".")), None)
         if skipped:
             return {"path": path, "reason": f"命中默认排除目录 · {skipped}"}
-        resource = next((part for part in relative.parts if part in RESOURCE_DIRS), None)
-        if resource:
-            return {"path": path, "reason": f"属于资源目录 · {resource}"}
+        if model_directory(folder):
+            return {"path": path, "reason": "目录包含模型文件，可用归档与模型资源预设检查。"}
     return {"path": path, "reason": "没有足够的项目、安装或启动入口线索，可手动登记。"}
 
 
-def launch_scripts(observation: discovery.DirectoryObservation) -> list[Launcher]:
+def launch_scripts(observation: discovery.DirectoryObservation) -> tuple[list[Launcher], bool]:
     result = []
+    bundled_runtime = False
     folder = Path(observation.path)
     for path in observation.scripts:
         script = Path(path)
@@ -167,7 +181,8 @@ def launch_scripts(observation: discovery.DirectoryObservation) -> list[Launcher
         if targets:
             chosen = next((target for target in targets if target.suffix.casefold() == ".py"), targets[0])
             result.append(Launcher(path, script.stem, str(chosen), str(folder)))
-    return result
+            bundled_runtime |= interpreter is not None
+    return result, bundled_runtime
 
 
 def executable(candidate: Candidate) -> Launcher:
@@ -197,8 +212,8 @@ def discover(roots, *, cancel=None, progress=None, windows=None, profile="all") 
     confined = {}
     for root, _ in roots:
         for part in (Path(root), *Path(root).parents):
-            if part.name.casefold() in RESOURCE_DIRS or environment_at(part):
-                confined[path_key(part)] = "资源目录" if part.name.casefold() in RESOURCE_DIRS else "开发环境"
+            if environment_at(part):
+                confined[path_key(part)] = "开发环境"
                 break
 
     def excluded(path, reason, parent=None):
@@ -251,30 +266,22 @@ def discover(roots, *, cancel=None, progress=None, windows=None, profile="all") 
             parts = Path(key).relative_to(up.key).parts
             private = any(part.casefold() in COMPONENT_DIRS for part in parts)
         in_environment = bool(item.names & ENVIRONMENT_MARKERS)
-        winpython = name.casefold().startswith("wpy") and "python" in item.names and environment_at(folder)
-        if (in_environment or winpython) and not existing:
-            markers = ", ".join(sorted(item.names & ENVIRONMENT_MARKERS)) or "WinPython"
+        scripts, bundled_runtime = launch_scripts(item) if not private and item.scripts else ([], False)
+        embedded = (not (item.git or item.markers or scripts) and bool(item.names & {"python", "python.exe"})
+                    and embedded_environment(folder))
+        if (in_environment or embedded) and not existing:
+            markers = ", ".join(sorted(item.names & ENVIRONMENT_MARKERS)) or "本机 Python 与脚本环境"
             confined[key] = "开发环境"
             excluded(item.path, "开发环境 · " + markers, up)
             for app in item.apps:
                 excluded(app.path, "开发环境中的程序", up)
             continue
-        resource = next((part for part in (folder, *folder.parents) if part.name.casefold() in RESOURCE_DIRS), None)
-        if (resource or any(part in confined for part in ancestors(item.path))) and not existing:
-            if resource and path_key(resource) not in confined:
-                confined[path_key(resource)] = "资源目录"
-                excluded(str(resource), "资源目录", up)
-            if name.casefold() in RESOURCE_DIRS:
-                confined[key] = "资源目录"
-                if not up and profile in ("all", "archives"):
-                    register(item.path, name, "resource", "模型或资源目录", Candidate(item.path, "folder", name),
-                             uncertain=profile != "archives")
+        if any(part in confined for part in ancestors(item.path)) and not existing:
             continue
-        scripts = launch_scripts(item) if not private and item.scripts else []
         docs = bool(item.names & README_NAMES)
         python_entry = next((entry for entry in ENTRY_NAMES if entry in item.names), None)
         standalone_service = docs and python_entry and "requirements.txt" in item.names
-        possible_tool = up and python_entry == "webui.py" and folder.parent.name.casefold() == "tools" and not private
+        possible_tool = up and python_entry == "webui.py" and not private
         programs = [app for app in item.apps if Path(app.path).suffix.casefold() != ".lnk"
                     and Path(app.path).stem.casefold() not in SUPPORT_TOOLS]
         named = next((app for app in programs if discovery.portable_match(Path(app.path))), None)
@@ -298,7 +305,7 @@ def discover(roots, *, cancel=None, progress=None, windows=None, profile="all") 
                               (item.markers and (not up or up.kind in {"git", "project", "package"}))):
             reason = ("本机启动脚本" if scripts else "README 和服务入口" if standalone_service else
                       "子工具 WebUI 线索" if possible_tool else "项目清单 · " + ", ".join(item.markers))
-            kind = "package" if scripts and (item.names & {"runtime", "build_venv", "env", "models"}) else "project"
+            kind = "package" if scripts and bundled_runtime else "project"
             register(item.path, name, kind, reason, Candidate(item.path, "project", name), parent=up,
                      owner=True, uncertain=bool(possible_tool and not scripts and not standalone_service), launchers=scripts)
         elif not private and (named or (has_uninstaller and programs)) and folder.parent != folder:
@@ -310,6 +317,13 @@ def discover(roots, *, cancel=None, progress=None, windows=None, profile="all") 
                      Candidate(item.path, "project", name), uncertain=True)
         elif up and (item.markers or item.configs):
             excluded(item.path, "所属软件中的插件、备份或项目组件", up)
+        elif item.model_files:
+            if up:
+                excluded(item.path, "随所属条目提供的模型文件", up)
+            elif not (item.apps or item.scripts or item.git or item.markers or item.configs) and profile in ("all", "archives"):
+                resource = register(item.path, name, "resource", "目录中存在模型文件", Candidate(item.path, "folder", name),
+                                    uncertain=profile != "archives")
+                resource.members.extend(Evidence(path, "模型文件") for path in item.model_files)
 
     resolved = {path_key(link.path) for link in sources.shortcuts}
     for item in observations:
@@ -317,6 +331,8 @@ def discover(roots, *, cancel=None, progress=None, windows=None, profile="all") 
         is_environment = bool(item.names & ENVIRONMENT_MARKERS)
         for app in item.apps:
             if path_key(app.path) in resolved or (home and any(path_key(x.path) == path_key(app.path) for x in home.launchers)):
+                continue
+            if path_key(item.path) in confined:
                 continue
             if home:
                 excluded(app.path, "随所属软件提供的程序", home)
@@ -370,18 +386,19 @@ def discover(roots, *, cancel=None, progress=None, windows=None, profile="all") 
         for item in observations:
             if any(part in confined for part in ancestors(item.path)):
                 continue
-            named_archive_dir = any(word in Path(item.path).name.casefold() for word in ("zips", "archive", "归档", "安装包"))
-            if profile != "archives" and not named_archive_dir:
+            archive_collection = not (item.apps or item.scripts or item.git or item.markers or item.configs or item.model_files)
+            if profile != "archives" and not archive_collection:
                 continue
             owner = nearest_owner(item.path, owners)
             private = owner and any(part in COMPONENT_DIRS for part in Path(path_key(item.path)).relative_to(owner.key).parts)
             for path in item.archives:
                 name = Path(path).name
-                if private or (owner and name.casefold() == "base_library.zip"):
+                embedded_zip = name.casefold() == "base_library.zip" and any(re.fullmatch(r"python\d*\.dll", part) for part in item.names)
+                if private or (owner and embedded_zip):
                     excluded(path, "随软件提供的运行时、组件或生成文件", owner)
                     continue
                 register(path, name, "archive", "本机压缩包，仅登记文件位置",
-                         Candidate(path, "app", name), uncertain=profile != "archives" or bool(owner and not named_archive_dir))
+                         Candidate(path, "app", name), uncertain=profile != "archives" or bool(owner))
     kinds = {"apps": {"app", "package", "tool"}, "projects": {"git", "project", "package"},
              "archives": {"archive", "resource"}}
     result.groups = [group for group in groups.values() if profile == "all" or group.kind in kinds[profile]]

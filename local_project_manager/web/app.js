@@ -20,6 +20,8 @@
   let scanState = {phase: "idle"};
   let scanTimer;
   let toastTimer;
+  let maintenancePlan = null;
+  let storageRequest = 0;
 
   async function api(path, body) {
     const headers = {"X-LPM-Token": token};
@@ -282,8 +284,11 @@
       const launches = item.launchers.map((link) => {
         const line = element("div", null, "item-line");
         const description = [link.target, link.arguments, link.cwd].filter(Boolean).join(" · ");
-        line.append(button(link.label, () => inventoryAction("launch", {key: item.key, path: link.path})),
+        const launch = button(link.label, () => inventoryAction("launch", {key: item.key, path: link.path}));
+        launch.disabled = Boolean(link.needs_review);
+        line.append(launch,
           element("small", description, "group-parent"));
+        if (link.needs_review) line.append(element("small", "请先更新系统快捷方式，再复扫确认。", "muted"));
         return line;
       });
       if (launches.length) {
@@ -406,6 +411,154 @@
     });
   }
 
+  const storageCategories = {files: "其他文件", models: "模型", archives: "归档", environment: "运行环境",
+    nested: "其他已登记条目", shared: "共享或正在使用"};
+  const pathStatuses = {counted: "已检查", ready: "可用", offline: "盘符离线", missing: "路径不存在", unreadable: "无法读取",
+    link: "跳过链接", overlap: "已计入上层位置", directory: "仍可访问的目录", file: "文件"};
+  const maintenanceTables = {entries: "条目", hidden: "移出记录", roots: "扫描位置", groups: "分组", decisions: "整理决定",
+    work_actions: "工作入口", inventory_groups: "分组与随附文件", inventory_members: "分组归属", inventory_decisions: "整理决定",
+    item_location_role: "位置用途", item_work_actions: "工作入口", scan_baselines: "复扫记录", item_purpose: "用途索引",
+    commands: "自定义命令", launchers: "扫描识别的启动入口"};
+
+  function formatBytes(bytes) {
+    if (bytes < 1024) return `${bytes} B`;
+    const units = ["KiB", "MiB", "GiB", "TiB"];
+    const index = Math.min(units.length, Math.floor(Math.log(bytes) / Math.log(1024))) - 1;
+    return `${(bytes / 1024 ** (index + 1)).toLocaleString(undefined, {maximumFractionDigits: 2})} ${units[index]}`;
+  }
+
+  function reportLine(title, detail) {
+    const line = element("div", null, "maintenance-line");
+    line.append(element("span", title, "path-value"), element("small", detail, "muted"));
+    return line;
+  }
+
+  async function showStorage(item) {
+    const dialog = get("storage-dialog");
+    const content = get("storage-content");
+    const request = ++storageRequest;
+    get("storage-title").textContent = `空间与清理预览 · ${item.name}`;
+    content.replaceChildren(element("p", "正在读取磁盘文件大小…"));
+    dialog.showModal();
+    try {
+      const report = await api("maintenance", {action: "cleanup", key: item.key});
+      if (request !== storageRequest || !dialog.open) return;
+      const summary = element("div", null, "maintenance-summary");
+      summary.append(element("strong", formatBytes(report.bytes)),
+        element("span", "文件逻辑大小 · 同一硬链接只计一次", "muted"));
+      content.replaceChildren(summary, ...report.locations.map((row) => reportLine(row.path,
+        `${formatBytes(row.bytes)} · ${pathStatuses[row.status]}`)));
+      if (Object.keys(report.categories).length) {
+        const categories = section("按文件归属统计", Object.entries(report.categories)
+          .map(([kind, bytes]) => reportLine(storageCategories[kind], formatBytes(bytes))));
+        categories.open = true;
+        content.append(categories);
+      }
+      for (const [label, rows] of [["其他项目或共享依赖", report.protected], ["目录外的关联", report.external],
+        ["可能的个人数据", report.user_data]]) {
+        if (!rows.length) continue;
+        const details = section(`${label} · ${rows.length} 项`, rows.map((row) => reportLine(row.path, row.reason)));
+        details.open = true;
+        content.append(details);
+      }
+      if (report.links || report.errors) content.append(element("p", `跳过链接 ${report.links} 项 · 读取失败 ${report.errors} 项`, "muted"));
+      content.append(element("p", "预览用于核对文件归属。项目源码、生成文件、个人内容和共享依赖请分别处理。", "muted"));
+      if (report.windows_installed) {
+        content.append(button("打开 Windows 已安装的应用", async () => {
+          try { await api("maintenance", {action: "installed-apps", key: item.key}); }
+          catch (error) { showError(error); }
+        }));
+      }
+    } catch (error) {
+      if (request === storageRequest && dialog.open) content.replaceChildren(element("p", error.message, "form-error"));
+    }
+  }
+
+  function resetMaintenance() {
+    const mode = get("maintenance-mode").value;
+    maintenancePlan = null;
+    get("maintenance-result").replaceChildren();
+    get("maintenance-error").textContent = "";
+    get("maintenance-target-label").hidden = mode !== "relocate";
+    get("maintenance-target").required = mode === "relocate";
+    get("maintenance-path-label").textContent = mode === "relocate" ? "原目录" : "备份文件";
+    get("maintenance-preview").textContent = {backup: "保存备份", restore: "预览恢复", relocate: "预览迁移"}[mode];
+    get("maintenance-description").textContent = {
+      backup: "备份包括移出记录、分组、扫描位置、整理决定和启动设置。请输入一个新文件名。",
+      restore: "确认后将以备份替换当前台账，并自动保存恢复前的台账。",
+      relocate: "先移动磁盘上的文件，再填入原目录和新目录。确认后会批量更新台账引用。",
+    }[mode];
+    get("maintenance-apply").hidden = true;
+  }
+
+  function renderMaintenancePreview(mode, result) {
+    const content = get("maintenance-result");
+    const counts = (state) => Object.entries(state).map(([name, count]) => `${maintenanceTables[name]} ${count}`).join(" · ");
+    if (mode === "restore") {
+      content.append(reportLine("当前台账", counts(result.current)), reportLine("备份中的台账", counts(result.incoming)));
+    } else {
+      content.append(reportLine("原位置状态", pathStatuses[result.old_status]), reportLine("将更新", counts(result.counts) || "没有匹配记录"));
+      for (const text of result.warnings) content.append(element("p", text, "muted"));
+      if (result.conflicts.length) {
+        content.append(element("p", "请先处理以下路径冲突。", "form-error"), ...result.conflicts.map((row) =>
+          reportLine(row.path, maintenanceTables[row.table])));
+      }
+      if (result.changes.length) {
+        const changes = section(`查看路径变化 · ${result.changes.length} 项`, result.changes.map((row) =>
+          reportLine(`${row.before} → ${row.after}`, [maintenanceTables[row.table], pathStatuses[row.status]].filter(Boolean).join(" · "))));
+        changes.open = true;
+        content.append(changes);
+      }
+    }
+    const canApply = mode === "restore" || (Object.keys(result.counts).length && !result.conflicts.length);
+    get("maintenance-apply").hidden = !canApply;
+    get("maintenance-apply").textContent = mode === "restore" ? "确认替换台账" : "确认更新路径";
+  }
+
+  function maintenanceBusy(busy) {
+    for (const field of get("maintenance-form").querySelectorAll("input, select, button")) field.disabled = busy;
+    get("maintenance-form").setAttribute("aria-busy", String(busy));
+  }
+
+  async function submitMaintenance(event) {
+    event.preventDefault();
+    resetMaintenance();
+    const mode = get("maintenance-mode").value;
+    const path = get("maintenance-path").value.trim();
+    const fields = mode === "relocate" ? {old: path, new: get("maintenance-target").value.trim()} : {file: path};
+    maintenanceBusy(true);
+    try {
+      const result = await api("maintenance", {action: mode === "backup" ? mode : `${mode}-preview`, ...fields});
+      if (mode === "backup") get("maintenance-result").append(reportLine("备份已保存", result.path));
+      else {
+        maintenancePlan = {action: mode, token: result.token, ...fields};
+        renderMaintenancePreview(mode, result);
+      }
+    } catch (error) {
+      showError(error, "maintenance-error");
+    } finally {
+      maintenanceBusy(false);
+    }
+  }
+
+  async function applyMaintenance() {
+    if (!maintenancePlan) return;
+    maintenanceBusy(true);
+    get("maintenance-error").textContent = "";
+    try {
+      const itemId = data.items.find((item) => item.key === selected)?.id ?? null;
+      const result = await api("maintenance", maintenancePlan);
+      const keep = maintenancePlan.action === "relocate" ? itemId : null;
+      resetMaintenance();
+      get("maintenance-result").append(reportLine("操作完成 · 恢复点", result.recovery));
+      await refresh(keep);
+    } catch (error) {
+      showError(error, "maintenance-error");
+    } finally {
+      maintenanceBusy(false);
+    }
+  }
+
   function renderInspector(entry) {
     const inspector = get("inspector");
     inspector.replaceChildren();
@@ -464,6 +617,7 @@
     }
     actions.append(
       button("编辑", () => openEditor(data.entries.find((item) => item.id === entry.id))),
+      button("空间与清理预览", () => showStorage(entry)),
       button((entry.primary_favorite ?? entry.favorite) ? "取消收藏主记录" : "收藏主记录",
         () => entryAction("edit", entry.id, {favorite: !(entry.primary_favorite ?? entry.favorite)})),
       button(entry.tags.includes(cleanup) ? "取消待清理" : "标记待清理", () => {
@@ -824,6 +978,38 @@
   }
 
   get("add-entry").addEventListener("click", () => openEditor());
+  get("maintain").addEventListener("click", () => {
+    resetMaintenance();
+    get("maintenance-dialog").showModal();
+  });
+  get("maintenance-dialog").addEventListener("cancel", (event) => {
+    if (get("maintenance-form").getAttribute("aria-busy") === "true") event.preventDefault();
+  });
+  get("maintenance-form").addEventListener("submit", submitMaintenance);
+  get("maintenance-apply").addEventListener("click", applyMaintenance);
+  get("maintenance-mode").addEventListener("change", () => {
+    get("maintenance-path").value = "";
+    get("maintenance-target").value = "";
+    resetMaintenance();
+  });
+  for (const id of ["maintenance-path", "maintenance-target"]) get(id).addEventListener("input", resetMaintenance);
+  for (const control of document.querySelectorAll("[data-maintenance-pick]")) {
+    control.addEventListener("click", async () => {
+      const mode = get("maintenance-mode").value;
+      maintenanceBusy(true);
+      try {
+        const value = await api("action", {action: "pick", file: mode !== "relocate", save: mode === "backup"});
+        if (value) {
+          get(control.dataset.maintenancePick).value = value;
+          resetMaintenance();
+        }
+      } catch (error) {
+        showError(error, "maintenance-error");
+      } finally {
+        maintenanceBusy(false);
+      }
+    });
+  }
   get("index-purpose").addEventListener("click", async () => {
     const control = get("index-purpose");
     control.disabled = true;

@@ -94,3 +94,28 @@ class DesktopTests(unittest.TestCase):
         self.api("action", {"action": "remove", "id": record["id"]})
         self.assertTrue(path.exists())
         self.assertEqual(self.catalog.list(), [])
+
+    def test_desktop_maintenance_previews_and_applies_catalog_changes(self):
+        record = self.api("action", {"action": "add", "fields": {"path": str(self.documents), "name": "Service"}})
+        (self.documents / "data.bin").write_bytes(b"sample")
+        report = self.api("maintenance", {"action": "cleanup", "key": f"entry:{record['id']}"})
+        self.assertEqual(report["bytes"], 6)
+
+        backup = self.base / "backup.sqlite3"
+        self.api("maintenance", {"action": "backup", "file": str(backup)})
+        destination = self.base / "New location"
+        self.documents.rename(destination)
+        fields = {"old": str(self.documents), "new": str(destination)}
+        plan = self.api("maintenance", {"action": "relocate-preview", **fields})
+        self.assertEqual(plan["counts"], {"entries": 1})
+        with self.assertRaises(HTTPError) as stale:
+            self.api("maintenance", {"action": "relocate", "token": "old", **fields})
+        self.assertEqual(stale.exception.code, 400)
+        relocated = self.api("maintenance", {"action": "relocate", "token": plan["token"], **fields})
+        self.assertEqual(self.catalog.get(record["id"]).path, str(destination))
+        self.assertTrue(Path(relocated["recovery"]).is_file())
+
+        restore = self.api("maintenance", {"action": "restore-preview", "file": str(backup)})
+        self.api("maintenance", {"action": "restore", "file": str(backup), "token": restore["token"]})
+        self.assertEqual(self.catalog.get(record["id"]).path, str(self.documents))
+        self.assertTrue((destination / "data.bin").is_file())

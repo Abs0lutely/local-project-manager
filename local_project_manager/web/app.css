@@ -139,6 +139,12 @@ input[type="checkbox"] { accent-color: var(--teal); width: 16px; height: 16px; }
 .item-section summary { cursor: pointer; font-weight: 600; }
 .item-line { display: grid; justify-items: start; gap: 4px; margin: 6px 0; overflow-wrap: anywhere; }
 .group-parent { color: var(--muted); overflow-wrap: anywhere; }
+.muted { color: var(--muted); }
+.maintenance-summary { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px 16px; padding: 14px; background: #edf7f5; border-radius: 8px; }
+.maintenance-summary strong { color: var(--teal); font-size: 24px; }
+.maintenance-line { display: grid; gap: 3px; padding: 8px 2px; border-bottom: 1px solid var(--stroke); overflow-wrap: anywhere; }
+.maintenance-line:last-child { border-bottom: 0; }
+#maintenance-result .form-error, #storage-content .form-error { color: #a12f2a; }
 .review-evidence { min-width: 205px; max-width: 430px; overflow-wrap: anywhere; }
 #organize-tools-content { display: grid; justify-items: start; gap: 9px; }
 #organize-tools-content form { width: 100%; }

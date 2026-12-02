@@ -12,18 +12,21 @@ from local_project_manager.catalog import Entry
 from local_project_manager.windows_sources import version_metadata
 
 
-def pick_path(*, file: bool) -> str:
+def pick_path(*, file: bool, save=False) -> str:
     if os.name == "nt":
         powershell = shutil.which("powershell.exe")
         if not powershell:
             raise ValueError("请选择手动输入路径。")
-        dialog = "OpenFileDialog" if file else "FolderBrowserDialog"
+        dialog = "SaveFileDialog" if save else "OpenFileDialog" if file else "FolderBrowserDialog"
         selected = "$dialog.FileName" if file else "$dialog.SelectedPath"
+        options = ("$dialog.DefaultExt = 'sqlite3'; $dialog.Filter = 'SQLite (*.sqlite3)|*.sqlite3'; "
+                   "$dialog.OverwritePrompt = $false; " if save else "")
         script = (
             "Add-Type -AssemblyName System.Windows.Forms; "
             "[Console]::OutputEncoding = [Text.Encoding]::UTF8; "
             "$owner = New-Object System.Windows.Forms.Form; $owner.TopMost = $true; "
             f"$dialog = New-Object System.Windows.Forms.{dialog}; "
+            f"{options}"
             f"try {{ if ($dialog.ShowDialog($owner) -eq 'OK') {{ {selected} }} }} "
             "finally { $dialog.Dispose(); $owner.Dispose() }"
         )
@@ -33,7 +36,8 @@ def pick_path(*, file: bool) -> str:
         chooser = shutil.which("zenity")
         if not chooser:
             raise ValueError("请选择手动输入路径。")
-        result = subprocess.run([chooser, "--file-selection", *([] if file else ["--directory"])],
+        mode = ["--save"] if save else [] if file else ["--directory"]
+        result = subprocess.run([chooser, "--file-selection", *mode],
                                 capture_output=True, text=True)
     if result.returncode != 0 and result.stderr.strip():
         raise ValueError("无法打开系统路径选择器，请手动输入路径。")
@@ -60,6 +64,12 @@ def _require_path(entry: Entry) -> None:
 def open_directory(entry: Entry) -> None:
     _require_path(entry)
     open_folder(entry.directory)
+
+
+def open_installed_apps() -> None:
+    if os.name != "nt":
+        raise ValueError("此设备没有 Windows 的已安装应用页面。")
+    os.startfile("ms-settings:appsfeatures")
 
 
 def open_folder(folder: Path) -> None:
@@ -104,6 +114,8 @@ def launch(entry: Entry, *, wait=False, desktop=False) -> int | None:
 
 
 def launch_discovered(launcher: dict) -> None:
+    if launcher.get("needs_review"):
+        raise ValueError("请先在系统中更新快捷方式，再复扫确认启动入口。")
     path = Path(launcher["path"])
     cwd = Path(launcher["cwd"])
     if not path.is_file() or not cwd.is_dir() or not Path(launcher["target"]).is_file():
