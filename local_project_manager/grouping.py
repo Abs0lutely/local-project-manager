@@ -14,9 +14,19 @@ ENVIRONMENT_MARKERS = {"conda-meta", "pyvenv.cfg"}
 COMPONENT_DIRS = {
     "plugins", "extensions", "resources", "app.asar.unpacked", "runtime", "runtimes", "backup", "cache", "caches",
     "node_cache", "_npx", "pkgs", "usr", "mingw64", "mingw32", "jbr", "lib", "lib64", "site-packages", "_internal",
-    "python", "python_embeded", "python_embedded", "models", "outputs", "deps", "cmd", "补丁",
+    "python", "python_embeded", "python_embedded", "models", "output", "outputs", "deps", "cmd", "补丁",
 }
-RESOURCE_DIRS = {"模型文件", "ollama_models", "checkpoints"}
+RESOURCE_DIRS = discovery.RESOURCE_DIRS
+PROFILES = {
+    "all": "全部线索", "apps": "软件与整合包", "projects": "源码与 Git", "archives": "归档与模型资源",
+}
+
+
+def scan_depth(profile, depth):
+    if not 0 <= depth <= 32:
+        raise ValueError("扫描深度须在 0 到 32 之间。")
+    limits = {"apps": 3, "archives": 5}
+    return min(depth, limits.get(profile, depth))
 SUPPORT_TOOLS = {
     "adb", "ffmpeg", "ffprobe", "ffplay", "fastboot", "python", "pythonw", "pip", "pip3", "node", "java", "javaw",
     "openssl", "7za", "7z", "aria2c", "busybox", "mp4box", "rubberband", "chromedriver", "msedgedriver",
@@ -164,14 +174,22 @@ def executable(candidate: Candidate) -> Launcher:
     return Launcher(candidate.path, candidate.name, candidate.path, str(Path(candidate.path).parent))
 
 
-def discover(roots, *, cancel=None, progress=None, windows=None) -> GroupedScan:
-    raw = discovery.scan(roots, cancel=cancel, progress=progress, observe=True)
+def discover(roots, *, cancel=None, progress=None, windows=None, profile="all") -> GroupedScan:
+    if profile not in PROFILES:
+        raise ValueError("未知扫描目标。")
+    traversal = [(path, scan_depth(profile, depth)) for path, depth in roots]
+    raw = discovery.scan(traversal, cancel=cancel, progress=progress, observe=True)
     result = GroupedScan(raw)
     if raw.canceled:
         return result
     observations = sorted(raw.observations.values(), key=lambda item: (len(Path(item.path).parts), path_key(item.path)))
     links = [app.path for item in observations for app in item.apps if Path(app.path).suffix.casefold() == ".lnk"]
-    sources = windows(roots) if windows else windows_sources.sources(roots, links)
+    if windows:
+        sources = windows(roots)
+    elif profile == "archives":
+        sources = windows_sources.WindowsSources()
+    else:
+        sources = windows_sources.sources(roots, links if profile != "projects" else [])
     raw.errors.extend(sources.errors)
     active = {path_key(path): names for path, names in sources.active.items()}
     owners = {}
@@ -248,6 +266,9 @@ def discover(roots, *, cancel=None, progress=None, windows=None) -> GroupedScan:
                 excluded(str(resource), "资源目录", up)
             if name.casefold() in RESOURCE_DIRS:
                 confined[key] = "资源目录"
+                if not up and profile in ("all", "archives"):
+                    register(item.path, name, "resource", "模型或资源目录", Candidate(item.path, "folder", name),
+                             uncertain=profile != "archives")
             continue
         scripts = launch_scripts(item) if not private and item.scripts else []
         docs = bool(item.names & README_NAMES)
@@ -345,5 +366,23 @@ def discover(roots, *, cancel=None, progress=None, windows=None) -> GroupedScan:
         elif not group:
             excluded(path, "当前 PATH 指向的程序，所属软件待确认")
 
-    result.groups = list(groups.values())
+    if profile in ("all", "archives"):
+        for item in observations:
+            if any(part in confined for part in ancestors(item.path)):
+                continue
+            named_archive_dir = any(word in Path(item.path).name.casefold() for word in ("zips", "archive", "归档", "安装包"))
+            if profile != "archives" and not named_archive_dir:
+                continue
+            owner = nearest_owner(item.path, owners)
+            private = owner and any(part in COMPONENT_DIRS for part in Path(path_key(item.path)).relative_to(owner.key).parts)
+            for path in item.archives:
+                name = Path(path).name
+                if private or (owner and name.casefold() == "base_library.zip"):
+                    excluded(path, "随软件提供的运行时、组件或生成文件", owner)
+                    continue
+                register(path, name, "archive", "本机压缩包，仅登记文件位置",
+                         Candidate(path, "app", name), uncertain=profile != "archives" or bool(owner and not named_archive_dir))
+    kinds = {"apps": {"app", "package", "tool"}, "projects": {"git", "project", "package"},
+             "archives": {"archive", "resource"}}
+    result.groups = [group for group in groups.values() if profile == "all" or group.kind in kinds[profile]]
     return result

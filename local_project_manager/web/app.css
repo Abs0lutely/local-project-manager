@@ -46,7 +46,7 @@ h2 { color: var(--ink); font-size: 17px; line-height: 1.3; }
 .button.primary:hover:not(:disabled) { background: var(--teal-hover); border-color: var(--teal-hover); }
 .button.danger { color: #a73530; background: #fff4f2; border-color: #e9c0bb; }
 
-.metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 13px; }
+.metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(104px, 1fr)); gap: 10px; }
 .metric { display: flex; align-items: center; gap: 12px; min-width: 0; padding: 12px 13px; border: 1px solid var(--stroke); border-radius: 12px; background: #fff; color: var(--ink); text-align: left; box-shadow: var(--shadow); }
 .metric:hover, .metric[aria-pressed="true"] { border-color: #63ab9f; background: #f7fcfa; }
 .metric-symbol { width: 39px; height: 39px; flex: 0 0 auto; border-radius: 10px; display: grid; place-items: center; background: #dfefef; color: #1b675c; font: 21px/1 system-ui, sans-serif; }
@@ -144,6 +144,10 @@ input[type="checkbox"] { accent-color: var(--teal); width: 16px; height: 16px; }
 #organize-tools-content form { width: 100%; }
 #organize-tools-content input { width: 100%; padding: 7px; }
 #review-excluded { margin-top: 9px; max-height: 24vh; overflow: auto; }
+.scan-profile { display: flex; gap: 10px; align-items: center; margin-bottom: 10px; }
+.scan-profile select { border: 1px solid var(--stroke); border-radius: 7px; padding: 5px 9px; background: #fafcfc; color: var(--ink); }
+#scan-changes { margin-bottom: 9px; max-height: 23vh; overflow: auto; }
+#scan-changes summary { color: var(--teal); cursor: pointer; }
 pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.6 Consolas, "Microsoft YaHei UI", monospace; }
 .toast { position: fixed; z-index: 3; right: 20px; bottom: 18px; max-width: min(430px, 90vw); padding: 10px 14px; border-radius: 8px; color: #fff; background: #1c3c4b; box-shadow: var(--shadow); }
 .toast[data-error="true"] { background: #922d2c; }

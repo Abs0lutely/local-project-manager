@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import shutil
 import subprocess
@@ -10,6 +9,7 @@ import sys
 from pathlib import Path
 
 from local_project_manager.catalog import Entry
+from local_project_manager.windows_sources import version_metadata
 
 
 def pick_path(*, file: bool) -> str:
@@ -59,11 +59,17 @@ def _require_path(entry: Entry) -> None:
 
 def open_directory(entry: Entry) -> None:
     _require_path(entry)
+    open_folder(entry.directory)
+
+
+def open_folder(folder: Path) -> None:
+    if not folder.is_dir():
+        raise ValueError("目录不可用。")
     if os.name == "nt":
-        os.startfile(str(entry.directory))
+        os.startfile(str(folder))
         return
     opener = "open" if sys.platform == "darwin" else "xdg-open"
-    subprocess.Popen([opener, str(entry.directory)])
+    subprocess.Popen([opener, str(folder)])
 
 
 def argv_for(program: str, args: list[str] | tuple[str, ...], cwd: Path) -> list[str]:
@@ -114,7 +120,16 @@ def launch_discovered(launcher: dict) -> None:
         subprocess.Popen([str(path)], cwd=cwd)
 
 
-def git_status(entry: Entry) -> str:
+def launch_work(entry: Entry, action: dict, default_directory: str | None = None) -> None:
+    directory = Path(action["cwd"] or default_directory or entry.directory)
+    if not directory.is_dir():
+        raise ValueError("工作目录不可用。")
+    argv = argv_for(action["program"], action["arguments"], directory)
+    flags = subprocess.CREATE_NEW_CONSOLE if os.name == "nt" else 0
+    subprocess.Popen(argv, cwd=directory, creationflags=flags)
+
+
+def git_output(entry: Entry, *args: str) -> str:
     _require_path(entry)
     if entry.kind != "git":
         raise ValueError("该记录不是 Git 仓库。")
@@ -123,7 +138,7 @@ def git_status(entry: Entry) -> str:
         raise ValueError("找不到 Git。请安装 Git 并将它加入 PATH。")
     result = subprocess.run(
         [git, "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.quotePath=false",
-         "status", "--short", "--branch"],
+         *args],
         cwd=entry.directory, capture_output=True, encoding="utf-8", errors="replace", timeout=20,
         creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
     )
@@ -132,25 +147,43 @@ def git_status(entry: Entry) -> str:
     return result.stdout.rstrip()
 
 
+def git_status(entry: Entry) -> str:
+    return git_output(entry, "status", "--short", "--branch")
+
+
+def git_details(entry: Entry) -> dict:
+    raw = git_output(entry, "status", "--porcelain=v2", "--branch")
+    headers = {}
+    changes = {"tracked": 0, "untracked": 0, "conflicted": 0}
+    for line in raw.splitlines():
+        if line.startswith("# "):
+            name, _, value = line[2:].partition(" ")
+            headers[name] = value
+        elif line.startswith(("1 ", "2 ")):
+            changes["tracked"] += 1
+        elif line.startswith("? "):
+            changes["untracked"] += 1
+        elif line.startswith("u "):
+            changes["conflicted"] += 1
+    ahead, behind = headers["branch.ab"].split() if "branch.ab" in headers else (None, None)
+    commit = None
+    if headers.get("branch.oid") not in (None, "(initial)"):
+        sha, time, subject = git_output(entry, "log", "-1", "--format=%H%x00%cI%x00%s", "HEAD", "--").split("\0", 2)
+        commit = {"sha": sha, "date": time, "subject": subject}
+    return {
+        "branch": headers.get("branch.head"), "upstream": headers.get("branch.upstream"),
+        "ahead": int(ahead[1:]) if ahead else None, "behind": int(behind[1:]) if behind else None,
+        "changes": changes, "commit": commit,
+    }
+
+
 def describe(entry: Entry) -> str:
     _require_path(entry)
     details = []
     path = Path(entry.path)
     if os.name == "nt" and entry.kind == "app" and path.suffix.casefold() == ".exe":
-        powershell = shutil.which("powershell.exe")
-        if powershell:
-            result = subprocess.run(
-                [powershell, "-NoProfile", "-NonInteractive", "-Command",
-                 "[Console]::OutputEncoding = [Text.Encoding]::UTF8; "
-                 "$v = (Get-Item -LiteralPath $env:LPM_INSPECT_FILE).VersionInfo; "
-                 "$v | Select-Object ProductName, FileDescription, CompanyName, ProductVersion | ConvertTo-Json -Compress"],
-                env={**os.environ, "LPM_INSPECT_FILE": entry.path}, capture_output=True,
-                encoding="utf-8-sig", errors="replace", creationflags=subprocess.CREATE_NO_WINDOW, timeout=8,
-            )
-            if result.returncode == 0 and result.stdout.strip():
-                metadata = json.loads(result.stdout)
-                fields = {"ProductName": "产品", "FileDescription": "说明", "CompanyName": "发布者", "ProductVersion": "版本"}
-                details.extend(f"{label}：{metadata[key]}" for key, label in fields.items() if metadata.get(key))
+        if metadata := version_metadata([entry.path]).get(entry.path):
+            details.append(metadata)
 
     for name in ("README.zh-CN.md", "README_zh.md", "README.md", "README.txt", "README"):
         readme = entry.directory / name
