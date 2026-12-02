@@ -21,19 +21,19 @@ py -3.12 -c "import sqlite3; print('SQLite', sqlite3.sqlite_version)"
 
 如果机器无法使用 WinGet，可用 [Git for Windows](https://gitforwindows.org/) 和 [Python for Windows](https://www.python.org/downloads/windows/) 的官方安装程序。安装 Python 3.12 x64 时保留 Python Launcher。
 
-## 2. 克隆迁移分支并安装
+## 2. 克隆并安装
 
 首次迁移时，先在 PowerShell 中进入准备存放源码的文件夹。
 
 ~~~powershell
-git clone --branch windows-11-handover https://github.com/Abs0lutely/local-project-manager.git
+git clone https://github.com/Abs0lutely/local-project-manager.git
 Set-Location .\local-project-manager
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e .
 git status --short --branch
 ~~~
 
-直接用虚拟环境里的解释器和命令，PowerShell 无需运行激活脚本。可编辑安装会让 CLI 和 GUI 使用当前工作区的源码。如果仓库已经克隆，进入仓库后运行 `git fetch origin`，再运行 `git switch windows-11-handover` 并继续创建虚拟环境。PR 合并后，新克隆可从默认分支 `main` 开始。
+直接用虚拟环境里的解释器和命令，PowerShell 无需运行激活脚本。可编辑安装会让 CLI 和 GUI 使用当前工作区的源码。接续指定分支时，在创建虚拟环境前用 `git switch` 切换到实际交接分支。已克隆的仓库可先执行 `git fetch origin`。
 
 ## 3. 启动和运行测试
 
@@ -82,5 +82,5 @@ Get-FileHash .\LocalProjectManager-windows-x64.zip -Algorithm SHA256
 
 - CLI 和 GUI 默认共用 `%LOCALAPPDATA%\LocalProjectManager\catalog.sqlite3`。用 `.\.venv\Scripts\lpm.exe data-dir` 查看实际目录。
 - 开发时若要使用独立台账，在启动 CLI 或 GUI 前执行 `$env:LOCAL_PROJECT_MANAGER_DATA = Join-Path $PWD.Path '.lpm-data'`。从同一终端启动的程序会使用该目录。
-- 搬迁已有台账时，先退出两边的程序并备份原数据库和目标数据库，再复制 `catalog.sqlite3`。台账保存绝对路径，磁盘位置变化后可编辑条目路径、更新扫描位置，再重新扫描。
+- 搬迁已有台账时，将备份保存到仓库外的独立位置，随后在目标机器上预览恢复。台账保存绝对路径。盘符变化时可以预览批量路径迁移，核对冲突并确认，在真实目录上重新扫描。见 [台账维护命令](../README.md#空间备份与迁移)。
 - 如果桌面窗口无法打开，检查能否在本机启动 Edge 或 Chrome。如果 Git 状态按钮报找不到 Git，用 `git --version` 检查当前 PowerShell 能否找到 Git。

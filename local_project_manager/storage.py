@@ -8,7 +8,7 @@ from collections import Counter
 from pathlib import Path
 
 from local_project_manager.catalog import path_key
-from local_project_manager.daily import name_key, scan_root_status
+from local_project_manager.daily import name_key, path_status, scan_root_status
 from local_project_manager.discovery import ARCHIVE_SUFFIXES, model_filename
 from local_project_manager.grouping import ENVIRONMENT_MARKERS, ancestors, embedded_environment, environment_at
 
@@ -36,16 +36,43 @@ def owned_paths(item):
     return {row["path"] for row in locations(item)} | {row["path"] for row in item["records"]}
 
 
+def command_paths(program, arguments, directory):
+    if program:
+        try:
+            executable = Path(program).expanduser()
+            if executable.is_absolute():
+                yield str(executable)
+            elif (candidate := directory / executable).is_file():
+                yield str(candidate)
+        except (OSError, RuntimeError):
+            pass
+    for argument in arguments:
+        flag, separator, value = argument.partition("=")
+        candidate = value if separator and flag.startswith(("-", "/")) else argument
+        path = candidate.strip('"')
+        if Path(path).is_absolute():
+            yield path
+
+
 def references(item, actions):
-    for row in item["launchers"]:
-        yield row["path"]
-        yield row["target"]
+    for launcher in item["launchers"]:
+        yield from (launcher[field] for field in ("path", "target", "cwd") if launcher[field])
     for record in [item, *item["records"]]:
-        yield from (value for value in record["command"] if Path(value).is_absolute())
+        if record["command"]:
+            program, *arguments = record["command"]
+            path = Path(record["path"])
+            # Individual app records point to a file; grouped app paths can be directories.
+            directory = path.parent if record["kind"] == "app" and path_status(path) != "directory" else path
+            yield from command_paths(program, arguments, directory)
+    preferred = Path(item["path"])
+    default = preferred if path_status(preferred) == "directory" else preferred.parent
     entry_ids = {item["id"], *(record["id"] for record in item["records"])}
     for entry_id in entry_ids:
-        for row in actions.get(entry_id, ()):
-            yield from (value for value in (row["program"], row["cwd"], *row["arguments"]) if Path(value).is_absolute())
+        for action in actions.get(entry_id, ()):
+            directory = Path(action["cwd"]) if action["cwd"] else default
+            if action["cwd"]:
+                yield action["cwd"]
+            yield from command_paths(action["program"], action["arguments"], directory)
 
 
 def user_data_candidates(item, roots):

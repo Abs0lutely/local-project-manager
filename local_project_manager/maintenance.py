@@ -3,7 +3,9 @@
 from collections import defaultdict
 from uuid import uuid4
 
-from local_project_manager.catalog_state import backup_file, describe_state, read_backup, read_state, replace_tables, write_backup
+from local_project_manager.catalog_state import (
+    TABLES, backup_file, describe_state, read_backup, read_state, replace_tables, write_backup,
+)
 from local_project_manager.daily import Daily
 from local_project_manager.inventory import Inventory, revision
 from local_project_manager.relocation import Relocation
@@ -13,7 +15,7 @@ from local_project_manager.storage import cleanup_report
 class Maintenance:
     def __init__(self, catalog):
         self.catalog = catalog
-        self.inventory = Inventory(catalog)
+        self.inventory = Inventory(catalog, readonly=catalog.readonly)
         self.daily = Daily(catalog)
 
     def cleanup(self, key):
@@ -34,11 +36,16 @@ class Maintenance:
         write_backup(self.catalog, path)
         return {"path": str(path)}
 
-    def restore_preview(self, filename):
-        path, incoming = read_backup(self.catalog, filename)
+    def _current_state(self):
+        if not self.catalog.file.exists():
+            return {table: [] for table in TABLES}
         with self.catalog.connect() as db:
             db.execute("BEGIN")
-            return self._restore_plan(path, incoming, read_state(db))
+            return read_state(db)
+
+    def restore_preview(self, filename):
+        path, incoming = read_backup(self.catalog, filename)
+        return self._restore_plan(path, incoming, self._current_state())
 
     def restore(self, filename, token):
         path, incoming = read_backup(self.catalog, filename)
@@ -58,9 +65,7 @@ class Maintenance:
 
     def relocate_preview(self, old, new):
         relocation = Relocation(old, new)
-        with self.catalog.connect() as db:
-            db.execute("BEGIN")
-            plan, _ = relocation.plan(read_state(db))
+        plan, _ = relocation.plan(self._current_state())
         return plan
 
     def relocate(self, old, new, token):
@@ -73,7 +78,7 @@ class Maintenance:
             if not changed:
                 raise ValueError("没有与源目录匹配的记录。")
             if plan["conflicts"]:
-                raise ValueError("目标路径已有台账记录，请先处理冲突。")
+                raise ValueError("迁移预览有路径冲突，请先核对或修正目标位置。")
             recovery = self._recovery("relocation")
             replace_tables(db, changed)
         return {"recovery": str(recovery), "updated": plan["counts"]}

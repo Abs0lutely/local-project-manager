@@ -56,6 +56,7 @@ htmlcov/
 
 # Local inventory and filesystem metadata
 .lpm-data/
+.lpm-backup-*/
 catalog.sqlite3
 catalog.sqlite3-*
 before-restore-*.sqlite3

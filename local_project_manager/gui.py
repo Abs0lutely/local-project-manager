@@ -187,7 +187,7 @@ class DesktopServer(ThreadingHTTPServer):
             self.catalog.remove(entry.id)
             return None
         if action == "launch":
-            return operations.launch(entry, desktop=True)
+            return operations.launch(entry, catalog=self.catalog, desktop=True)
         if action in ACTIONS:
             return ACTIONS[action](entry)
         raise ValueError("无法执行该操作。")
