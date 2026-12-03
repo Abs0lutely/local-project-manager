@@ -4,6 +4,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -119,3 +120,71 @@ class DesktopTests(unittest.TestCase):
         self.api("maintenance", {"action": "restore", "file": str(backup), "token": restore["token"]})
         self.assertEqual(self.catalog.get(record["id"]).path, str(self.documents))
         self.assertTrue((destination / "data.bin").is_file())
+
+
+    def test_closing_cleanup_preview_stops_traversal_and_allows_a_fresh_preview(self):
+        record = self.api("action", {"action": "add", "fields": {"path": str(self.documents), "name": "Service"}})
+        (self.documents / "pyvenv.cfg").touch()
+        sample = self.documents / "remaining.bin"
+        sample.write_bytes(b"remaining")
+        fields = {"key": f"entry:{record['id']}"}
+        entered = threading.Event()
+        release = threading.Event()
+        visited_sample = threading.Event()
+        stat = Path.lstat
+
+        def wait_in_directory(_):
+            entered.set()
+            release.wait(4)
+            return True
+
+        def track_stat(path):
+            if path == sample:
+                visited_sample.set()
+            return stat(path)
+
+        with patch("local_project_manager.storage.environment_at", side_effect=wait_in_directory), patch.object(
+                Path, "lstat", track_stat):
+            preview = "closing-preview"
+            self.api("maintenance", {"action": "cleanup-start", "preview": preview, **fields})
+            try:
+                self.assertTrue(entered.wait(4))
+                state = self.api("maintenance", {"action": "cleanup-cancel", "preview": preview})
+                self.assertEqual(state["phase"], "canceling")
+            finally:
+                release.set()
+            deadline = time.monotonic() + 4
+            while time.monotonic() < deadline:
+                state = self.api("maintenance", {"action": "cleanup-status", "preview": preview})
+                if state["phase"] == "canceled":
+                    break
+                time.sleep(0.02)
+            self.assertEqual(state["phase"], "canceled")
+            self.assertFalse(visited_sample.is_set())
+
+        fresh, late = "fresh-preview", "late-preview"
+        self.api("maintenance", {"action": "cleanup-cancel", "preview": late})
+        self.api("maintenance", {"action": "cleanup-start", "preview": fresh, **fields})
+        ignored = self.api("maintenance", {"action": "cleanup-start", "preview": late, **fields})
+        self.assertEqual(ignored["phase"], "canceled")
+        deadline = time.monotonic() + 4
+        while time.monotonic() < deadline:
+            state = self.api("maintenance", {"action": "cleanup-status", "preview": fresh})
+            if state["phase"] == "ready":
+                break
+            time.sleep(0.02)
+        self.assertEqual(state["phase"], "ready")
+        self.assertEqual(state["report"]["bytes"], 9)
+
+    def test_cleanup_preview_reports_catalog_errors(self):
+        with patch.object(self.server.maintenance, "cleanup", side_effect=KeyError("text")):
+            preview = "damaged-preview"
+            self.api("maintenance", {"action": "cleanup-start", "preview": preview, "key": "entry:1"})
+            deadline = time.monotonic() + 4
+            while time.monotonic() < deadline:
+                state = self.api("maintenance", {"action": "cleanup-status", "preview": preview})
+                if state["phase"] == "error":
+                    break
+                time.sleep(0.02)
+        self.assertEqual(state["phase"], "error")
+        self.assertIn("text", state["error"])
