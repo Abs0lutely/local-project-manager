@@ -12,6 +12,7 @@ import subprocess
 import sys
 import threading
 import webbrowser
+from concurrent.futures import CancelledError
 from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -47,6 +48,8 @@ class DesktopServer(ThreadingHTTPServer):
         self.url = f"{self.origin}/#{self.token}"
         self.scan_lock = threading.Lock()
         self.index_lock = threading.Lock()
+        self.cleanup_lock = threading.Lock()
+        self.cleanup_previews = {}
         self.scan_state = {"phase": "idle"}
         self.scan_report = None
         self.cancel_scan = threading.Event()
@@ -128,12 +131,54 @@ class DesktopServer(ThreadingHTTPServer):
         else:
             self.inventory.change(action, key=data.get("key", ""), entry_id=data.get("id"), value=data.get("value"))
 
+    def cleanup_report(self, key, *, cancel=None):
+        report = self.maintenance.cleanup(key, cancel=cancel)
+        report["windows_installed"] = report["windows_installed"] and os.name == "nt"
+        return report
+
+    def cleanup_worker(self, key, cancel, state):
+        try:
+            report = self.cleanup_report(key, cancel=cancel)
+            result = {"phase": "ready", "report": report}
+        except CancelledError:
+            result = {"phase": "canceled"}
+        except (OSError, sqlite3.Error, ValueError, TypeError, KeyError) as error:
+            result = {"phase": "error", "error": str(error)}
+        with self.cleanup_lock:
+            state.update({"phase": "canceled"} if cancel.is_set() else result)
+
+    def cleanup_action(self, action, data):
+        preview = data["preview"]
+        if not isinstance(preview, str) or not 0 < len(preview) <= 64:
+            raise ValueError("无效的清理预览编号。")
+        with self.cleanup_lock:
+            job = self.cleanup_previews.get(preview)
+            if job is None and action != "cleanup-status":
+                starting = action == "cleanup-start"
+                key = data["key"] if starting else None
+                state = {"phase": "running" if starting else "canceled"}
+                cancel = threading.Event()
+                self.cleanup_previews[preview] = job = (cancel, state)
+                # Keep recent cancellation requests, including those that arrived before start.
+                if len(self.cleanup_previews) > 32:
+                    expired, _ = self.cleanup_previews.pop(next(iter(self.cleanup_previews)))
+                    expired.set()
+                if starting:
+                    threading.Thread(target=self.cleanup_worker, args=(key, cancel, state), daemon=True).start()
+            if job is None:
+                return {"phase": "canceled", "preview": preview}
+            cancel, state = job
+            if action == "cleanup-cancel" and state["phase"] == "running":
+                cancel.set()
+                state["phase"] = "canceling"
+            return dict(state, preview=preview)
+
     def maintenance_action(self, data):
         action = data["action"]
         if action == "cleanup":
-            report = self.maintenance.cleanup(data["key"])
-            report["windows_installed"] = report["windows_installed"] and os.name == "nt"
-            return report
+            return self.cleanup_report(data["key"])
+        if action in ("cleanup-start", "cleanup-status", "cleanup-cancel"):
+            return self.cleanup_action(action, data)
         if action == "installed-apps":
             item = self.item(data["key"])
             if not any(location["reason"] == "Windows 安装记录" for location in item["locations"]):
@@ -187,7 +232,7 @@ class DesktopServer(ThreadingHTTPServer):
             self.catalog.remove(entry.id)
             return None
         if action == "launch":
-            return operations.launch(entry, desktop=True)
+            return operations.launch(entry, catalog=self.catalog, desktop=True)
         if action in ACTIONS:
             return ACTIONS[action](entry)
         raise ValueError("无法执行该操作。")
@@ -391,39 +436,41 @@ class DesktopRequest(BaseHTTPRequestHandler):
             self.json_response({"error": str(error)}, 400)
 
 
-def browser_path():
+def browser_paths():
+    paths = []
     if os.name == "nt":
         for folder in (os.environ.get("ProgramFiles(x86)"), os.environ.get("ProgramFiles"), os.environ.get("LOCALAPPDATA")):
             if folder:
                 for browser in ("Microsoft/Edge/Application/msedge.exe", "Google/Chrome/Application/chrome.exe"):
                     path = Path(folder) / browser
                     if path.is_file():
-                        return str(path)
-    return next((path for name in ("msedge", "microsoft-edge", "google-chrome", "chromium")
-                 if (path := shutil.which(name))), None)
+                        paths.append(str(path))
+    paths.extend(path for name in ("msedge", "microsoft-edge", "google-chrome", "chromium")
+                 if (path := shutil.which(name)))
+    return dict.fromkeys(paths)
 
 
-def main() -> int:
-    with DesktopServer(Catalog()) as server:
-        browser = browser_path()
-        if not browser:
-            if not webbrowser.open(server.url):
-                raise OSError("无法打开浏览器，请安装 Edge、Chrome 或设置默认浏览器。")
-            try:
-                server.serve_forever()
-            except KeyboardInterrupt:
-                pass
-            return 0
-
+def serve_desktop(server, browsers):
+    environment = os.environ.copy()
+    if os.name != "nt" and "LD_LIBRARY_PATH_ORIG" in environment:
+        environment["LD_LIBRARY_PATH"] = environment["LD_LIBRARY_PATH_ORIG"]
+    elif os.name != "nt" and getattr(sys, "frozen", False):
+        environment.pop("LD_LIBRARY_PATH", None)
+    for browser in browsers:
         with TemporaryDirectory(ignore_cleanup_errors=True, prefix="lpm-browser-") as profile:
-            environment = os.environ.copy()
-            if os.name != "nt" and "LD_LIBRARY_PATH_ORIG" in environment:
-                environment["LD_LIBRARY_PATH"] = environment["LD_LIBRARY_PATH_ORIG"]
-            elif os.name != "nt" and getattr(sys, "frozen", False):
-                environment.pop("LD_LIBRARY_PATH", None)
-            process = subprocess.Popen([browser, f"--user-data-dir={profile}", "--no-first-run",
-                                        "--no-default-browser-check", "--disable-background-mode",
-                                        f"--app={server.url}"], env=environment)
+            try:
+                process = subprocess.Popen([browser, f"--user-data-dir={profile}", "--no-first-run",
+                                            "--no-default-browser-check", "--disable-background-mode",
+                                            f"--app={server.url}"], env=environment)
+            except OSError:
+                continue
+            try:
+                process.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                pass
+            else:
+                continue
+
             def wait_for_browser():
                 process.wait()
                 server.shutdown()
@@ -431,10 +478,20 @@ def main() -> int:
             threading.Thread(target=wait_for_browser, daemon=True).start()
             try:
                 server.serve_forever()
-            except KeyboardInterrupt:
-                pass
             finally:
                 if process.poll() is None:
                     process.terminate()
                     process.wait(timeout=10)
+            return
+    if not webbrowser.open(server.url):
+        raise OSError("无法打开浏览器，请安装 Edge、Chrome 或设置默认浏览器。")
+    server.serve_forever()
+
+
+def main() -> int:
+    with DesktopServer(Catalog()) as server:
+        try:
+            serve_desktop(server, browser_paths())
+        except KeyboardInterrupt:
+            pass
     return 0

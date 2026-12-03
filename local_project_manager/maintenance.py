@@ -1,9 +1,12 @@
 """Catalog maintenance shared by the desktop app and CLI."""
 
 from collections import defaultdict
+from concurrent.futures import CancelledError
 from uuid import uuid4
 
-from local_project_manager.catalog_state import backup_file, describe_state, read_backup, read_state, replace_tables, write_backup
+from local_project_manager.catalog_state import (
+    TABLES, backup_file, describe_state, read_backup, read_state, replace_tables, write_backup,
+)
 from local_project_manager.daily import Daily
 from local_project_manager.inventory import Inventory, revision
 from local_project_manager.relocation import Relocation
@@ -13,11 +16,17 @@ from local_project_manager.storage import cleanup_report
 class Maintenance:
     def __init__(self, catalog):
         self.catalog = catalog
-        self.inventory = Inventory(catalog)
+        self.inventory = Inventory(catalog, readonly=catalog.readonly)
         self.daily = Daily(catalog)
 
-    def cleanup(self, key):
+    def cleanup(self, key, *, cancel=None):
+        def check_cancel():
+            if cancel is not None and cancel.is_set():
+                raise CancelledError
+
+        check_cancel()
         items = self.daily.enrich(self.inventory.list())
+        check_cancel()
         item = next((item for item in items if key in (item["key"], item["id"])), None)
         if item is None and isinstance(key, int):
             item = next((item for item in items if any(row["id"] == key for row in item["records"])), None)
@@ -27,18 +36,23 @@ class Maintenance:
         actions = defaultdict(list)
         for row in self.daily.actions_for(entry_ids):
             actions[row["entry_id"]].append(row)
-        return cleanup_report(item, items, actions, self.catalog.file)
+        return cleanup_report(item, items, actions, self.catalog.file, check_cancel=check_cancel)
 
     def backup(self, filename):
         path = backup_file(self.catalog, filename)
         write_backup(self.catalog, path)
         return {"path": str(path)}
 
-    def restore_preview(self, filename):
-        path, incoming = read_backup(self.catalog, filename)
+    def _current_state(self):
+        if not self.catalog.file.exists():
+            return {table: [] for table in TABLES}
         with self.catalog.connect() as db:
             db.execute("BEGIN")
-            return self._restore_plan(path, incoming, read_state(db))
+            return read_state(db)
+
+    def restore_preview(self, filename):
+        path, incoming = read_backup(self.catalog, filename)
+        return self._restore_plan(path, incoming, self._current_state())
 
     def restore(self, filename, token):
         path, incoming = read_backup(self.catalog, filename)
@@ -58,9 +72,7 @@ class Maintenance:
 
     def relocate_preview(self, old, new):
         relocation = Relocation(old, new)
-        with self.catalog.connect() as db:
-            db.execute("BEGIN")
-            plan, _ = relocation.plan(read_state(db))
+        plan, _ = relocation.plan(self._current_state())
         return plan
 
     def relocate(self, old, new, token):
@@ -73,7 +85,7 @@ class Maintenance:
             if not changed:
                 raise ValueError("没有与源目录匹配的记录。")
             if plan["conflicts"]:
-                raise ValueError("目标路径已有台账记录，请先处理冲突。")
+                raise ValueError("迁移预览有路径冲突，请先核对或修正目标位置。")
             recovery = self._recovery("relocation")
             replace_tables(db, changed)
         return {"recovery": str(recovery), "updated": plan["counts"]}

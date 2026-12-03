@@ -21,11 +21,11 @@
   let scanTimer;
   let toastTimer;
   let maintenancePlan = null;
-  let storageRequest = 0;
+  let storageRequest = null;
 
-  async function api(path, body) {
+  async function api(path, body, {keepalive = false} = {}) {
     const headers = {"X-LPM-Token": token};
-    const options = {headers};
+    const options = {headers, keepalive};
     if (body !== undefined) {
       headers["Content-Type"] = "application/json";
       options.method = "POST";
@@ -414,11 +414,14 @@
   const storageCategories = {files: "其他文件", models: "模型", archives: "归档", environment: "运行环境",
     nested: "其他已登记条目", shared: "共享或正在使用"};
   const pathStatuses = {counted: "已检查", ready: "可用", offline: "盘符离线", missing: "路径不存在", unreadable: "无法读取",
+    outside: "指向目标目录外", "no-targets": "没有可核对的目标路径",
     link: "跳过链接", overlap: "已计入上层位置", directory: "仍可访问的目录", file: "文件"};
+  const conflictLabels = {file: "目标是文件，预期目录", directory: "目标是目录，预期文件", missing: "目标路径不存在",
+    unreadable: "无法读取目标", outside: "指向目标目录外", "no-targets": "没有可核对的目标路径"};
   const maintenanceTables = {entries: "条目", hidden: "移出记录", roots: "扫描位置", groups: "分组", decisions: "整理决定",
     work_actions: "工作入口", inventory_groups: "分组与随附文件", inventory_members: "分组归属", inventory_decisions: "整理决定",
     item_location_role: "位置用途", item_work_actions: "工作入口", scan_baselines: "复扫记录", item_purpose: "用途索引",
-    commands: "自定义命令", launchers: "扫描识别的启动入口"};
+    commands: "自定义命令", launchers: "扫描识别的启动入口", inventory_undo: "旧整理撤销记录"};
 
   function formatBytes(bytes) {
     if (bytes < 1024) return `${bytes} B`;
@@ -433,16 +436,41 @@
     return line;
   }
 
+  function cancelStorage(preview) {
+    return api("maintenance", {action: "cleanup-cancel", preview}, {keepalive: true}).catch(() => {});
+  }
+
+  function closeStorage() {
+    const preview = storageRequest?.preview;
+    storageRequest = null;
+    if (preview) cancelStorage(preview);
+  }
+
   async function showStorage(item) {
     const dialog = get("storage-dialog");
     const content = get("storage-content");
-    const request = ++storageRequest;
+    closeStorage();
+    const request = {preview: crypto.randomUUID()};
+    storageRequest = request;
+    const active = () => request === storageRequest && dialog.open;
     get("storage-title").textContent = `空间与清理预览 · ${item.name}`;
-    content.replaceChildren(element("p", "正在读取磁盘文件大小…"));
+    content.replaceChildren(element("p", "正在读取磁盘文件大小。关闭此窗口可取消。"));
     dialog.showModal();
     try {
-      const report = await api("maintenance", {action: "cleanup", key: item.key});
-      if (request !== storageRequest || !dialog.open) return;
+      let state = await api("maintenance", {action: "cleanup-start", key: item.key, preview: request.preview});
+      while (active() && state.phase === "running") {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        if (!active()) return;
+        state = await api("maintenance", {action: "cleanup-status", preview: request.preview});
+      }
+      if (!active()) return;
+      request.preview = null;
+      if (state.phase === "error") throw new Error(state.error);
+      if (state.phase !== "ready") {
+        content.replaceChildren(element("p", "已取消空间统计。"));
+        return;
+      }
+      const report = state.report;
       const summary = element("div", null, "maintenance-summary");
       summary.append(element("strong", formatBytes(report.bytes)),
         element("span", "文件逻辑大小 · 同一硬链接只计一次", "muted"));
@@ -486,7 +514,7 @@
     get("maintenance-description").textContent = {
       backup: "备份包括移出记录、分组、扫描位置、整理决定和启动设置。请输入一个新文件名。",
       restore: "确认后将以备份替换当前台账，并自动保存恢复前的台账。",
-      relocate: "先移动磁盘上的文件，再填入原目录和新目录。确认后会批量更新台账引用。",
+      relocate: "文件移到新位置后，填写原目录和新目录。确认会更新台账引用，并保存迁移前的恢复点。",
     }[mode];
     get("maintenance-apply").hidden = true;
   }
@@ -501,7 +529,7 @@
       for (const text of result.warnings) content.append(element("p", text, "muted"));
       if (result.conflicts.length) {
         content.append(element("p", "请先处理以下路径冲突。", "form-error"), ...result.conflicts.map((row) =>
-          reportLine(row.path, maintenanceTables[row.table])));
+          reportLine(row.path, [maintenanceTables[row.table], (conflictLabels[row.reason] ?? "已有同一目标的记录")].filter(Boolean).join(" · "))));
       }
       if (result.changes.length) {
         const changes = section(`查看路径变化 · ${result.changes.length} 项`, result.changes.map((row) =>
@@ -978,6 +1006,10 @@
   }
 
   get("add-entry").addEventListener("click", () => openEditor());
+  get("storage-dialog").addEventListener("close", () => {
+    if (!get("storage-dialog").open) closeStorage();
+  });
+  window.addEventListener("pagehide", closeStorage);
   get("maintain").addEventListener("click", () => {
     resetMaintenance();
     get("maintenance-dialog").showModal();

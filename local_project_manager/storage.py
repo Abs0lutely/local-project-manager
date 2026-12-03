@@ -8,7 +8,7 @@ from collections import Counter
 from pathlib import Path
 
 from local_project_manager.catalog import path_key
-from local_project_manager.daily import name_key, scan_root_status
+from local_project_manager.daily import name_key, path_status, scan_root_status
 from local_project_manager.discovery import ARCHIVE_SUFFIXES, model_filename
 from local_project_manager.grouping import ENVIRONMENT_MARKERS, ancestors, embedded_environment, environment_at
 
@@ -36,19 +36,50 @@ def owned_paths(item):
     return {row["path"] for row in locations(item)} | {row["path"] for row in item["records"]}
 
 
-def references(item, actions):
-    for row in item["launchers"]:
-        yield row["path"]
-        yield row["target"]
+def command_paths(program, arguments, directory):
+    if program:
+        try:
+            executable = Path(program).expanduser()
+            if executable.is_absolute():
+                yield str(executable)
+            elif (candidate := directory / executable).is_file():
+                yield str(candidate)
+        except (OSError, RuntimeError):
+            pass
+    for argument in arguments:
+        flag, separator, value = argument.partition("=")
+        candidate = value if separator and flag.startswith(("-", "/")) else argument
+        path = candidate.strip('"')
+        if Path(path).is_absolute():
+            yield path
+
+
+def references(item, actions, check_cancel):
+    for launcher in item["launchers"]:
+        check_cancel()
+        yield from (launcher[field] for field in ("path", "target", "cwd") if launcher[field])
     for record in [item, *item["records"]]:
-        yield from (value for value in record["command"] if Path(value).is_absolute())
+        check_cancel()
+        if record["command"]:
+            program, *arguments = record["command"]
+            path = Path(record["path"])
+            # Individual app records point to a file; grouped app paths can be directories.
+            directory = path.parent if record["kind"] == "app" and path_status(path) != "directory" else path
+            yield from command_paths(program, arguments, directory)
+    preferred = Path(item["path"])
+    check_cancel()
+    default = preferred if path_status(preferred) == "directory" else preferred.parent
     entry_ids = {item["id"], *(record["id"] for record in item["records"])}
     for entry_id in entry_ids:
-        for row in actions.get(entry_id, ()):
-            yield from (value for value in (row["program"], row["cwd"], *row["arguments"]) if Path(value).is_absolute())
+        for action in actions.get(entry_id, ()):
+            check_cancel()
+            directory = Path(action["cwd"]) if action["cwd"] else default
+            if action["cwd"]:
+                yield action["cwd"]
+            yield from command_paths(action["program"], action["arguments"], directory)
 
 
-def user_data_candidates(item, roots):
+def user_data_candidates(item, roots, check_cancel):
     names = {name_key(item["name"]), *(name_key(Path(root).stem) for root in roots)} - {""}
     parents = {Path(value) for name in ("APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "XDG_DATA_HOME")
                if (value := os.environ.get(name)) and Path(value).is_absolute()}
@@ -58,11 +89,13 @@ def user_data_candidates(item, roots):
         parents.update((Path.home() / ".config", Path.home() / ".local" / "share"))
     result = {}
     for parent in sorted(parents):
+        check_cancel()
         try:
             if inspect_path(parent) is None:
                 continue
             with os.scandir(parent) as entries:
                 for entry in entries:
+                    check_cancel()
                     if name_key(entry.name) not in names or not entry.is_dir(follow_symlinks=False):
                         continue
                     key = path_key(entry.path)
@@ -78,7 +111,7 @@ def user_data_candidates(item, roots):
 PRIORITY = {name: index for index, name in enumerate(("files", "archives", "models", "environment", "nested", "shared"))}
 
 
-def cleanup_report(item, items, actions, catalog_path):
+def cleanup_report(item, items, actions, catalog_path, *, check_cancel):
     roots = {path_key(row["path"]): row for row in locations(item)}
     root_keys = set(roots)
 
@@ -94,19 +127,21 @@ def cleanup_report(item, items, actions, catalog_path):
             protected[key] = {"path": path, "category": category, "reason": reason}
 
     for other in items:
+        check_cancel()
         if other["key"] == item["key"]:
             continue
         owned = {path_key(path): path for path in owned_paths(other) if inside(path)}
         for key, path in owned.items():
             protect(path, "shared" if key in roots else "nested", f"已登记条目 · {other['name']}")
-        for path in references(other, actions):
+        for path in references(other, actions, check_cancel):
             if inside(path) and path_key(path) not in owned:
                 protect(path, "shared", f"其他条目的启动或工作入口引用 · {other['name']}")
 
     external = {}
-    attached = {row["path"] for row in item["members"]} | set(references(item, actions)) | owned_paths(item)
+    attached = {row["path"] for row in item["members"]} | set(references(item, actions, check_cancel)) | owned_paths(item)
     active = {path_key(row["path"]): row["active"] for row in item["members"] if row["active"]}
     for path in sorted(attached):
+        check_cancel()
         key = path_key(path)
         if key in active:
             protect(path, "shared", f"在 PATH 使用记录中 · {', '.join(active[key])}")
@@ -120,6 +155,7 @@ def cleanup_report(item, items, actions, catalog_path):
     hardlinks = {}
     links = errors = 0
     for key, root in sorted(roots.items(), key=lambda pair: (len(Path(pair[0]).parts), pair[0])):
+        check_cancel()
         path = Path(root["path"])
         report = dict(root, status="counted", counts=Counter())
         reports.append(report)
@@ -142,6 +178,7 @@ def cleanup_report(item, items, actions, catalog_path):
         category = next((protected[part]["category"] for part in ancestors(key) if part in protected), "files")
         pending = [(path, info, category)]
         while pending:
+            check_cancel()
             current, info, category = pending.pop()
             if info is None:
                 try:
@@ -161,7 +198,10 @@ def cleanup_report(item, items, actions, catalog_path):
             if stat.S_ISDIR(info.st_mode):
                 try:
                     with os.scandir(current) as entries:
-                        children = list(entries)
+                        children = []
+                        for entry in entries:
+                            check_cancel()
+                            children.append(entry)
                     if category == "files":
                         names = {entry.name.casefold() for entry in children}
                         if ((names & ENVIRONMENT_MARKERS and environment_at(current))
@@ -195,5 +235,5 @@ def cleanup_report(item, items, actions, catalog_path):
     return {"key": item["key"], "name": item["name"], "locations": reports, "bytes": sum(total.values()),
             "categories": {key: size for key, size in total.items() if size}, "links": links, "errors": errors,
             "protected": [protected[key] for key in sorted(protected)], "external": list(external.values()),
-            "user_data": [] if item["kind"] in ("archive", "resource") else user_data_candidates(item, root_keys),
+            "user_data": [] if item["kind"] in ("archive", "resource") else user_data_candidates(item, root_keys, check_cancel),
             "windows_installed": any(row["reason"] == "Windows 安装记录" for row in roots.values())}

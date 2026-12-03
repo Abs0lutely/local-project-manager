@@ -280,7 +280,9 @@ def main(argv=None) -> int:
         if args.action == "gui":
             from local_project_manager.gui import main as gui_main
             return gui_main()
-        catalog = Catalog(readonly=args.action == "scan" and args.preview)
+        preview = ((args.action == "scan" and args.preview)
+                   or (args.action in ("restore", "relocate") and args.apply is None))
+        catalog = Catalog(readonly=preview)
         if args.action == "data-dir":
             print(catalog.file.parent)
         elif args.action == "scan":
@@ -338,7 +340,7 @@ def main(argv=None) -> int:
             else:
                 print(operations.git_status(entry))
         elif args.action == "run":
-            result = operations.launch(catalog.get(args.id), wait=args.wait)
+            result = operations.launch(catalog.get(args.id), catalog=catalog, wait=args.wait)
             if args.wait:
                 return result
             if result is not None:
