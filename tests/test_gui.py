@@ -1,15 +1,30 @@
 import json
+import subprocess
 import tempfile
 import threading
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from local_project_manager.catalog import Catalog
-from local_project_manager.gui import DesktopServer
+from local_project_manager.gui import DesktopServer, serve_desktop
+
+
+class DesktopLaunchTests(unittest.TestCase):
+    def test_tries_alternate_browser_when_first_browser_exits_at_startup(self):
+        edge = Mock()
+        edge.wait.return_value = 0
+        chrome = Mock()
+        chrome.wait.side_effect = (subprocess.TimeoutExpired("chrome", 1), 0)
+        chrome.poll.return_value = 0
+        server = Mock(url="http://127.0.0.1:12345/")
+        with patch("local_project_manager.gui.subprocess.Popen", side_effect=(edge, chrome)) as start:
+            serve_desktop(server, ["edge", "chrome"])
+        self.assertEqual([call.args[0][0] for call in start.call_args_list], ["edge", "chrome"])
+        server.serve_forever.assert_called_once()
 
 
 class DesktopTests(unittest.TestCase):

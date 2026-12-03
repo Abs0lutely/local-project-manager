@@ -167,11 +167,12 @@ class Inventory:
                 incoming = group.record()
                 if not row or row[-1] or row[0] != previous["entry_id"]:
                     continue
-                pending_review = {path_key(link["path"]) for link in previous["launchers"] if link.get("needs_review")}
+                pending_review = {path_key(link["path"]): link for link in previous["launchers"] if link.get("needs_review")}
                 for link in incoming["launchers"]:
                     path = path_key(link["path"])
-                    if path in pending_review and path_key(link["target"]) == path:
+                    if pending_review.pop(path, None) and path_key(link["target"]) == path:
                         link["needs_review"] = True
+                incoming["launchers"].extend(pending_review.values())
                 if any(encode(incoming[prop]) != encode(previous[prop]) for prop in ("launchers", "members")):
                     options.append(dict(previous, launchers=incoming["launchers"], members=incoming["members"],
                                         update=old))
@@ -187,6 +188,11 @@ class Inventory:
             for prop in ("merged_into", "pinned"):
                 if prop in previous:
                     group = dict(group, **{prop: previous[prop]})
+            pending = {path_key(link["path"]): link for link in previous["launchers"] if link.get("needs_review")}
+            if pending:
+                launchers = {path_key(link["path"]): link for link in group["launchers"]}
+                launchers.update(pending)
+                group = dict(group, launchers=list(launchers.values()))
         anchor = Candidate(**group["anchor"])
         self.catalog.discover_in(db, [anchor])
         entry = db.execute("SELECT id,hidden FROM entries WHERE path_key=?", (path_key(anchor.path),)).fetchone()
