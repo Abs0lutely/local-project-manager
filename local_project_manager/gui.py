@@ -436,39 +436,41 @@ class DesktopRequest(BaseHTTPRequestHandler):
             self.json_response({"error": str(error)}, 400)
 
 
-def browser_path():
+def browser_paths():
+    paths = []
     if os.name == "nt":
         for folder in (os.environ.get("ProgramFiles(x86)"), os.environ.get("ProgramFiles"), os.environ.get("LOCALAPPDATA")):
             if folder:
                 for browser in ("Microsoft/Edge/Application/msedge.exe", "Google/Chrome/Application/chrome.exe"):
                     path = Path(folder) / browser
                     if path.is_file():
-                        return str(path)
-    return next((path for name in ("msedge", "microsoft-edge", "google-chrome", "chromium")
-                 if (path := shutil.which(name))), None)
+                        paths.append(str(path))
+    paths.extend(path for name in ("msedge", "microsoft-edge", "google-chrome", "chromium")
+                 if (path := shutil.which(name)))
+    return dict.fromkeys(paths)
 
 
-def main() -> int:
-    with DesktopServer(Catalog()) as server:
-        browser = browser_path()
-        if not browser:
-            if not webbrowser.open(server.url):
-                raise OSError("无法打开浏览器，请安装 Edge、Chrome 或设置默认浏览器。")
-            try:
-                server.serve_forever()
-            except KeyboardInterrupt:
-                pass
-            return 0
-
+def serve_desktop(server, browsers):
+    environment = os.environ.copy()
+    if os.name != "nt" and "LD_LIBRARY_PATH_ORIG" in environment:
+        environment["LD_LIBRARY_PATH"] = environment["LD_LIBRARY_PATH_ORIG"]
+    elif os.name != "nt" and getattr(sys, "frozen", False):
+        environment.pop("LD_LIBRARY_PATH", None)
+    for browser in browsers:
         with TemporaryDirectory(ignore_cleanup_errors=True, prefix="lpm-browser-") as profile:
-            environment = os.environ.copy()
-            if os.name != "nt" and "LD_LIBRARY_PATH_ORIG" in environment:
-                environment["LD_LIBRARY_PATH"] = environment["LD_LIBRARY_PATH_ORIG"]
-            elif os.name != "nt" and getattr(sys, "frozen", False):
-                environment.pop("LD_LIBRARY_PATH", None)
-            process = subprocess.Popen([browser, f"--user-data-dir={profile}", "--no-first-run",
-                                        "--no-default-browser-check", "--disable-background-mode",
-                                        f"--app={server.url}"], env=environment)
+            try:
+                process = subprocess.Popen([browser, f"--user-data-dir={profile}", "--no-first-run",
+                                            "--no-default-browser-check", "--disable-background-mode",
+                                            f"--app={server.url}"], env=environment)
+            except OSError:
+                continue
+            try:
+                process.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                pass
+            else:
+                continue
+
             def wait_for_browser():
                 process.wait()
                 server.shutdown()
@@ -476,10 +478,20 @@ def main() -> int:
             threading.Thread(target=wait_for_browser, daemon=True).start()
             try:
                 server.serve_forever()
-            except KeyboardInterrupt:
-                pass
             finally:
                 if process.poll() is None:
                     process.terminate()
                     process.wait(timeout=10)
+            return
+    if not webbrowser.open(server.url):
+        raise OSError("无法打开浏览器，请安装 Edge、Chrome 或设置默认浏览器。")
+    server.serve_forever()
+
+
+def main() -> int:
+    with DesktopServer(Catalog()) as server:
+        try:
+            serve_desktop(server, browser_paths())
+        except KeyboardInterrupt:
+            pass
     return 0

@@ -224,6 +224,28 @@ class MaintenanceTests(unittest.TestCase):
         preview = self.maintenance.relocate_preview(str(old), str(new))
         self.assertEqual(preview["conflicts"], [{"table": "entries", "path": str(new / "Tools"), "reason": "outside"}])
 
+    def test_relocation_blocks_commands_and_work_actions_that_escape_through_link(self):
+        old, new, outside = (self.base / part for part in ("Old", "New", "Unrelated"))
+        (old / "Tools").mkdir(parents=True)
+        new.mkdir()
+        outside.mkdir()
+        (outside / "helper.exe").touch()
+        link = new / "Tools"
+        if os.name == "nt":
+            subprocess.run(["cmd.exe", "/c", "mklink", "/J", str(link), str(outside)], check=True, capture_output=True)
+            self.addCleanup(link.rmdir)
+        else:
+            link.symlink_to(outside, target_is_directory=True)
+        program = old / "Tools" / "helper.exe"
+        entry = self.catalog.add(Candidate(str(old), "folder", "Project"), command=(str(program),))
+        self.daily.save_action(entry.id, {"name": "Start", "program": str(program), "cwd": str(program.parent)})
+        preview = self.maintenance.relocate_preview(str(old), str(new))
+        for table in ("commands", "item_work_actions"):
+            self.assertIn({"table": table, "path": str(link / program.name), "reason": "outside"}, preview["conflicts"])
+        with self.assertRaisesRegex(ValueError, "路径冲突"):
+            self.maintenance.relocate(str(old), str(new), preview["token"])
+        self.assertEqual(self.catalog.get(entry.id).path, str(old))
+
     def test_relocated_unresolved_shortcut_cannot_launch_through_the_legacy_entry(self):
         old = self.base / "Old"
         new = self.base / "New"
@@ -353,6 +375,15 @@ class MaintenanceTests(unittest.TestCase):
         self.maintenance.relocate(str(old), str(new), preview["token"])
         moved = next(link for link in self.inventory.groups()[0]["launchers"] if link["path"].endswith(".lnk"))
         self.assertTrue(moved["needs_review"])
+        loose = self.catalog.add(Candidate(str(new / link_path), "app", "Loose shortcut"))
+        unresolved_scan = discover([(str(new), 2)], windows=lambda _: WindowsSources())
+        organize = self.inventory.organize(unresolved_scan)
+        self.inventory.apply(organize, [change["id"] for change in organize["changes"] if change["action"] == "group"])
+        self.assertTrue(self.inventory.shortcut_needs_review(loose))
+        (new / relative.parent / "Worker.exe").touch()
+        unresolved_scan = discover([(str(new), 2)], windows=lambda _: WindowsSources())
+        self.assertEqual(self.inventory.accept(self.inventory.choices(unresolved_scan)), 1)
+        self.assertTrue(self.inventory.shortcut_needs_review(loose))
         shortcut(new)
         self.assertEqual(self.inventory.accept(self.inventory.choices(scan(new))), 1)
         confirmed = next(link for link in self.inventory.groups()[0]["launchers"] if link["path"].endswith(".lnk"))

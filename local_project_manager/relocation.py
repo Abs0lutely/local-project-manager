@@ -56,17 +56,21 @@ class Relocation:
         if new == value:
             return new
         detail = {"table": table, "before": value, "after": new}
-        if expected:
+        if expected or table in ("commands", "item_work_actions"):
             status = path_status(new)
-            if status == expected:
-                try:
-                    status = "ready" if Path(new).resolve().is_relative_to(self.real_new) else "outside"
-                except (OSError, RuntimeError):
-                    status = "unreadable"
+            try:
+                if not Path(new).resolve().is_relative_to(self.real_new):
+                    status = "outside"
+                elif status == expected or (expected is None and status in ("file", "directory")):
+                    status = "ready"
+            except (OSError, RuntimeError):
+                status = "unreadable"
             detail["status"] = status
+            if status == "outside":
+                self.conflicts.append({"table": table, "path": new, "reason": status})
             if required:
                 self.required[table, new] = status
-                if status in ("file", "directory", "outside", "unreadable"):
+                if status in ("file", "directory", "unreadable"):
                     self.conflicts.append({"table": table, "path": new, "reason": status})
                 elif status == "missing" and path_status(value) == expected:
                     self.conflicts.append({"table": table, "path": new, "reason": "missing"})
