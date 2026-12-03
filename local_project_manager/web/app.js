@@ -21,11 +21,11 @@
   let scanTimer;
   let toastTimer;
   let maintenancePlan = null;
-  let storageRequest = 0;
+  let storageRequest = null;
 
-  async function api(path, body) {
+  async function api(path, body, {keepalive = false} = {}) {
     const headers = {"X-LPM-Token": token};
-    const options = {headers};
+    const options = {headers, keepalive};
     if (body !== undefined) {
       headers["Content-Type"] = "application/json";
       options.method = "POST";
@@ -436,16 +436,41 @@
     return line;
   }
 
+  function cancelStorage(preview) {
+    return api("maintenance", {action: "cleanup-cancel", preview}, {keepalive: true}).catch(() => {});
+  }
+
+  function closeStorage() {
+    const preview = storageRequest?.preview;
+    storageRequest = null;
+    if (preview) cancelStorage(preview);
+  }
+
   async function showStorage(item) {
     const dialog = get("storage-dialog");
     const content = get("storage-content");
-    const request = ++storageRequest;
+    closeStorage();
+    const request = {preview: crypto.randomUUID()};
+    storageRequest = request;
+    const active = () => request === storageRequest && dialog.open;
     get("storage-title").textContent = `空间与清理预览 · ${item.name}`;
-    content.replaceChildren(element("p", "正在读取磁盘文件大小…"));
+    content.replaceChildren(element("p", "正在读取磁盘文件大小。关闭此窗口可取消。"));
     dialog.showModal();
     try {
-      const report = await api("maintenance", {action: "cleanup", key: item.key});
-      if (request !== storageRequest || !dialog.open) return;
+      let state = await api("maintenance", {action: "cleanup-start", key: item.key, preview: request.preview});
+      while (active() && state.phase === "running") {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        if (!active()) return;
+        state = await api("maintenance", {action: "cleanup-status", preview: request.preview});
+      }
+      if (!active()) return;
+      request.preview = null;
+      if (state.phase === "error") throw new Error(state.error);
+      if (state.phase !== "ready") {
+        content.replaceChildren(element("p", "已取消空间统计。"));
+        return;
+      }
+      const report = state.report;
       const summary = element("div", null, "maintenance-summary");
       summary.append(element("strong", formatBytes(report.bytes)),
         element("span", "文件逻辑大小 · 同一硬链接只计一次", "muted"));
@@ -981,6 +1006,10 @@
   }
 
   get("add-entry").addEventListener("click", () => openEditor());
+  get("storage-dialog").addEventListener("close", () => {
+    if (!get("storage-dialog").open) closeStorage();
+  });
+  window.addEventListener("pagehide", closeStorage);
   get("maintain").addEventListener("click", () => {
     resetMaintenance();
     get("maintenance-dialog").showModal();

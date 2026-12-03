@@ -1,6 +1,7 @@
 """Catalog maintenance shared by the desktop app and CLI."""
 
 from collections import defaultdict
+from concurrent.futures import CancelledError
 from uuid import uuid4
 
 from local_project_manager.catalog_state import (
@@ -18,8 +19,14 @@ class Maintenance:
         self.inventory = Inventory(catalog, readonly=catalog.readonly)
         self.daily = Daily(catalog)
 
-    def cleanup(self, key):
+    def cleanup(self, key, *, cancel=None):
+        def check_cancel():
+            if cancel is not None and cancel.is_set():
+                raise CancelledError
+
+        check_cancel()
         items = self.daily.enrich(self.inventory.list())
+        check_cancel()
         item = next((item for item in items if key in (item["key"], item["id"])), None)
         if item is None and isinstance(key, int):
             item = next((item for item in items if any(row["id"] == key for row in item["records"])), None)
@@ -29,7 +36,7 @@ class Maintenance:
         actions = defaultdict(list)
         for row in self.daily.actions_for(entry_ids):
             actions[row["entry_id"]].append(row)
-        return cleanup_report(item, items, actions, self.catalog.file)
+        return cleanup_report(item, items, actions, self.catalog.file, check_cancel=check_cancel)
 
     def backup(self, filename):
         path = backup_file(self.catalog, filename)

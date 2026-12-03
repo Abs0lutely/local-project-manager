@@ -12,6 +12,7 @@ import subprocess
 import sys
 import threading
 import webbrowser
+from concurrent.futures import CancelledError
 from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -47,6 +48,8 @@ class DesktopServer(ThreadingHTTPServer):
         self.url = f"{self.origin}/#{self.token}"
         self.scan_lock = threading.Lock()
         self.index_lock = threading.Lock()
+        self.cleanup_lock = threading.Lock()
+        self.cleanup_previews = {}
         self.scan_state = {"phase": "idle"}
         self.scan_report = None
         self.cancel_scan = threading.Event()
@@ -128,12 +131,54 @@ class DesktopServer(ThreadingHTTPServer):
         else:
             self.inventory.change(action, key=data.get("key", ""), entry_id=data.get("id"), value=data.get("value"))
 
+    def cleanup_report(self, key, *, cancel=None):
+        report = self.maintenance.cleanup(key, cancel=cancel)
+        report["windows_installed"] = report["windows_installed"] and os.name == "nt"
+        return report
+
+    def cleanup_worker(self, key, cancel, state):
+        try:
+            report = self.cleanup_report(key, cancel=cancel)
+            result = {"phase": "ready", "report": report}
+        except CancelledError:
+            result = {"phase": "canceled"}
+        except (OSError, sqlite3.Error, ValueError, TypeError, KeyError) as error:
+            result = {"phase": "error", "error": str(error)}
+        with self.cleanup_lock:
+            state.update({"phase": "canceled"} if cancel.is_set() else result)
+
+    def cleanup_action(self, action, data):
+        preview = data["preview"]
+        if not isinstance(preview, str) or not 0 < len(preview) <= 64:
+            raise ValueError("无效的清理预览编号。")
+        with self.cleanup_lock:
+            job = self.cleanup_previews.get(preview)
+            if job is None and action != "cleanup-status":
+                starting = action == "cleanup-start"
+                key = data["key"] if starting else None
+                state = {"phase": "running" if starting else "canceled"}
+                cancel = threading.Event()
+                self.cleanup_previews[preview] = job = (cancel, state)
+                # Keep recent cancellation requests, including those that arrived before start.
+                if len(self.cleanup_previews) > 32:
+                    expired, _ = self.cleanup_previews.pop(next(iter(self.cleanup_previews)))
+                    expired.set()
+                if starting:
+                    threading.Thread(target=self.cleanup_worker, args=(key, cancel, state), daemon=True).start()
+            if job is None:
+                return {"phase": "canceled", "preview": preview}
+            cancel, state = job
+            if action == "cleanup-cancel" and state["phase"] == "running":
+                cancel.set()
+                state["phase"] = "canceling"
+            return dict(state, preview=preview)
+
     def maintenance_action(self, data):
         action = data["action"]
         if action == "cleanup":
-            report = self.maintenance.cleanup(data["key"])
-            report["windows_installed"] = report["windows_installed"] and os.name == "nt"
-            return report
+            return self.cleanup_report(data["key"])
+        if action in ("cleanup-start", "cleanup-status", "cleanup-cancel"):
+            return self.cleanup_action(action, data)
         if action == "installed-apps":
             item = self.item(data["key"])
             if not any(location["reason"] == "Windows 安装记录" for location in item["locations"]):
