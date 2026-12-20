@@ -40,14 +40,16 @@ jobs:
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          python -m pip install -r requirements-build.txt
-          python -m pip check
-          python -m unittest discover -s tests -v
-          python -m tests.d01_samples --strict
-          python -m tests.d01_samples --variant nested --strict
-          python -m tests.d01_samples --set candidate-regression --strict
-          python -m tests.d01_samples --set candidate-regression --variant nested --strict
-          python scripts/build_windows.py build/windows
+          python -m venv .venv
+          $python = '.\.venv\Scripts\python.exe'
+          & $python -m pip install -r requirements-build.txt
+          & $python -m pip check
+          & $python -m unittest discover -s tests -v
+          & $python -m tests.d01_samples --strict
+          & $python -m tests.d01_samples --variant nested --strict
+          & $python -m tests.d01_samples --set candidate-regression --strict
+          & $python -m tests.d01_samples --set candidate-regression --variant nested --strict
+          & $python scripts/build_windows.py build/windows
       - name: Check out the v0.3.0 source for the upgrade fixture
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -59,7 +61,7 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           node --version
-          python -m scripts.smoke_windows build/windows/LocalProjectManager-windows-x64.zip "$env:RUNNER_TEMP/t12" --legacy-source build/baseline-v030 |
+          & .\.venv\Scripts\python.exe -m scripts.smoke_windows build/windows/LocalProjectManager-windows-x64.zip "$env:RUNNER_TEMP/t12" --legacy-source build/baseline-v030 |
             Set-Content -Encoding utf8NoBOM build/windows/smoke.json
           Get-Content build/windows/smoke.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
