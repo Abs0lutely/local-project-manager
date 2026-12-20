@@ -14,6 +14,7 @@ from local_project_manager.catalog import Candidate, Catalog, path_key
 from local_project_manager.discovery import ScanReport
 from local_project_manager.grouping import Evidence, Group, GroupedScan
 from local_project_manager.gui import DesktopServer, serve_desktop
+from local_project_manager.windows_window import wait_for_app_window
 
 
 class DesktopLaunchTests(unittest.TestCase):
@@ -28,6 +29,17 @@ class DesktopLaunchTests(unittest.TestCase):
             serve_desktop(server, ["edge", "chrome"])
         self.assertEqual([call.args[0][0] for call in start.call_args_list], ["edge", "chrome"])
         server.serve_forever.assert_called_once()
+
+    def test_closing_owned_window_stops_wait_even_if_browser_process_stays_alive(self):
+        process = Mock(pid=500)
+        process.wait.side_effect = subprocess.TimeoutExpired("browser", .25)
+        find = Mock(side_effect=[None, 42])
+        owner = Mock(side_effect=[500, 0])
+        with patch("local_project_manager.windows_window.app_window_api", return_value=(find, owner)):
+            wait_for_app_window(process)
+        self.assertEqual(find.call_count, 2)
+        self.assertEqual(owner.call_args_list, [((42,), {}), ((42,), {})])
+        self.assertEqual(process.wait.call_count, 3)
 
 
 class DesktopTests(unittest.TestCase):

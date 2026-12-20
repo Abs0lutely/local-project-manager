@@ -78,21 +78,25 @@ def tree(roots):
     return result
 
 
-def window(rows):
+def window(rows, title=None):
     pids = {row["pid"] for row in rows}
     callback = c.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
     enum = api(user, "EnumWindows", w.BOOL, callback, w.LPARAM)
     visible = api(user, "IsWindowVisible", w.BOOL, w.HWND)
     get_pid = api(user, "GetWindowThreadProcessId", w.DWORD, w.HWND, c.POINTER(w.DWORD))
     title_length = api(user, "GetWindowTextLengthW", c.c_int, w.HWND)
+    get_title = api(user, "GetWindowTextW", c.c_int, w.HWND, w.LPWSTR, c.c_int)
     matches = []
 
     @callback
     def verify(hwnd, _):
         pid = w.DWORD()
         get_pid(hwnd, c.byref(pid))
-        if pid.value in pids and visible(hwnd) and title_length(hwnd):
-            matches.append(hwnd)
+        if pid.value in pids and visible(hwnd) and (length := title_length(hwnd)):
+            buffer = c.create_unicode_buffer(length + 1)
+            get_title(hwnd, buffer, len(buffer))
+            if title is None or title in buffer.value:
+                matches.append(hwnd)
         return True
 
     enum(verify, 0)
@@ -103,6 +107,9 @@ def window(rows):
 
 def main():
     action, *args = sys.argv[1:]
+    title = None
+    if args[:1] == ["--title"]:
+        title, *args = args[1:]
     rows = tree(map(int, args))
     if action == "tree":
         return rows
@@ -111,7 +118,7 @@ def main():
         result = subprocess.check_output(["netstat", "-ano", "-p", "TCP"]).decode("ascii", errors="ignore")
         return [parts[1] for line in result.splitlines() if len(parts := line.split()) == 5
                 and parts[2] in ("0.0.0.0:0", "[::]:0") and parts[4].isdigit() and int(parts[4]) in active]
-    hwnd = window(rows)
+    hwnd = window(rows, title)
     if action == "close":
         post = api(user, "PostMessageW", w.BOOL, w.HWND, w.UINT, w.WPARAM, w.LPARAM)
         if not post(hwnd, 0x0010, 0, 0):

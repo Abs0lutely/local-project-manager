@@ -30,6 +30,7 @@ from local_project_manager.library import Library, presentation
 from local_project_manager.maintenance import Maintenance
 from local_project_manager.tasks import TaskScope, check_canceled
 from local_project_manager.windows_sources import version_metadata
+from local_project_manager.windows_window import wait_for_app_window
 
 ASSETS = {
     "/": ("index.html", "text/html; charset=utf-8"),
@@ -649,7 +650,10 @@ def serve_desktop(server, browsers):
                 continue
 
             def wait_for_browser():
-                process.wait()
+                if os.name == "nt":
+                    wait_for_app_window(process)
+                else:
+                    process.wait()
                 server.shutdown()
 
             threading.Thread(target=wait_for_browser, daemon=True).start()
