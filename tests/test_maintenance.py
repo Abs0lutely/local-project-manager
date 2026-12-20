@@ -16,7 +16,7 @@ from local_project_manager.daily import Daily
 from local_project_manager.grouping import discover
 from local_project_manager.inventory import Inventory
 from local_project_manager.maintenance import Maintenance
-from local_project_manager.operations import launch
+from local_project_manager.operations import launch, launch_work
 from local_project_manager.windows_sources import WindowsSources, read_shortcuts, scoped_shortcuts
 
 
@@ -43,8 +43,67 @@ class MaintenanceTests(unittest.TestCase):
         self.assertEqual(report["bytes"], 38)
         self.assertEqual(report["categories"], {"nested": 38})
         self.assertEqual(report["protected"][0]["path"], str(child))
+        self.assertEqual(report["hardlink_count"], 1)
+        self.assertEqual(report["hardlinks"][0]["observed"], 2)
+        self.assertEqual(report["hardlinks_with_unseen_names"], 0)
         child.rename(self.base / "Moved")
-        self.assertEqual(self.maintenance.cleanup(f"entry:{root.id}")["bytes"], 15)
+        after = self.maintenance.cleanup(f"entry:{root.id}")
+        self.assertEqual(after["bytes"], 15)
+        self.assertEqual(after["hardlinks_with_unseen_names"], 1)
+        self.assertEqual(after["location_only_bytes"], 0)
+        self.assertIsNone(after["reclaimable_bytes"])
+
+    def test_cleanup_presents_personal_output_shared_references_and_partial_scope(self):
+        root = self.base / "Application"
+        output = root / "output"
+        output.mkdir(parents=True)
+        protected = output / "training.dat"
+        protected.write_bytes(b"personal")
+        blocked = root / "unreadable"
+        blocked.mkdir()
+        (blocked / "private.txt").write_bytes(b"unknown")
+        other = self.base / "Other"
+        other.mkdir()
+        external = self.base / "Common" / "model.safetensors"
+        external.parent.mkdir()
+        external.write_bytes(b"model")
+        app = self.catalog.add(Candidate(str(root), "project", "Application"))
+        consumer = self.catalog.add(Candidate(str(other), "project", "Consumer"))
+        for entry in (app, consumer):
+            self.daily.save_action(entry.id, {"name": "Use model", "program": "tool", "cwd": entry.path,
+                                             "arguments": ["--model=../Common/model.safetensors"]})
+        scandir = os.scandir
+
+        def read_directory(path):
+            if Path(path) == blocked:
+                raise PermissionError(path)
+            return scandir(path)
+
+        with patch("local_project_manager.storage.os.scandir", side_effect=read_directory):
+            result = self.maintenance.cleanup(app.id)
+        self.assertEqual(result["categories"], {"personal": 8})
+        self.assertEqual(result["location_only_bytes"], 0)
+        self.assertIsNone(result["reclaimable_bytes"])
+        self.assertEqual(result["locations"][0]["status"], "partial")
+        self.assertTrue(any(row["path"] == str(blocked) and row["status"] == "unreadable" for row in result["coverage"]))
+        reference = next(row for row in result["external"] if row["path"] == str(external))
+        self.assertEqual(reference["shared_with"], ["Consumer"])
+        self.assertEqual(protected.read_bytes(), b"personal")
+        self.assertEqual((blocked / "private.txt").read_bytes(), b"unknown")
+
+    @unittest.skipUnless(shutil.which("git"), "Git is required")
+    def test_cleanup_reports_unknown_when_tracked_files_have_a_git_filter(self):
+        fixture = self.base / "filtered"
+        fixture.mkdir()
+        (fixture / "source.txt").write_text("sample", encoding="utf-8")
+        subprocess.run(["git", "-C", str(fixture), "init", "-q"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(fixture), "add", "source.txt"], check=True, capture_output=True)
+        (fixture / ".gitattributes").write_text("source.txt filter=fixture\n", encoding="utf-8")
+        entry = self.catalog.add(Candidate(str(fixture), "git", "Filtered fixture"))
+        report = self.maintenance.cleanup(entry.id)
+        status, = report["git"]
+        self.assertEqual(status["status"], "unknown")
+        self.assertIn("过滤器", status["reason"])
 
     def test_restore_keeps_hidden_entries_and_work_actions_and_saves_current_state(self):
         root = self.base / "Packaging"
@@ -263,6 +322,13 @@ class MaintenanceTests(unittest.TestCase):
         with patch("local_project_manager.operations.subprocess.Popen") as process:
             with self.assertRaisesRegex(ValueError, "更新快捷方式"):
                 launch(updated, catalog=self.catalog)
+            unrelated = self.catalog.add(Candidate(str(new), "folder", "Unrelated"))
+            work = {"program": "Unknown.lnk", "arguments": [], "cwd": str(new)}
+            with self.assertRaisesRegex(ValueError, "更新快捷方式"):
+                launch_work(unrelated, work, inventory=self.inventory)
+            unrelated = self.catalog.update(unrelated.id, command=["Unknown.lnk"])
+            with self.assertRaisesRegex(ValueError, "更新快捷方式"):
+                launch(unrelated, catalog=self.catalog)
             process.assert_not_called()
         repeat = discover([(str(new), 0)], windows=lambda _: WindowsSources())
         self.assertEqual(self.inventory.accept(self.inventory.choices(repeat)), 0)

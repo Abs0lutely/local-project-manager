@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+from concurrent.futures import CancelledError
+
 import os
 import re
+import stat
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from local_project_manager import discovery, windows_sources
-from local_project_manager.catalog import Candidate, normalize, path_key
+from local_project_manager import discovery, recognition, windows_sources
+from local_project_manager.catalog import Candidate, io_path, normalize, path_key
 
 ENVIRONMENT_MARKERS = {"conda-meta", "pyvenv.cfg"}
+RECOGNITION_VERSION = 2
 COMPONENT_DIRS = {
     "plugins", "extensions", "resources", "app.asar.unpacked", "runtime", "runtimes", "backup", "cache", "caches",
     "node_cache", "_npx", "pkgs", "usr", "mingw64", "mingw32", "jbr", "lib", "lib64", "site-packages", "_internal",
@@ -32,7 +36,7 @@ SUPPORT_TOOLS = {
 }
 START_SCRIPTS = re.compile(r"(?:^(?:go|run|start|launch|launching|webui|api)(?:[-_.\d]|$)|^\d+[.)、_-]|启动|运行|实时)", re.I)
 SCRIPT_TARGET = re.compile(r'(?:"([^"\r\n]+\.(?:py|exe|bat|cmd|ps1))"|([\w./\\-]+\.(?:py|exe|bat|cmd|ps1)))', re.I)
-README_NAMES = {"readme.md", "readme", "readme.txt", "readme_zh.md", "readme.zh-cn.md"}
+README_NAMES = discovery.README_NAMES
 ENTRY_NAMES = ("server.py", "webui.py", "app.py", "main.py", "launch.py")
 
 
@@ -76,6 +80,30 @@ class GroupedScan:
     scan: discovery.ScanReport
     groups: list[Group] = field(default_factory=list)
     excluded: list[Evidence] = field(default_factory=list)
+    deliveries: dict[str, tuple[str, tuple[str, ...]]] = field(default_factory=dict)
+    maintenance: dict[str, list[dict]] = field(default_factory=dict)
+    references: list[dict] = field(default_factory=list)
+
+    def recognition(self, *, detailed_coverage=True):
+        keys = {group.key for group in self.groups}
+        objects = {}
+        counts = {"main": 0, "children": 0, "review": 0}
+        for group in self.groups:
+            counts["review" if group.uncertain else "children" if group.parent in keys else "main"] += 1
+            delivery, sources = self.deliveries.get(group.key, ("unknown", ()))
+            objects[group.key] = {
+                "path": group.root, "kind": group.kind, "parent": group.parent, "reason": group.reason,
+                "delivery": delivery, "deliveryEvidence": list(sources), "review": group.uncertain,
+                "entries": [dict(asdict(entry), role="daily") for entry in group.launchers]
+                           + self.maintenance.get(group.key, []),
+            }
+        coverage = self.scan.coverage.values()
+        return {
+            "counts": counts, "objects": objects, "references": self.references,
+            "coverage": [asdict(issue) for issue in coverage] if detailed_coverage else [],
+            "coverageCount": len(self.scan.coverage), "sourcesIncomplete": bool(self.scan.source_errors),
+            "canceled": self.scan.canceled,
+        }
 
 
 def ancestors(path: str):
@@ -88,19 +116,26 @@ def nearest_owner(path: str, owners: dict[str, Group]) -> Group | None:
 
 
 def environment_at(path: Path) -> bool:
-    return (path / "conda-meta").is_dir() or (path / "pyvenv.cfg").is_file()
+    for marker, matches_type in (("conda-meta", stat.S_ISDIR), ("pyvenv.cfg", stat.S_ISREG)):
+        try:
+            info = io_path(path / marker).lstat()
+        except OSError:
+            continue
+        if matches_type(info.st_mode) and not discovery.is_link_info(info):
+            return True
+    return False
 
 
 def embedded_environment(path: Path) -> bool:
     def runtime(directory):
-        return (directory / "python.exe").is_file() and (directory / "Lib").is_dir()
+        return io_path(directory / "python.exe").is_file() and io_path(directory / "Lib").is_dir()
 
-    return runtime(path) or (runtime(path / "python") and (path / "scripts").is_dir())
+    return runtime(path) or (runtime(path / "python") and io_path(path / "scripts").is_dir())
 
 
 def model_directory(path: Path) -> bool:
     try:
-        with os.scandir(path) as entries:
+        with os.scandir(io_path(path)) as entries:
             return any(discovery.model_filename(entry.name) and entry.is_file(follow_symlinks=False)
                        and not discovery.is_link(entry) for entry in entries)
     except OSError:
@@ -123,7 +158,7 @@ def explain(path: str, roots: list[tuple[str, int]], groups: list[dict]) -> dict
         return {"path": path, "reason": "路径不在已保存的扫描位置内。"}
     if not Path(path).exists():
         return {"path": path, "reason": "路径目前不可用。"}
-    folder = Path(path_key(path)) if Path(path).is_dir() else Path(path_key(path)).parent
+    folder = Path(path_key(path)) if io_path(path).is_dir() else Path(path_key(path)).parent
     eligible = []
     for root, depth in containing:
         relative = folder.relative_to(root)
@@ -145,7 +180,7 @@ def explain(path: str, roots: list[tuple[str, int]], groups: list[dict]) -> dict
     return {"path": path, "reason": "没有足够的项目、安装或启动入口线索，可手动登记。"}
 
 
-def launch_scripts(observation: discovery.DirectoryObservation) -> tuple[list[Launcher], bool]:
+def launch_scripts(observation: discovery.DirectoryObservation, blocked) -> tuple[list[Launcher], bool]:
     result = []
     bundled_runtime = False
     folder = Path(observation.path)
@@ -153,10 +188,10 @@ def launch_scripts(observation: discovery.DirectoryObservation) -> tuple[list[La
         script = Path(path)
         if not START_SCRIPTS.search(script.stem):
             continue
-        if script.stem.casefold().startswith(("restart", "start-install", "start-update")):
+        if script.stem.casefold().startswith("restart") or discovery.maintenance_role(path) or blocked(path):
             continue
         try:
-            with script.open("r", encoding="utf-8-sig", errors="replace") as stream:
+            with io_path(script).open("r", encoding="utf-8-sig", errors="replace") as stream:
                 lines = stream.read(32768).splitlines()
         except OSError:
             continue
@@ -171,7 +206,10 @@ def launch_scripts(observation: discovery.DirectoryObservation) -> tuple[list[La
                 text = re.sub(r"^[a-zA-Z_]\w*=", "", match[1] or match[2])
                 text = re.sub(r"(?i)^%(?:~dp0|base_dir%|cd%)[\\/]*", "", text).replace("\\", os.sep)
                 target = Path(os.path.normpath(folder / text))
-                if target.is_relative_to(folder) and target != script and target.is_file():
+                if (target.is_relative_to(folder) and target != script and not blocked(str(target))
+                        and io_path(target).is_file()):
+                    if discovery.maintenance_role(str(target)):
+                        continue
                     if target.stem.casefold() not in SUPPORT_TOOLS:
                         targets.append(target)
                     elif target.stem.casefold() in ("python", "pythonw"):
@@ -185,6 +223,20 @@ def launch_scripts(observation: discovery.DirectoryObservation) -> tuple[list[La
     return result, bundled_runtime
 
 
+def service_entry(item):
+    return bool(item.readmes and "requirements.txt" in item.names and any(entry in item.names for entry in ENTRY_NAMES))
+
+
+def independent_tool(folder, observed):
+    apps = [app for path in (folder, folder / "bin")
+            if (item := observed.get(path_key(path))) is not None
+            for app in item.apps if Path(app.path).stem.casefold() in SUPPORT_TOOLS]
+    if len(apps) == 1:
+        return apps[0]
+    return next((app for app in apps if discovery.portable_match(Path(app.path))
+                 and Path(app.path).stem.casefold() == folder.name.casefold()), None)
+
+
 def executable(candidate: Candidate) -> Launcher:
     return Launcher(candidate.path, candidate.name, candidate.path, str(Path(candidate.path).parent))
 
@@ -194,23 +246,77 @@ def discover(roots, *, cancel=None, progress=None, windows=None, profile="all") 
         raise ValueError("未知扫描目标。")
     traversal = [(path, scan_depth(profile, depth)) for path, depth in roots]
     raw = discovery.scan(traversal, cancel=cancel, progress=progress, observe=True)
+    return recognize(roots, raw, cancel=cancel, windows=windows, profile=profile)
+
+
+def recognize(roots, raw, *, cancel=None, windows=None, profile="all") -> GroupedScan:
+    """Apply the shared recognition and ownership rules to observed directories."""
     result = GroupedScan(raw)
     if raw.canceled:
+        return result
+    available = [(path, depth) for path, depth in roots if path_key(path) in raw.roots_read]
+    if not available:
         return result
     observations = sorted(raw.observations.values(), key=lambda item: (len(Path(item.path).parts), path_key(item.path)))
     links = [app.path for item in observations for app in item.apps if Path(app.path).suffix.casefold() == ".lnk"]
     if windows:
-        sources = windows(roots)
+        sources = windows(available)
     elif profile == "archives":
         sources = windows_sources.WindowsSources()
     else:
-        sources = windows_sources.sources(roots, links if profile != "projects" else [])
+        try:
+            sources = windows_sources.sources(available, links if profile != "projects" else [], cancel=cancel)
+        except CancelledError:
+            raw.canceled = True
+            return result
+    raw.source_errors.extend(sources.errors)
     raw.errors.extend(sources.errors)
     active = {path_key(path): names for path, names in sources.active.items()}
     owners = {}
     groups = {}
     confined = {}
-    for root, _ in roots:
+    observed = {path_key(item.path): item for item in observations}
+    def blocked(path):
+        return any(part in raw.coverage and raw.coverage[part].status in ("link", "failed", "missing", "offline")
+                   for part in ancestors(path))
+
+    def canceled():
+        if cancel is not None and cancel.is_set():
+            raw.canceled = True
+        return raw.canceled
+
+    def read_error(path, error):
+        key = path_key(path)
+        if key not in raw.coverage:
+            reason = error.strerror or str(error)
+            raw.coverage[key] = discovery.CoverageIssue(path, str(Path(path).parent), "failed", reason)
+            raw.inaccessible += 1
+            if len(raw.errors) < 20:
+                raw.errors.append(f"{path}：{reason}")
+
+    notes = {}
+    for item in observations:
+        if canceled():
+            return GroupedScan(raw)
+        if item.readmes:
+            notes[path_key(item.path)] = recognition.read_notes(
+                [path for path in item.readmes if not blocked(path)], read_error)
+
+    def has_branches(folder, condition):
+        branches = set()
+        for item in observations:
+            if canceled():
+                return False
+            path = Path(item.path)
+            if path != folder and path.is_relative_to(folder) and condition(item):
+                branches.add(path.relative_to(folder).parts[0])
+                if len(branches) == 2:
+                    return True
+        return False
+
+    for root, _ in available:
+        if canceled():
+            return GroupedScan(raw)
         for part in (Path(root), *Path(root).parents):
             if environment_at(part):
                 confined[path_key(part)] = "开发环境"
@@ -231,14 +337,21 @@ def discover(roots, *, cancel=None, progress=None, windows=None, profile="all") 
             owners[key] = group
         return group
 
+    def delivery(group, label, note=None, signals=()):
+        result.deliveries[group.key] = (label, tuple(dict.fromkeys(
+            note.signals[signal] for signal in signals if signal in note.signals
+        )) if note else ())
+
     for item in sorted(sources.installed, key=lambda item: (path_key(item.path), not bool(item.target), item.name.casefold())):
-        if path_key(item.path) in owners:
+        if canceled():
+            return GroupedScan(raw)
+        if path_key(item.path) in owners or blocked(item.path):
             continue
         path = Path(item.path)
         if path.name.casefold() in {"program files", "program files (x86)", "programdata", "windows", "appdata"}:
             continue
         localized = raw.observations.get(path_key(item.path))
-        target = item.target if item.target and discovery.executable_candidate(Path(item.target)) else ""
+        target = item.target if item.target and not blocked(item.target) and discovery.executable_candidate(Path(item.target)) else ""
         has_shortcut = target and any(path_key(link.target) == path_key(target) for link in sources.shortcuts)
         if target and not has_shortcut and not discovery.portable_match(Path(target)):
             target = ""
@@ -249,16 +362,17 @@ def discover(roots, *, cancel=None, progress=None, windows=None, profile="all") 
             if primary or len(names) == 1:
                 target = (primary or names[0]).path
         anchor = Candidate(target, "app", item.name) if target else Candidate(item.path, "folder", item.name)
-        register(item.path, item.name, "app", "Windows 安装记录", anchor, publisher=item.publisher,
-                 owner=True, launchers=[executable(anchor)] if target else [])
+        group = register(item.path, item.name, "app", "Windows 安装记录", anchor, publisher=item.publisher,
+                         owner=True, launchers=[executable(anchor)] if target else [])
+        delivery(group, "installed")
 
     for item in observations:
-        if cancel is not None and cancel.is_set():
-            raw.canceled = True
+        if canceled():
             return GroupedScan(raw)
         folder = Path(item.path)
         name = folder.name or item.path
         key = path_key(item.path)
+        note = notes.get(key) or recognition.Notes()
         existing = owners.get(key)
         up = nearest_owner(str(folder.parent), owners) if folder.parent != folder else None
         private = False
@@ -266,7 +380,7 @@ def discover(roots, *, cancel=None, progress=None, windows=None, profile="all") 
             parts = Path(key).relative_to(up.key).parts
             private = any(part.casefold() in COMPONENT_DIRS for part in parts)
         in_environment = bool(item.names & ENVIRONMENT_MARKERS)
-        scripts, bundled_runtime = launch_scripts(item) if not private and item.scripts else ([], False)
+        scripts, bundled_runtime = launch_scripts(item, blocked) if item.scripts and (not private or item.git) else ([], False)
         embedded = (not (item.git or item.markers or scripts) and bool(item.names & {"python", "python.exe"})
                     and embedded_environment(folder))
         if (in_environment or embedded) and not existing:
@@ -278,9 +392,8 @@ def discover(roots, *, cancel=None, progress=None, windows=None, profile="all") 
             continue
         if any(part in confined for part in ancestors(item.path)) and not existing:
             continue
-        docs = bool(item.names & README_NAMES)
         python_entry = next((entry for entry in ENTRY_NAMES if entry in item.names), None)
-        standalone_service = docs and python_entry and "requirements.txt" in item.names
+        standalone_service = service_entry(item)
         possible_tool = up and python_entry == "webui.py" and not private
         programs = [app for app in item.apps if Path(app.path).suffix.casefold() != ".lnk"
                     and Path(app.path).stem.casefold() not in SUPPORT_TOOLS]
@@ -288,11 +401,57 @@ def discover(roots, *, cancel=None, progress=None, windows=None, profile="all") 
         git_install = {"git-bash.exe", "cmd", "usr"} <= item.names
         android_sdk = {"adb.exe", "fastboot.exe", "source.properties"} <= item.names
         has_uninstaller = any(val.startswith(("unins", "uninstall")) and val.endswith(".exe") for val in item.names)
+        third_party = bool(scripts and note.has("repacker", "ready") and not note.has("self_deployed"))
+        suite = bool(scripts and note.has("suite") and not note.has("self_deployed")
+                     and has_branches(folder, lambda child: service_entry(child) or bool(child.readmes and child.scripts)))
+        standalone = independent_tool(folder, observed) if not up and note.has("standalone_tool") else None
+        parent_delivery = result.deliveries.get(up.key, (None, ()))[0] if up else None
+        own_entry = bool(scripts or standalone_service or (named and item.readmes)
+                         or (item.markers and note.has("independent")))
+        parent_observation = observed.get(up.key) if up else None
+        if (not existing and up and not item.explicit and not (item.git or own_entry or item.apps or item.readmes or item.configs)
+                and item.markers == ("cmakelists.txt",) and parent_observation and "cmakelists.txt" in parent_observation.markers):
+            parent_manifest = Path(up.root) / "CMakeLists.txt"
+            child_manifest = folder / "CMakeLists.txt"
+            if not (blocked(parent_manifest) or blocked(child_manifest)) and recognition.cmake_linked_library(
+                    parent_manifest, child_manifest, read_error):
+                excluded(item.path, "父项目纳入并链接的 CMake 静态库", up)
+                continue
+        if not existing and up and parent_delivery == "learning_collection" and not own_entry:
+            if item.git or item.markers or item.configs:
+                excluded(item.path, "课程配套案例，可在学习资料集合中查看", up)
+            continue
+        if (not existing and item.git and up
+                and parent_delivery in ("third_party_package", "configured_suite", "installed")
+                and not own_entry):
+            confined[key] = "整合包源码"
+            excluded(item.path, "随所属条目提供的 Git 源码，缺少独立使用证据", up)
+            continue
         if existing:
-            existing.launchers.extend(scripts)
-        elif item.git and (not private or up is None):
-            register(item.path, name, "git", "Git 仓库", Candidate(item.path, "git", name),
-                     parent=up, owner=True, launchers=scripts)
+            if not private:
+                existing.launchers.extend(scripts)
+        elif third_party or suite:
+            reason = "第三方分发说明、可用的本机入口" if third_party else "共同分发说明、总入口及独立子项目"
+            if item.git:
+                reason += " · 含 Git 源码"
+            group = register(item.path, name, "package", reason, Candidate(item.path, "project", name),
+                             parent=up, owner=True, launchers=scripts)
+            delivery(group, "third_party_package" if third_party else "configured_suite", note,
+                     ("repacker", "ready") if third_party else ("suite",))
+        elif not up and note.has("course") and not own_entry and has_branches(folder, lambda child: bool(child.markers)):
+            group = register(item.path, name, "folder", "课程说明及多个章节的配套清单",
+                             Candidate(item.path, "folder", name), owner=True)
+            delivery(group, "learning_collection", note, ("course",))
+        elif item.git and (not private or up is None or own_entry):
+            reason = "Git 仓库 · 本机说明要求自行部署" if note.has("self_deployed") else "Git 仓库"
+            group = register(item.path, name, "git", reason, Candidate(item.path, "git", name),
+                             parent=up, owner=True, launchers=scripts)
+            if note.has("self_deployed") and not note.has("repacker", "ready"):
+                delivery(group, "self_deployed", note, ("self_deployed",))
+        elif standalone:
+            group = register(item.path, name, "tool", "独立命令行分发说明及可用入口", standalone,
+                             owner=True, launchers=[executable(standalone)])
+            delivery(group, "standalone_tool", note, ("standalone_tool",))
         elif android_sdk and not up:
             anchor = Candidate(str(folder / "adb.exe"), "app", name)
             register(item.path, name, "tool", "Android SDK Platform-Tools", anchor,
@@ -305,13 +464,22 @@ def discover(roots, *, cancel=None, progress=None, windows=None, profile="all") 
                               (item.markers and (not up or up.kind in {"git", "project", "package"}))):
             reason = ("本机启动脚本" if scripts else "README 和服务入口" if standalone_service else
                       "子工具 WebUI 线索" if possible_tool else "项目清单 · " + ", ".join(item.markers))
-            kind = "package" if scripts and bundled_runtime else "project"
-            register(item.path, name, kind, reason, Candidate(item.path, "project", name), parent=up,
-                     owner=True, uncertain=bool(possible_tool and not scripts and not standalone_service), launchers=scripts)
+            kind = "package" if scripts and bundled_runtime and not note.has("self_deployed") else "project"
+            if kind == "package":
+                reason += " · 使用内置运行时，分发来源未核实"
+            if note.has("self_deployed", "repacker", "ready"):
+                reason += " · 自行部署与分发说明冲突"
+            group = register(item.path, name, kind, reason, Candidate(item.path, "project", name), parent=up,
+                             owner=True, uncertain=bool(possible_tool and not scripts and not standalone_service), launchers=scripts)
+            if note.has("self_deployed") and not note.has("repacker", "ready"):
+                delivery(group, "self_deployed", note, ("self_deployed",))
         elif not private and (named or (has_uninstaller and programs)) and folder.parent != folder:
             primary = named or programs[0]
-            register(item.path, primary.name, "app", "软件目录中的启动程序", primary,
-                     parent=up, owner=True, launchers=[executable(primary)])
+            reason = "官方便携分发说明及本机启动程序" if note.has("official_portable") else "软件目录中的启动程序"
+            group = register(item.path, primary.name, "app", reason, primary, parent=up, owner=True,
+                             launchers=[executable(primary)])
+            if note.has("official_portable"):
+                delivery(group, "official_portable", note, ("official_portable",))
         elif not private and not up and item.configs:
             register(item.path, name, "project", "仅有配置线索 · " + ", ".join(item.configs),
                      Candidate(item.path, "project", name), uncertain=True)
@@ -320,6 +488,8 @@ def discover(roots, *, cancel=None, progress=None, windows=None, profile="all") 
         elif item.model_files:
             if up:
                 excluded(item.path, "随所属条目提供的模型文件", up)
+                for path in item.model_files:
+                    excluded(path, "随所属条目提供的模型文件", up)
             elif not (item.apps or item.scripts or item.git or item.markers or item.configs) and profile in ("all", "archives"):
                 resource = register(item.path, name, "resource", "目录中存在模型文件", Candidate(item.path, "folder", name),
                                     uncertain=profile != "archives")
@@ -327,9 +497,13 @@ def discover(roots, *, cancel=None, progress=None, windows=None, profile="all") 
 
     resolved = {path_key(link.path) for link in sources.shortcuts}
     for item in observations:
+        if canceled():
+            return GroupedScan(raw)
         home = nearest_owner(item.path, owners)
         is_environment = bool(item.names & ENVIRONMENT_MARKERS)
         for app in item.apps:
+            if canceled():
+                return GroupedScan(raw)
             if path_key(app.path) in resolved or (home and any(path_key(x.path) == path_key(app.path) for x in home.launchers)):
                 continue
             if path_key(item.path) in confined:
@@ -345,11 +519,16 @@ def discover(roots, *, cancel=None, progress=None, windows=None, profile="all") 
                          app, uncertain=only_tool or not item.explicit or suffix == ".lnk", launchers=[fallback])
 
     for link in sources.shortcuts:
+        if canceled():
+            return GroupedScan(raw)
+        if blocked(link.target):
+            continue
         target = path_key(link.target)
         group = groups.get(target) or nearest_owner(link.target, owners)
         if Path(link.target).suffix.casefold() not in discovery.APP_SUFFIXES + discovery.SCRIPT_SUFFIXES:
             continue
-        if (Path(link.target).suffix.casefold() in discovery.APP_SUFFIXES and not discovery.executable_candidate(Path(link.target))
+        if (discovery.maintenance_role(link.target) or discovery.maintenance_role(link.path)
+                or Path(link.target).suffix.casefold() in discovery.APP_SUFFIXES and not discovery.executable_candidate(Path(link.target))
                 or not discovery.executable_candidate(Path(link.path))
                 or any(word in Path(link.path).stem for word in ("卸载", "安装程序"))):
             excluded(link.path, "安装或维护程序", group)
@@ -376,6 +555,10 @@ def discover(roots, *, cancel=None, progress=None, windows=None, profile="all") 
         group.uncertain = False
 
     for path, commands in sources.active.items():
+        if canceled():
+            return GroupedScan(raw)
+        if blocked(path):
+            continue
         group = groups.get(path_key(path)) or nearest_owner(path, owners)
         if group and not any(path_key(member.path) == path_key(path) for member in group.members):
             group.members.append(Evidence(path, "当前 PATH 指向的程序", commands))
@@ -384,6 +567,8 @@ def discover(roots, *, cancel=None, progress=None, windows=None, profile="all") 
 
     if profile in ("all", "archives"):
         for item in observations:
+            if canceled():
+                return GroupedScan(raw)
             if any(part in confined for part in ancestors(item.path)):
                 continue
             archive_collection = not (item.apps or item.scripts or item.git or item.markers or item.configs or item.model_files)
@@ -401,5 +586,48 @@ def discover(roots, *, cancel=None, progress=None, windows=None, profile="all") 
                          Candidate(path, "app", name), uncertain=profile != "archives" or bool(owner))
     kinds = {"apps": {"app", "package", "tool"}, "projects": {"git", "project", "package"},
              "archives": {"archive", "resource"}}
+    if canceled():
+        return GroupedScan(raw)
+    reported_exclusions = {path_key(item.path) for item in result.excluded}
+    for key, issue in raw.coverage.items():
+        if issue.status == "excluded" and key not in reported_exclusions:
+            excluded(issue.path, issue.reason)
     result.groups = [group for group in groups.values() if profile == "all" or group.kind in kinds[profile]]
-    return result
+    if profile == "projects":
+        result.groups.extend(group for group in groups.values()
+                             if result.deliveries.get(group.key, (None, ()))[0] == "learning_collection")
+
+    visible = {group.key for group in result.groups}
+    resources = {}
+    for item in observations:
+        if canceled():
+            return GroupedScan(raw)
+        resources.update({path_key(path): (path, "model") for path in item.model_files if not blocked(path)})
+        resources.update({path_key(app.path): (app.path, "runtime") for app in item.apps
+                          if Path(app.path).stem.casefold() in ("python", "pythonw") and not blocked(app.path)})
+
+    references = {}
+    for item in observations:
+        if canceled():
+            return GroupedScan(raw)
+        owner = nearest_owner(item.path, owners)
+        if not owner or owner.key not in visible or any(part in confined for part in ancestors(item.path)):
+            continue
+        entries = result.maintenance.setdefault(owner.key, [])
+        for path in item.maintenance_files:
+            if not blocked(path):
+                entries.append({"path": path, "role": discovery.maintenance_role(path), "reason": "维护文件名称线索"})
+        for path, role, config in recognition.declared_references(
+                (path for path in item.reference_configs if not blocked(path)), resources, read_error):
+            if canceled():
+                return GroupedScan(raw)
+            consumers = references.setdefault(path_key(path), (path, role, {}))[2]
+            consumers.setdefault(owner.key, set()).add(config)
+    for _, (path, role, consumers) in sorted(references.items()):
+        owner = nearest_owner(path, owners)
+        result.references.append({
+            "path": path, "role": role, "owner": owner.key if owner and owner.key in visible else None,
+            "consumers": sorted(consumers), "shared": len(consumers) > 1,
+            "evidence": {consumer: sorted(files) for consumer, files in sorted(consumers.items())},
+        })
+    return GroupedScan(raw) if canceled() else result

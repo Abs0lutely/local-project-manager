@@ -11,6 +11,13 @@
   let data = {entries: [], items: [], roots: [], drives: [], kinds: {}, defaultDepth: 5};
   const expanded = new Set();
   const ignored = new Set();
+  const reviewSelection = new Set();
+  const reviewPageSize = 25;
+  let reviewPage = 0;
+  let reviewToken = null;
+  let pausedReview = null;
+  let exclusionPage = 1;
+  let exclusionRequest = 0;
   let view = "all";
   let locationFilter = "";
   let selected = null;
@@ -22,6 +29,8 @@
   let toastTimer;
   let maintenancePlan = null;
   let storageRequest = null;
+  let renderSerial = 0;
+  let searchTimer;
 
   async function api(path, body, {keepalive = false} = {}) {
     const headers = {"X-LPM-Token": token};
@@ -73,7 +82,7 @@
     const currentProfile = profile.value || "all";
     profile.replaceChildren(...Object.entries(data.profiles).map(([code, title]) => new Option(title, code)));
     profile.value = currentProfile;
-    render();
+    await render();
   }
 
   function changeView(next, drive = locationFilter) {
@@ -84,23 +93,20 @@
     render();
   }
 
-  function renderNavigation() {
-    for (const node of get("views").querySelectorAll("button")) {
+  function renderNavigation(library) {
+    for (const node of get("views").querySelectorAll("[data-view]")) {
       node.setAttribute("aria-pressed", String(node.dataset.view === view && !locationFilter));
     }
-    const drives = [...new Set(data.items.flatMap(itemDrives).filter(Boolean))].sort();
-    if (!drives.includes(locationFilter)) locationFilter = "";
+    const drives = library.drives;
     get("locations").parentElement.hidden = drives.length === 0;
     get("locations").replaceChildren(...drives.map((drive) => {
-      const node = button(drive, () => changeView("all", drive === locationFilter ? "" : drive), "");
+      const node = button(drive, () => changeView(view, drive === locationFilter ? "" : drive), "");
       const icon = element("span", "▰");
       icon.setAttribute("aria-hidden", "true");
       node.prepend(icon);
       node.setAttribute("aria-pressed", String(drive === locationFilter));
       return node;
     }));
-    const counts = new Map();
-    for (const entry of data.items) counts.set(entry.kind, (counts.get(entry.kind) ?? 0) + 1);
     get("categories").replaceChildren(...Object.entries(data.kinds).map(([kind, label]) => {
       const node = button(null, () => changeView(view === kind ? "all" : kind), "metric");
       node.dataset.view = kind;
@@ -108,7 +114,8 @@
       const icon = element("span", symbols[kind], "metric-symbol");
       icon.setAttribute("aria-hidden", "true");
       const content = element("span");
-      content.append(element("strong", counts.get(kind) ?? 0), element("small", label));
+      content.append(element("strong", library.byKind[kind] ?? 0), element("small", label));
+      node.title = `${label}主项数`;
       node.append(icon, content);
       return node;
     }));
@@ -133,67 +140,37 @@
     return node;
   }
 
-  function itemDrives(item) {
-    return [item.location, ...item.locations.map(({path}) => path.match(/^[A-Za-z]:[\\/]/)?.[0] ?? "")];
-  }
-
   function section(title, nodes) {
     const details = element("details", null, "item-section");
     details.append(element("summary", title), ...nodes);
     return details;
   }
 
-  function render() {
-    renderNavigation();
-    const words = get("search").value.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
-    const children = new Map();
-    const byKey = new Map(data.items.map((item) => [item.key, item]));
-    for (const entry of data.items) {
-      if (!children.has(entry.parent)) children.set(entry.parent, []);
-      children.get(entry.parent).push(entry);
+  async function render() {
+    const serial = ++renderSerial;
+    let library;
+    try {
+      library = await api("library", {query: get("search").value, kind: view in data.kinds ? view : null,
+        location: locationFilter, favorites: view === "favorite", cleanup: view === "cleanup",
+        expanded: [...expanded], page: page + 1, page_size: pageSize});
+    } catch (error) {
+      if (serial === renderSerial) get("status").textContent = error.message;
+      return;
     }
-    const visibleInTree = (entry) => {
-      for (let parent = entry.parent; parent; parent = byKey.get(parent)?.parent) {
-        if (!expanded.has(parent)) return false;
-      }
-      return true;
-    };
-    const matches = data.items.filter((entry) => {
-      if (locationFilter && !itemDrives(entry).some((drive) => drive.toLowerCase() === locationFilter.toLowerCase())) return false;
-      if (entry.parent && !entry.pinned && view === "all" && !words.length && !visibleInTree(entry)) return false;
-      if (view === "favorite" && !entry.favorite) return false;
-      if (view === "cleanup" && !entry.tags.includes(cleanup) && !entry.member_tags?.includes(cleanup)) return false;
-      if (view in data.kinds && entry.kind !== view) return false;
-      const search = [entry.name, entry.path, entry.notes, ...(entry.search_terms ?? []),
-        ...(entry.purpose_terms ?? []), ...entry.locations.map((location) => location.path), ...entry.tags].join(" ").toLocaleLowerCase();
-      return words.every((word) => search.includes(word) ||
-        data.purposeTerms.some((family) => family.includes(word) && family.some((term) => search.includes(term))));
-    });
-    const entries = [];
-    const matched = new Set(matches.map((entry) => entry.key));
-    const append = (entry) => {
-      entries.push(entry);
-      for (const child of children.get(entry.key) ?? []) {
-        if (matched.has(child.key)) append(child);
-      }
-    };
-    for (const entry of matches) {
-      if (!matched.has(entry.parent)) append(entry);
-    }
-    const pages = Math.max(1, Math.ceil(entries.length / pageSize));
-    const selectionIndex = entries.findIndex((entry) => entry.key === selected);
-    if (selectionIndex !== -1) page = Math.floor(selectionIndex / pageSize);
-    else page = Math.min(page, pages - 1);
-    const visible = entries.slice(page * pageSize, (page + 1) * pageSize);
-    if (selectionIndex === -1) selected = visible[0]?.key ?? null;
+    if (serial !== renderSerial) return;
+    renderNavigation(library);
+    const {pages, rows: visible, counts, totals, rowCount} = library;
+    page = library.page - 1;
+    if (!visible.some((entry) => entry.key === selected)) selected = visible[0]?.key ?? null;
     const title = labels[view] ?? data.kinds[view];
     get("list-title").textContent = title;
-    get("list-count").textContent = `${entries.length} 项${entries.length === data.items.length ? "" : ` · 全部 ${data.items.length} 项`}`;
+    get("list-count").textContent = `${counts.main} 个主项（全部 ${totals.main}） · ${counts.children} 个子项目 · ${rowCount} 行`;
+    get("list-record-count").textContent = `${counts.groupedRows} 条分组视图记录 · ${counts.records} 个原编号`;
     get("list-location").textContent = locationFilter || "所有盘符";
-    get("empty").hidden = entries.length > 0;
-    get("empty-title").textContent = data.items.length ? "没有符合筛选条件的条目" : "台账还没有条目";
-    get("empty-scan").hidden = data.items.length > 0;
-    get("inventory-table").hidden = entries.length === 0;
+    get("empty").hidden = rowCount > 0;
+    get("empty-title").textContent = totals.groupedRows ? "没有符合筛选条件的条目" : "台账还没有条目";
+    get("empty-scan").hidden = totals.groupedRows > 0;
+    get("inventory-table").hidden = rowCount === 0;
     get("pagination").hidden = pages === 1;
     get("page").textContent = `${page + 1} / ${pages}`;
     get("previous").disabled = page === 0;
@@ -202,10 +179,13 @@
     for (const entry of visible) {
       const row = element("tr");
       row.dataset.id = entry.key;
+      row.dataset.context = entry.context;
+      row.dataset.mainKey = entry.mainKey;
       row.setAttribute("aria-selected", String(entry.key === selected));
       row.addEventListener("click", () => choose(entry));
-      const name = element("div", null, "cluster");
-      if (children.has(entry.key)) {
+      const name = element("div", null, "row-identity");
+      const title = element("div", null, "cluster");
+      if (entry.childCount) {
         const toggle = button(expanded.has(entry.key) ? "▾" : "▸", (event) => {
           event.stopPropagation();
           if (expanded.has(entry.key)) expanded.delete(entry.key);
@@ -214,11 +194,23 @@
         }, "icon-button");
         toggle.setAttribute("aria-label", "展开或折叠子项目");
         toggle.setAttribute("aria-expanded", String(expanded.has(entry.key)));
-        name.append(toggle);
+        title.append(toggle);
       }
-      name.append(button(`${entry.favorite ? "★ " : ""}${entry.name}`, () => choose(entry), "row-name"));
-      const parent = byKey.get(entry.parent);
-      if (parent) name.append(element("small", parent.name, "group-parent"));
+      title.append(button(`${entry.favorite ? "★ " : ""}${entry.name}`, () => choose(entry), "row-name"));
+      name.append(title);
+      const context = [`#${entry.id}`, entry.pinned ? "置顶" : "", entry.parentName || (entry.context ? "所属主项" : "")];
+      name.append(element("small", context.filter(Boolean).join(" · "), "group-parent"));
+      const hit = entry.purpose_hits?.[0];
+      if (hit || entry.purpose) {
+        const preview = element("small", hit ? `${hit.label} · ${hit.text}` : entry.purpose, "row-purpose");
+        if (hit) preview.title = [hit.label, hit.path, hit.text].filter(Boolean).join("\n");
+        name.append(preview);
+      }
+      name.append(button("详情", (event) => {
+        event.stopPropagation();
+        choose(entry);
+        openDetails(entry);
+      }, "row-detail"));
       cell(row, name);
       cell(row, kindBadge(entry.kind));
       cell(row, entry.location || "—");
@@ -230,6 +222,75 @@
     get("items").replaceChildren(rows);
     renderInspector(visible.find((entry) => entry.key === selected));
     updateScrollButtons();
+  }
+
+  const purposeStatus = {confirmed: "用户已确认用途", local: "有本机用途说明", unknown: "用途未知"};
+
+  function purposeSource(source) {
+    const category = source.kind === "local" ? `本机说明 · ${source.label}` : source.label;
+    const origin = source.path || (source.entry_id ? `原记录 #${source.entry_id}` : "");
+    const line = element("div", null, "item-line");
+    line.append(element("strong", category), element("small", origin, "path-value"),
+      element("div", source.text, "notes-value"));
+    return line;
+  }
+
+  async function openDetails(entry) {
+    const dialog = get("item-dialog");
+    const target = get("full-item");
+    get("full-item-title").textContent = entry.name;
+    target.replaceChildren(element("p", "正在加载详情…"));
+    if (!dialog.open) dialog.showModal();
+    try {
+      const item = await api(`item?key=${encodeURIComponent(entry.key)}`);
+      if (!dialog.open) return;
+      const identity = [`原编号 #${item.id}`, ...item.ancestors.map((parent) => parent.name)].join(" · ");
+      target.replaceChildren(element("p", identity), element("p", item.path, "path-value"));
+      if (item.reason) target.append(element("p", item.reason));
+      if (entry.purpose_hits?.length) {
+        const matches = section("本次匹配", entry.purpose_hits.map(purposeSource));
+        matches.open = true;
+        target.append(matches);
+      }
+      const sources = [element("p", purposeStatus[item.purpose_status]),
+        ...item.purpose_evidence.map(purposeSource)];
+      const personal = item.purpose_evidence.find((source) => source.kind === "confirmed" && source.entry_id === item.id);
+      const editor = element("textarea", null, "purpose-editor");
+      editor.setAttribute("aria-label", "确认用途");
+      editor.maxLength = 720;
+      editor.rows = 3;
+      editor.value = personal?.text ?? "";
+      editor.placeholder = "填写自己确认的用途";
+      const savePurpose = async (value) => {
+        const {ok} = await dailyAction("confirm-purpose", {key: item.key, text: value});
+        if (ok && dialog.open) await openDetails({...entry, purpose_hits: []});
+      };
+      sources.push(editor, button("保存用途确认", () => savePurpose(editor.value)));
+      if (personal) sources.push(button("撤回用途确认", () => savePurpose("")));
+      if (!["archive", "resource"].includes(item.kind)) {
+        sources.push(button("读取首选位置的说明", async () => {
+          const {ok, result} = await dailyAction("describe-location", {key: item.key}, false);
+          if (ok) showText("本机用途说明", result);
+        }));
+      }
+      const purpose = section("用途与来源", sources);
+      purpose.open = true;
+      target.append(purpose);
+      for (const [title, rows, format] of [
+        ["子项目", item.children, (row) => `#${row.id} ${row.name} · ${row.path}`],
+        ["入口", item.launchers, (row) => [row.label, row.path, row.target, row.arguments, row.cwd, row.review]
+          .filter(Boolean).join(" · ")],
+        ["原始记录", item.records, (row) => `#${row.id} ${row.name} · ${row.path}`],
+      ]) {
+        if (rows.length) {
+          const detail = section(title, rows.map((row) => element("p", format(row), "path-value")));
+          detail.open = true;
+          target.append(detail);
+        }
+      }
+    } catch (error) {
+      if (dialog.open) target.replaceChildren(element("p", error.message));
+    }
   }
 
   function choose(entry) {
@@ -250,7 +311,7 @@
     }
   }
 
-  function showGroupDetails(entry, inspector, heading) {
+  function showGroupDetails(entry, inspector, heading, legacyLaunch) {
     if (!entry.reason) {
       const eligible = data.items.filter((item) => item.reason);
       if (eligible.length && entry.kind !== "git") {
@@ -264,6 +325,37 @@
     }
     api(`item?key=${encodeURIComponent(entry.key)}`).then((item) => {
       if (selected !== entry.key || !heading.isConnected) return;
+      if (legacyLaunch) {
+        legacyLaunch.disabled = !item.legacy_launch_available || Boolean(item.legacy_launch_issue);
+        legacyLaunch.title = item.legacy_launch_issue;
+      }
+      inspector.querySelector("[data-purpose-status]").textContent = purposeStatus[item.purpose_status];
+      if (item.entry_review) {
+        const review = [element("p", item.entry_review)];
+        if (item.can_verify_entry) {
+          review.push(button("我已核对入口位置", () => inventoryAction("verify-entry", {id: item.id})));
+        }
+        const details = section("入口复核", review);
+        details.open = true;
+        inspector.append(details);
+      }
+      if (item.reason) {
+        const parent = element("select");
+        parent.setAttribute("aria-label", "选择父项");
+        parent.append(new Option("选择父项", ""), ...data.items.filter((group) => group.reason && group.key !== item.key)
+          .map((group) => new Option(group.name, group.key)));
+        const kind = element("select");
+        kind.setAttribute("aria-label", "修正项目类型");
+        kind.append(...Object.entries(data.kinds).map(([key, name]) => new Option(name, key)));
+        kind.value = item.kind;
+        inspector.append(section("调整归属与类型", [
+          parent, button("归入所选父项", () => {
+            if (parent.value) inventoryAction("reparent", {key: item.key, value: parent.value});
+          }),
+          button("作为独立项目", () => inventoryAction("independent", {key: item.key})),
+          kind, button("保存类型修正", () => inventoryAction("classify", {key: item.key, value: kind.value})),
+        ]));
+      }
       const paths = item.locations.map((location) => {
         const line = element("div", null, "item-line");
         const role = {preferred: "首选位置", backup: "备用位置", other: "其他位置"};
@@ -281,14 +373,17 @@
         }
         return line;
       });
-      const launches = item.launchers.map((link) => {
+      const launches = item.launchers.map((link, index) => {
         const line = element("div", null, "item-line");
-        const description = [link.target, link.arguments, link.cwd].filter(Boolean).join(" · ");
-        const launch = button(link.label, () => inventoryAction("launch", {key: item.key, path: link.path}));
-        launch.disabled = Boolean(link.needs_review);
-        line.append(launch,
-          element("small", description, "group-parent"));
-        if (link.needs_review) line.append(element("small", "请先更新系统快捷方式，再复扫确认。", "muted"));
+        const launch = button(`启动 ${link.label}`, () => inventoryAction("launch", {key: item.key, path: link.path}));
+        launch.disabled = Boolean(link.needs_review || link.review);
+        if (!index && !launch.disabled) launch.classList.add("primary");
+        line.append(launch, element("small", `目标 · ${link.target}`, "path-value"),
+          element("small", `参数 · ${link.arguments || "无"}`, "path-value"),
+          element("small", `工作目录 · ${link.cwd}`, "path-value"));
+        if (link.review || link.needs_review) {
+          line.append(element("small", link.review || "请先更新系统快捷方式，再复扫确认。", "muted"));
+        }
         return line;
       });
       if (launches.length) {
@@ -319,21 +414,19 @@
           changeView("all", "");
         }))));
       }
-      if (item.purpose_sources.length) inspector.append(section("用途来源", item.purpose_sources.map((source) => {
-        const line = element("div", null, "item-line");
-        line.append(element("strong", source.label), element("small", source.path, "group-parent"),
-          element("div", source.text, "notes-value"));
-        return line;
-      })));
       if (!["archive", "resource"].includes(item.kind)) {
         const work = item.work_actions.map((action) => {
           const row = element("div", null, "item-line");
-          row.append(button(action.name, () => dailyAction("run-work", {key: item.key, id: action.id}, false)),
-            element("small", [action.entry_id !== item.id ? action.entry_name : "", action.program,
-              ...action.arguments, action.cwd].filter(Boolean).join(" · "), "group-parent"),
+          const launch = button(`启动 ${action.name}`, () => dailyAction("run-work", {key: item.key, id: action.id}, false));
+          launch.disabled = Boolean(action.issue);
+          row.append(launch, element("small", `程序 · ${action.program}`, "path-value"),
+            element("small", `参数 · ${action.arguments.length ? JSON.stringify(action.arguments) : "无"}`, "path-value"),
+            element("small", `工作目录 · ${action.effective_cwd || "不可用"}`, "path-value"),
             button("编辑此入口", () => openWork(item, action)), button("移除入口", async () => {
               if (await confirm("移除工作入口", `移除「${action.name}」？`)) dailyAction("remove-work", {key: item.key, id: action.id});
             }));
+          if (action.entry_id !== item.id) row.append(element("small", `原记录 #${action.entry_id} · ${action.entry_name}`));
+          if (action.issue) row.append(element("small", action.issue, "muted"));
           return row;
         });
         const workSection = section("工作入口", [...work, button("添加工作入口", () => openWork(item))]);
@@ -389,15 +482,19 @@
     try {
       const result = await api("action", {action, id, fields});
       if (action === "status" || action === "describe") {
-        get("text-title").textContent = action === "status" ? "Git 状态" : "本机用途说明";
-        get("text-content").textContent = result;
-        get("text-dialog").showModal();
+        showText(action === "status" ? "Git 状态" : "本机用途说明", result);
       }
       if (action === "edit" || action === "remove") await refresh(action === "remove" ? null : id);
       if (success) notify(success);
     } catch (error) {
       showError(error);
     }
+  }
+
+  function showText(title, text) {
+    get("text-title").textContent = title;
+    get("text-content").textContent = text;
+    get("text-dialog").showModal();
   }
 
   function confirm(title, text) {
@@ -411,9 +508,9 @@
     });
   }
 
-  const storageCategories = {files: "其他文件", models: "模型", archives: "归档", environment: "运行环境",
-    nested: "其他已登记条目", shared: "共享或正在使用"};
-  const pathStatuses = {counted: "已检查", ready: "可用", offline: "盘符离线", missing: "路径不存在", unreadable: "无法读取",
+  const storageCategories = {files: "条目内其他文件", models: "模型", archives: "归档", environment: "运行环境",
+    personal: "可能的输出与个人成果", nested: "其他已登记条目", shared: "共享或正在使用"};
+  const pathStatuses = {counted: "已检查", partial: "部分已检查", ready: "可用", offline: "盘符离线", missing: "路径不存在", unreadable: "无法读取",
     outside: "指向目标目录外", "no-targets": "没有可核对的目标路径",
     link: "跳过链接", overlap: "已计入上层位置", directory: "仍可访问的目录", file: "文件"};
   const conflictLabels = {file: "目标是文件，预期目录", directory: "目标是目录，预期文件", missing: "目标路径不存在",
@@ -458,7 +555,7 @@
     dialog.showModal();
     try {
       let state = await api("maintenance", {action: "cleanup-start", key: item.key, preview: request.preview});
-      while (active() && state.phase === "running") {
+      while (active() && ["running", "canceling"].includes(state.phase)) {
         await new Promise((resolve) => setTimeout(resolve, 200));
         if (!active()) return;
         state = await api("maintenance", {action: "cleanup-status", preview: request.preview});
@@ -473,24 +570,45 @@
       const report = state.report;
       const summary = element("div", null, "maintenance-summary");
       summary.append(element("strong", formatBytes(report.bytes)),
-        element("span", "文件逻辑大小 · 同一硬链接只计一次", "muted"));
+        element("span", "已读文件的逻辑大小 · 同一硬链接只计一次", "muted"));
       content.replaceChildren(summary, ...report.locations.map((row) => reportLine(row.path,
         `${formatBytes(row.bytes)} · ${pathStatuses[row.status]}`)));
+      content.append(reportLine("台账范围内仅见于该条目的逻辑大小", formatBytes(report.location_only_bytes)),
+        reportLine("实际可释放空间", "未知"));
       if (Object.keys(report.categories).length) {
         const categories = section("按文件归属统计", Object.entries(report.categories)
           .map(([kind, bytes]) => reportLine(storageCategories[kind], formatBytes(bytes))));
         categories.open = true;
         content.append(categories);
       }
-      for (const [label, rows] of [["其他项目或共享依赖", report.protected], ["目录外的关联", report.external],
-        ["可能的个人数据", report.user_data]]) {
+      const shared = report.protected.filter((row) => row.category !== "personal");
+      const personal = [...report.protected.filter((row) => row.category === "personal"), ...report.user_data];
+      for (const [label, rows] of [["其他项目或共享依赖", shared], ["目录外的关联", report.external],
+        ["可能的个人数据", personal]]) {
         if (!rows.length) continue;
         const details = section(`${label} · ${rows.length} 项`, rows.map((row) => reportLine(row.path, row.reason)));
         details.open = true;
         content.append(details);
       }
-      if (report.links || report.errors) content.append(element("p", `跳过链接 ${report.links} 项 · 读取失败 ${report.errors} 项`, "muted"));
-      content.append(element("p", "预览用于核对文件归属。项目源码、生成文件、个人内容和共享依赖请分别处理。", "muted"));
+      if (report.git.length) {
+        const git = section("Git 工作树", report.git.map((row) => reportLine(row.path,
+          row.status === "unknown" ? row.reason :
+            `${row.branch ? row.branch + " · " : ""}已暂存 ${row.staged} · 工作树修改 ${row.worktree} · 未跟踪 ${row.untracked} · 冲突 ${row.conflicts}`)));
+        git.open = true;
+        content.append(git);
+      }
+      if (report.hardlink_count) {
+        const links = section(`硬链接文件 ${report.hardlink_count} 个 · ${report.hardlinks_with_unseen_names} 个仍有名称未读到`,
+          report.hardlinks.map((row) => reportLine(row.paths.join(" · "),
+            `${formatBytes(row.bytes)} · 已见 ${row.observed} / ${row.link_count} 个名称`)));
+        content.append(links);
+      }
+      if (report.coverage_count) {
+        const scope = section(`未计量范围 ${report.coverage_count} 项`,
+          report.coverage.map((row) => reportLine(row.path, row.reason)));
+        scope.open = true;
+        content.append(scope);
+      }
       if (report.windows_installed) {
         content.append(button("打开 Windows 已安装的应用", async () => {
           try { await api("maintenance", {action: "installed-apps", key: item.key}); }
@@ -613,6 +731,12 @@
       details.append(group);
     };
     detail("完整路径", element("div", entry.path, "path-value"));
+    const purpose = element("div");
+    const status = element("span", purposeStatus[entry.purpose_status] || "正在读取用途…");
+    status.dataset.purposeStatus = "";
+    purpose.append(status);
+    if (entry.purpose_hits?.length) purpose.append(purposeSource(entry.purpose_hits[0]));
+    detail("用途", purpose);
     if (entry.tags.length) detail("标签", tagList(entry.tags));
     if (entry.notes) detail("备注", element("div", entry.notes, "notes-value"));
     if (entry.command.length) detail("启动命令", element("div", entry.command.join(" "), "path-value"));
@@ -626,7 +750,12 @@
       availableButtons.push(node);
       actions.append(node);
     };
-    if ((!entry.reason && entry.kind === "app") || entry.command.length) addAvailable("启动", "launch", "button primary");
+    let legacyLaunch;
+    if ((!entry.reason && entry.kind === "app") || entry.command.length) {
+      legacyLaunch = button("启动", () => entryAction("launch", entry.id), "button primary");
+      legacyLaunch.disabled = true;
+      actions.append(legacyLaunch);
+    }
     if (entry.reason) {
       const open = button("打开目录", () => dailyAction("open-location", {key: entry.key}, false));
       open.disabled = true;
@@ -635,7 +764,7 @@
     } else {
       addAvailable("打开目录", "open", "button");
     }
-    if (!["archive", "resource"].includes(entry.kind)) addAvailable("查看用途", "describe", "button");
+    actions.append(button("查看说明", () => openDetails(entry)));
     if (entry.kind === "git") {
       const git = button("Git 详情", () => showGitDetails(entry.id));
       git.disabled = true;
@@ -664,7 +793,7 @@
     );
     inspector.append(header, details, actions);
     if (entry.reason) detail("识别依据", element("span", entry.reason));
-    showGroupDetails(entry, inspector, header);
+    showGroupDetails(entry, inspector, header, legacyLaunch);
     api(`entry?id=${entry.id}&key=${encodeURIComponent(entry.key)}`).then(({available}) => {
       availability.textContent = available ? "可用" : "暂不可用";
       for (const node of availableButtons) node.disabled = !available;
@@ -738,7 +867,7 @@
 
   function renderRoots() {
     const checked = new Set(rootSelection());
-    const running = scanState.phase === "running";
+    const running = scanBusy();
     get("scan-profile").disabled = running;
     const rows = data.roots.map(([path, depth]) => {
       const row = element("label", null, "root-row");
@@ -754,12 +883,16 @@
     for (const control of get("root-form").elements) control.disabled = running;
     get("add-drives").disabled = running;
     get("scan-all").disabled = running || !data.roots.length;
-    get("cancel-scan").hidden = !running;
+    get("cancel-scan").hidden = scanState.phase !== "running";
     updateRootButtons();
   }
 
+  function scanBusy() {
+    return scanState.phase === "running" || scanState.phase === "canceling";
+  }
+
   function updateRootButtons() {
-    const disabled = scanState.phase === "running" || !rootSelection().length;
+    const disabled = scanBusy() || !rootSelection().length;
     for (const id of ["set-depth", "remove-roots", "scan-selected"]) get(id).disabled = disabled;
   }
 
@@ -789,8 +922,11 @@
 
   function scanMessage(state) {
     if (state.phase === "running") return `已检查 ${state.directories} 个目录 · 识别 ${state.found} 项${state.path ? ` · ${state.path}` : ""}`;
+    if (state.phase === "canceling") return "已请求取消，正在等待扫描停止。";
     if (state.phase === "canceled") return "扫描已取消。";
-    if (state.phase === "saved") return `${state.organize ? "已整理" : "已登记"} ${state.added} 项。`;
+    if (state.phase === "saved") {
+      return `${state.organize ? "已整理" : "已登记"} ${state.added} 项。${state.reviewWarning ?? ""}${state.recovery ? " 已创建恢复点 " + state.recovery : ""}`;
+    }
     if (state.phase === "empty" || state.phase === "review") {
       return `已检查 ${state.directories} 个目录 · ${state.candidates.length} 项${state.organize ? "整理建议" : "新候选"} · ${state.inaccessible} 个不可读位置`;
     }
@@ -798,13 +934,21 @@
   }
 
   function updateScan(state) {
+    if (state.revision < scanState.revision) return;
     scanState = state;
     get("scan-progress").textContent = scanMessage(state);
     get("status").textContent = state.phase === "running" ? `正在扫描 · ${state.directories} 个目录` : scanMessage(state);
-    get("scan-errors").hidden = !state.errors?.length;
-    get("scan-errors").querySelector("pre").textContent = state.errors?.join("\n") ?? "";
+    const coverageLabels = {failed: "读取失败", missing: "路径不存在", offline: "盘符离线",
+      excluded: "已排除", depth: "超出深度", link: "跳过链接", incomplete: "未扫完"};
+    const scanDetails = [...(state.errors ?? []), ...(state.coverage ?? []).map(issue =>
+      `${coverageLabels[issue.status] ?? issue.status} · ${issue.path} · ${issue.reason}`)];
+    if (state.coverageCount > (state.coverage?.length ?? 0)) {
+      scanDetails.push(`共 ${state.coverageCount} 个范围说明，窗口仅显示前 ${state.coverage.length} 项。`);
+    }
+    get("scan-errors").hidden = !scanDetails.length;
+    get("scan-errors").querySelector("pre").textContent = scanDetails.join("\n");
     if (state.phase === "error") showError(new Error(state.error), get("scan-dialog").open ? "scan-error" : undefined);
-    if (state.phase === "review" && !get("review-dialog").open) renderReview();
+    if (state.phase === "review" && state.preview !== pausedReview) renderReview();
     if (state.phase !== "running") renderRoots();
   }
 
@@ -812,7 +956,7 @@
     clearTimeout(scanTimer);
     try {
       updateScan(await api("scan"));
-      if (scanState.phase === "running") scanTimer = setTimeout(pollScan, 300);
+      if (scanBusy()) scanTimer = setTimeout(pollScan, 300);
     } catch (error) {
       showError(error, get("scan-dialog").open ? "scan-error" : undefined);
     }
@@ -830,29 +974,69 @@
   }
 
   function renderReview() {
-    ignored.clear();
-    get("review-title").textContent = scanState.organize ? "预览旧台账整理" : "确认扫描结果";
-    const ordered = [...scanState.candidates].sort((a, b) => Number(a.uncertain) - Number(b.uncertain) || a.name.localeCompare(b.name));
-    const names = new Map([...data.items, ...ordered].map((item) => [item.key, item.name]));
+    if (reviewToken !== scanState.preview) {
+      reviewToken = scanState.preview;
+      reviewPage = 0;
+      exclusionPage = 1;
+      reviewSelection.clear();
+      ignored.clear();
+      if (!scanState.batchSaved) {
+        get("review-query").value = "";
+        get("exclusion-query").value = "";
+      }
+    }
+    get("review-title").textContent = scanState.organize ? "旧台账整理" : "发现中心";
+    const words = get("review-query").value.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
+    const names = new Map([...data.items, ...scanState.candidates].map((item) => [item.key, item.name]));
+    const ordered = scanState.candidates.filter((item) => {
+      const text = [item.name, item.path, item.evidence, item.blocked, names.get(item.parent)].join(" ").toLocaleLowerCase();
+      return words.every((word) => text.includes(word));
+    }).sort((a, b) => Number(b.uncertain) - Number(a.uncertain)
+      || (names.get(a.parent) ?? "").localeCompare(names.get(b.parent) ?? "") || a.name.localeCompare(b.name));
+    const pages = Math.max(1, Math.ceil(ordered.length / reviewPageSize));
+    reviewPage = Math.min(reviewPage, pages - 1);
+    get("review-page").textContent = `${reviewPage + 1} / ${pages} · ${ordered.length} 条匹配`;
+    get("review-prev").disabled = reviewPage === 0;
+    get("review-next").disabled = reviewPage >= pages - 1;
+    const deliveries = {installed: "系统安装", official_portable: "官方便携版", third_party_package: "第三方预配置",
+      configured_suite: "统一配置的合集", self_deployed: "源码自行部署", standalone_tool: "独立工具",
+      learning_collection: "学习资料集合", unknown: "交付来源未核实"};
+    const roles = {update: "更新", uninstall: "卸载", repair: "修复", maintenance: "维护", install: "安装", diagnostic: "诊断"};
+    const referencesByGroup = new Map();
+    for (const ref of scanState.recognition?.references ?? []) {
+      for (const key of new Set([ref.owner, ...ref.consumers])) {
+        if (key) {
+          if (!referencesByGroup.has(key)) referencesByGroup.set(key, []);
+          referencesByGroup.get(key).push(ref);
+        }
+      }
+    }
     const rows = document.createDocumentFragment();
-    for (const item of ordered) {
+    for (const item of ordered.slice(reviewPage * reviewPageSize, (reviewPage + 1) * reviewPageSize)) {
       const row = element("tr");
       row.dataset.uncertain = item.uncertain;
       const check = element("input");
       check.type = "checkbox";
       check.value = item.index;
-      check.checked = !item.uncertain;
+      check.checked = reviewSelection.has(item.index);
+      check.disabled = Boolean(item.blocked) || ignored.has(item.index);
       check.setAttribute("aria-label", `登记 ${item.name}`);
+      check.addEventListener("change", () => {
+        if (check.checked) reviewSelection.add(item.index);
+        else reviewSelection.delete(item.index);
+        updateReviewCount();
+      });
       const actions = element("div", null, "item-line");
       actions.append(check);
-      if (!item.update) {
-        const label = scanState.organize ? "保留独立" : "忽略";
-        const ignore = button(label, () => {
+      if (!item.blocked) {
+        const label = item.update ? "保留当前判断" : scanState.organize ? "保留独立" : "忽略";
+        const ignore = button(ignored.has(item.index) ? "取消" + label : label, () => {
           if (ignored.delete(item.index)) {
             ignore.textContent = label;
             check.disabled = false;
           } else {
             ignored.add(item.index);
+            reviewSelection.delete(item.index);
             ignore.textContent = "取消" + label;
             check.checked = false;
             check.disabled = true;
@@ -867,12 +1051,55 @@
       cell(row, name);
       cell(row, kindBadge(item.kind));
       const evidence = element("div", null, "review-evidence");
-      const label = {group: "归组", merge: "合并位置", hide: "移出台账"};
-      evidence.append(element("span", [item.update ? "更新入口与依据" : label[item.action], item.evidence]
+      const label = {group: "归组", merge: "合并位置", hide: "移出台账", update: "更新分组", review: "待核对"};
+      evidence.append(element("span", [label[item.action] ?? (item.update ? "复扫更新" : null), item.evidence]
         .filter(Boolean).join(" · ")));
+      if (item.blocked && item.blocked !== item.evidence) {
+        evidence.append(element("div", item.blocked, "item-line"));
+      }
+      if (item.canUnignore) {
+        evidence.append(button("解除旧忽略并重新扫描", async () => {
+          if (await inventoryAction("unignore", {key: item.path})) await finishReview("discard");
+        }));
+      }
+      if (item.requires) {
+        evidence.append(element("div", `同时确认父项 ${names.get(item.requires) ?? item.requires}`, "item-line"));
+      }
+      if (item.review.length) {
+        const fieldLabels = {reason: "识别依据", publisher: "发布者", launchers: "入口",
+          members: "成员", directory_owner: "目录归属", owner: "所属分组", hidden: "台账可见性"};
+        const records = item.review.map((record) => {
+          const {kind, parent, ...other} = record.fields;
+          const description = [
+            kind && `类型 ${data.kinds[kind.before] ?? kind.before} → ${data.kinds[kind.after] ?? kind.after}`,
+            parent && `父项 ${names.get(parent.before) ?? parent.before ?? "无"} → ${names.get(parent.after) ?? parent.after ?? "无"}`,
+            ...Object.keys(other).map((field) => fieldLabels[field] ?? field),
+          ].filter(Boolean).join("、");
+          const detail = section(`#${record.id} ${record.name} · ${record.outcome}`, [
+            element("div", `原位置 ${record.path}`, "item-line"),
+          ]);
+          if (record.destination) detail.append(element("div", `去向 ${record.destination}`, "item-line"));
+          if (description) detail.append(element("div", `影响 ${description}`, "item-line"));
+          return detail;
+        });
+        evidence.append(section(`核对 ${records.length} 个旧编号`, records));
+      }
       const contained = [...item.members, ...item.launchers].map((member) =>
         element("div", [member.name || member.label, member.path, member.reason].filter(Boolean).join(" · "), "item-line"));
       if (contained.length) evidence.append(section(`${contained.length} 个成员或入口`, contained));
+      const recognition = scanState.recognition?.objects[item.key];
+      if (recognition) {
+        evidence.append(element("div", deliveries[recognition.delivery] ?? recognition.delivery, "item-line"));
+        const details = [
+          ...recognition.deliveryEvidence.map((path) => element("div", path, "item-line")),
+          ...recognition.entries.filter((entry) => entry.role !== "daily").map((entry) =>
+            element("div", [roles[entry.role] ?? entry.role, entry.path, entry.reason].join(" · "), "item-line")),
+          ...(referencesByGroup.get(item.key) ?? []).map((ref) => element("div",
+            [ref.shared ? "共享引用" : "资源引用", ref.path, ref.consumers.map((key) => names.get(key) ?? key).join("、")]
+              .join(" · "), "item-line")),
+        ];
+        if (details.length) evidence.append(section("交付、维护入口与引用依据", details));
+      }
       if (item.canonical) evidence.append(element("div", "合并到 " + item.canonical, "group-parent"));
       cell(row, evidence);
       cell(row, item.path);
@@ -880,41 +1107,68 @@
     }
     get("candidates").replaceChildren(rows);
     get("review-error").textContent = "";
-    get("review-summary").textContent = scanState.organize ? scanMessage(scanState) :
-      `${scanMessage(scanState)}。待确认项默认未勾选。`;
+    const counts = scanState.recognition?.counts;
+    const pending = scanState.candidates.filter((item) => item.uncertain).length;
+    get("review-summary").textContent = [
+      scanState.batchSaved && `已保存本批 ${scanState.added} 项`,
+      counts && `识别 ${counts.main} 个主项、${counts.children} 个子项目、${counts.review} 个识别待确认项`,
+      `${scanState.candidates.length} 条${scanState.organize ? "整理建议" : "待审阅候选"}，其中 ${pending} 条需人工核对`,
+    ].filter(Boolean).join(" · ");
     get("review-excluded").hidden = !scanState.excludedCount;
     get("review-excluded").querySelector("summary").textContent = `查看排除依据（${scanState.excludedCount}）`;
-    get("review-excluded").querySelector("pre").textContent =
-      scanState.excluded.map((item) => [item.path, item.reason, ...item.active].join(" · ")).join("\n");
     const changes = get("scan-changes");
     const status = {first: "首次扫描", new: "新发现", updated: "程序或入口变更", moved: "可能移动",
-      missing: "路径失效", offline: "盘符离线", unreadable: "无法读取"};
+      missing: "路径失效", offline: "盘符离线", unreadable: "无法读取",
+      incomplete: "范围未扫完整，未更新基线", reused: "路径复用待核对",
+      ambiguous: "多个可能对应位置", rule_review: "识别规则版本已变化"};
     changes.hidden = !scanState.changes.length;
     changes.open = Boolean(scanState.changes.length);
     changes.querySelector("div").replaceChildren(...scanState.changes.map((item) =>
-      element("div", [status[item.kind], item.before, item.path].filter(Boolean).join(" · "), "item-line")));
+      element("div", [status[item.kind], item.before, item.path, ...(item.candidates ?? [])].filter(Boolean).join(" · "), "item-line")));
     updateReviewCount();
-    get("review-dialog").showModal();
+    if (!get("review-dialog").open) get("review-dialog").showModal();
+    if (get("review-excluded").open && scanState.excludedCount) void renderExclusions();
+  }
+
+  async function renderExclusions() {
+    const serial = ++exclusionRequest;
+    const preview = scanState.preview;
+    const text = get("review-excluded").querySelector("pre");
+    try {
+      const result = await api("review-exclusions", {preview, page: exclusionPage, query: get("exclusion-query").value});
+      if (serial !== exclusionRequest || preview !== scanState.preview) return;
+      exclusionPage = result.page;
+      get("exclusion-page").textContent = `${result.page} / ${result.pages} · ${result.total} 条匹配`;
+      get("exclusion-prev").disabled = result.page === 1;
+      get("exclusion-next").disabled = result.page >= result.pages;
+      text.textContent = result.items.map((item) => [item.path, item.reason, ...item.active].join(" · ")).join("\n");
+    } catch (error) {
+      if (serial === exclusionRequest && preview === scanState.preview) text.textContent = error.message;
+    }
   }
 
   function updateReviewCount() {
-    const count = get("candidates").querySelectorAll("input:checked").length;
+    const count = reviewSelection.size;
     const label = scanState.organize ? "确认整理" : count || ignored.size ? "登记所选" : "记录本次扫描";
-    get("save-review").textContent = `${label}${count ? `（${count}）` : ""}${ignored.size ? ` · ${scanState.organize ? "保留" : "忽略"} ${ignored.size}` : ""}`;
-    get("save-review").disabled = !count && !ignored.size && !scanState.canRecord;
+    const here = get("candidates").querySelectorAll("input:checked").length;
+    const elsewhere = count - here;
+    get("save-review").textContent = `${label}${count ? `（${count}，其他页 ${elsewhere}）` : ""}${ignored.size ? ` · ${ignored.size} 条保留或忽略` : ""}`;
+    get("save-review").disabled = !count && !ignored.size &&
+      (!scanState.canRecord || scanState.candidates.some((item) => !item.blocked));
   }
 
   async function finishReview(action) {
     get("review-error").textContent = "";
     get("save-review").disabled = true;
     try {
-      const selected = [...get("candidates").querySelectorAll("input:checked")].map((input) => Number(input.value));
-      updateScan(await api(`scan/${action}`, {selected, preview: scanState.preview, ignored: [...ignored]}));
-      get("review-dialog").close();
+      const state = await api(`scan/${action}`, {selected: [...reviewSelection], preview: scanState.preview,
+        ignored: [...ignored], continueReview: true});
+      if (state.phase !== "review") get("review-dialog").close();
+      updateScan(state);
       if (action === "save") {
         if (get("scan-dialog").open) get("scan-dialog").close();
         await refresh();
-        notify(scanMessage(scanState));
+        notify(state.batchSaved ? `已保存本批 ${state.added} 项，剩余 ${state.candidates.length} 条。` : scanMessage(state));
       }
     } catch (error) {
       showError(error, "review-error");
@@ -974,13 +1228,23 @@
   }
 
   for (const node of document.querySelectorAll("[data-close]")) {
-    node.addEventListener("click", () => node.closest("dialog").close());
+    node.addEventListener("click", () => {
+      const dialog = node.closest("dialog");
+      if (dialog.id === "storage-dialog") closeStorage();
+      dialog.close();
+    });
   }
   get("views").addEventListener("click", (event) => {
     const node = event.target.closest("[data-view]");
     if (node) changeView(node.dataset.view, "");
   });
-  get("search").addEventListener("input", () => { selected = null; page = 0; render(); });
+  get("search").addEventListener("input", () => {
+    selected = null;
+    page = 0;
+    renderSerial++;
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(render, 100);
+  });
   document.addEventListener("keydown", (event) => {
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f" && !document.querySelector("dialog[open]")) {
       event.preventDefault();
@@ -1009,7 +1273,11 @@
   get("storage-dialog").addEventListener("close", () => {
     if (!get("storage-dialog").open) closeStorage();
   });
-  window.addEventListener("pagehide", closeStorage);
+  get("storage-dialog").addEventListener("cancel", closeStorage);
+  window.addEventListener("pagehide", () => {
+    closeStorage();
+    if (data?.browserFallback) api("detach", {}, {keepalive: true}).catch(() => {});
+  });
   get("maintain").addEventListener("click", () => {
     resetMaintenance();
     get("maintenance-dialog").showModal();
@@ -1101,8 +1369,8 @@
   get("scan-all").addEventListener("click", () => startScan(null));
   get("cancel-scan").addEventListener("click", async () => {
     try {
-      await api("scan/cancel", {});
-      get("scan-progress").textContent = "正在取消…";
+      updateScan(await api("scan/cancel", {task: scanState.task}));
+      if (scanBusy()) pollScan();
     } catch (error) {
       showError(error, "scan-error");
     }
@@ -1112,12 +1380,36 @@
     for (const row of get("candidates").rows) {
       const checkbox = row.querySelector("input");
       checkbox.checked = !checkbox.disabled && row.dataset.uncertain === "false";
+      if (checkbox.checked) reviewSelection.add(Number(checkbox.value));
+      else reviewSelection.delete(Number(checkbox.value));
     }
     updateReviewCount();
   });
   get("save-review").addEventListener("click", () => finishReview("save"));
   get("discard-review").addEventListener("click", () => finishReview("discard"));
-  get("review-dialog").addEventListener("cancel", (event) => { event.preventDefault(); finishReview("discard"); });
+  const pauseReview = () => {
+    pausedReview = scanState.preview;
+    get("review-dialog").close();
+    if (get("scan-dialog").open) get("scan-dialog").close();
+  };
+  get("pause-review").addEventListener("click", pauseReview);
+  get("review-dialog").addEventListener("cancel", (event) => { event.preventDefault(); pauseReview(); });
+  get("discoveries").addEventListener("click", () => {
+    pausedReview = null;
+    if (scanState.phase === "review" || scanState.phase === "empty" && scanState.excludedCount) renderReview();
+    else openScan();
+  });
+  get("review-query").addEventListener("input", () => { reviewPage = 0; renderReview(); });
+  for (const [id, delta] of [["review-prev", -1], ["review-next", 1]]) {
+    get(id).addEventListener("click", () => { reviewPage += delta; renderReview(); });
+  }
+  get("review-excluded").addEventListener("toggle", (event) => {
+    if (event.currentTarget.open) void renderExclusions();
+  });
+  get("exclusion-form").addEventListener("submit", (event) => { event.preventDefault(); exclusionPage = 1; void renderExclusions(); });
+  for (const [id, delta] of [["exclusion-prev", -1], ["exclusion-next", 1]]) {
+    get(id).addEventListener("click", () => { exclusionPage += delta; void renderExclusions(); });
+  }
   get("export").addEventListener("click", async () => {
     try {
       const {entries} = await api("state");
@@ -1134,7 +1426,7 @@
     }
   });
   get("quit").addEventListener("click", async () => {
-    if (scanState.phase === "running" && !await confirm("退出盘点", "退出后会结束当前扫描。")) return;
+    if (scanBusy() && !await confirm("退出盘点", "退出时会停止当前扫描，已启动的项目继续运行。")) return;
     try {
       await api("quit", {});
       clearTimeout(scanTimer);

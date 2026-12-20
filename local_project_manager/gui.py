@@ -17,15 +17,18 @@ from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import monotonic
 from urllib.parse import parse_qs, urlsplit
 
-from local_project_manager import operations
-from local_project_manager.catalog import Catalog, KIND_LABELS, path_key, tags_from
-from local_project_manager.daily import Daily, PURPOSE_TERMS
+from local_project_manager import __version__, operations
+from local_project_manager.catalog import Catalog, KIND_LABELS, io_path, path_key, tags_from
+from local_project_manager.daily import Daily, PURPOSE_TERMS, mark_scan_reviews
 from local_project_manager.discovery import DEFAULT_DEPTH, manual_candidate
 from local_project_manager.grouping import PROFILES, discover, explain
-from local_project_manager.inventory import Inventory
+from local_project_manager.inventory import ENTRY_LOCATION_REVIEW, Inventory
+from local_project_manager.library import Library, presentation
 from local_project_manager.maintenance import Maintenance
+from local_project_manager.tasks import TaskScope, check_canceled
 from local_project_manager.windows_sources import version_metadata
 
 ASSETS = {
@@ -42,6 +45,7 @@ class DesktopServer(ThreadingHTTPServer):
         self.catalog = catalog
         self.inventory = Inventory(catalog)
         self.daily = Daily(catalog)
+        self.library = Library(self.inventory, self.daily)
         self.maintenance = Maintenance(catalog)
         self.origin = f"http://127.0.0.1:{self.server_port}"
         self.token = secrets.token_urlsafe(24)
@@ -50,42 +54,80 @@ class DesktopServer(ThreadingHTTPServer):
         self.index_lock = threading.Lock()
         self.cleanup_lock = threading.Lock()
         self.cleanup_previews = {}
+        self.tasks = TaskScope()
+        self.scan_revision = 0
+        self.scan_id = 0
         self.scan_state = {"phase": "idle"}
         self.scan_report = None
         self.cancel_scan = threading.Event()
+        self.scan_cancel_requested_at = None
+        self.browser_fallback = False
+        self.tab_lock = threading.Lock()
+        self.tab_timer = None
+
+    @property
+    def scan_state(self):
+        return self._scan_state
+
+    @scan_state.setter
+    def scan_state(self, state):
+        self.scan_revision += 1
+        self._scan_state = dict(state, revision=self.scan_revision, task=self.scan_id)
+
+    def shutdown(self):
+        self.tasks.cancel_all()
+        super().shutdown()
+
+    def server_close(self):
+        self.tasks.cancel_all()
+        super().server_close()
+        self.tasks.close()
 
     def state(self):
+        with self.tab_lock:
+            if self.tab_timer:
+                self.tab_timer.cancel()
+                self.tab_timer = None
         entries = [dict(asdict(entry), location=entry.location) for entry in self.catalog.list()]
-        items = [{key: value for key, value in item.items() if key not in ("launchers", "members", "records")}
-                 for item in self.daily.enrich(self.inventory.list())]
+        items = [presentation(item) for item in self.library.items()]
         return {
+            "version": __version__,
             "entries": entries, "items": items, "roots": self.catalog.roots(), "drives": operations.local_drives(),
             "kinds": {**KIND_LABELS, "package": "整合包", "tool": "开发工具",
                       "archive": "归档", "resource": "资源"}, "defaultDepth": DEFAULT_DEPTH,
-            "profiles": PROFILES, "purposeTerms": PURPOSE_TERMS,
+            "profiles": PROFILES, "purposeTerms": PURPOSE_TERMS, "browserFallback": self.browser_fallback,
         }
 
+    def detach_tab(self):
+        # The fallback browser belongs to the user. Give a reloaded page time to reconnect.
+        with self.tab_lock:
+            if self.browser_fallback and self.tab_timer is None:
+                self.tab_timer = threading.Timer(2, self.shutdown)
+                self.tab_timer.daemon = True
+                self.tab_timer.start()
+
     def item(self, key):
-        items = self.daily.enrich(self.inventory.list(), details=True)
-        item = next((item for item in items if item["key"] == key), None)
-        if item is None:
-            raise ValueError("找不到这条软件或项目记录。")
-        return item
+        return self.library.detail(key)
 
     def daily_action(self, data):
         action = data["action"]
         if action == "index":
-            with self.index_lock:
-                return {"indexed": self.daily.index(self.inventory.list(), version_metadata)}
+            with self.tasks.track() as cancel:
+                return {"indexed": self.index_purpose(cancel)}
         item = self.item(data["key"])
+        if action == "confirm-purpose":
+            self.daily.confirm_purpose(item["id"], data["text"])
+            return None
         if action == "location":
             self.daily.set_role(item, data["path"], data["role"])
             return None
-        if action == "open-location":
+        if action in ("open-location", "describe-location"):
             chosen = data.get("path", item["path"])
             if chosen not in {item["path"], *(location["path"] for location in item["locations"])}:
                 raise ValueError("该位置不属于此条目。")
             path = Path(chosen)
+            if action == "describe-location":
+                return operations.describe(self.catalog.get(item["id"]), location=path)
             if not path.exists():
                 raise ValueError("安装位置不可用。")
             operations.open_folder(path if path.is_dir() else path.parent)
@@ -105,10 +147,8 @@ class DesktopServer(ThreadingHTTPServer):
         elif action == "run-work":
             if work is None:
                 raise ValueError("找不到要运行的工作入口。")
-            path = Path(item["path"])
-            if not work["cwd"] and not path.exists():
-                raise ValueError("条目的首选位置不可用，请重新选择工作目录。")
-            operations.launch_work(self.catalog.get(entry_id), work, str(path if path.is_dir() else path.parent))
+            entry = self.catalog.get(entry_id)
+            operations.launch_work(entry, work, self.work_directory(item, work), inventory=self.inventory)
         else:
             raise ValueError("未知工作入口操作。")
         return self.work_actions(item)
@@ -117,6 +157,37 @@ class DesktopServer(ThreadingHTTPServer):
         entries = {item["id"]: item["name"]}
         entries.update((record["id"], record["name"]) for record in item["records"])
         return [dict(action, entry_name=entries[action["entry_id"]]) for action in self.daily.actions_for(entries.keys())]
+
+    @staticmethod
+    def work_directory(item, action):
+        if action["cwd"]:
+            return action["cwd"]
+        path = Path(item["path"])
+        if not path.exists():
+            raise ValueError("条目的首选位置不可用，请重新选择工作目录。")
+        return str(path if path.is_dir() else path.parent)
+
+    def item_details(self, key):
+        item = self.item(key)
+        entry = self.catalog.get(item["id"])
+        item["entry_review"] = self.inventory.entry_review(entry)
+        item["can_verify_entry"] = item["entry_review"] == ENTRY_LOCATION_REVIEW
+        item["legacy_launch_issue"] = self.inventory.launch_review(entry, *entry.command[:1])
+        item["legacy_launch_available"] = entry.available
+        for launcher in item["launchers"]:
+            launcher["review"] = self.inventory.launch_review(entry, launcher["path"], launcher["target"])
+        actions = self.work_actions(item)
+        for action in actions:
+            action["effective_cwd"] = action["cwd"]
+            action["issue"] = ""
+            try:
+                action["effective_cwd"] = self.work_directory(item, action)
+                operations.work_command(self.catalog.get(action["entry_id"]), action, action["effective_cwd"],
+                                        inventory=self.inventory)
+            except (ValueError, OSError) as error:
+                action["issue"] = str(error)
+        item["work_actions"] = actions
+        return item
 
     def inventory_action(self, data):
         action = data["action"]
@@ -127,6 +198,8 @@ class DesktopServer(ThreadingHTTPServer):
             launcher = next((link for link in item["launchers"] if link["path"] == data["path"]), None)
             if launcher is None:
                 raise ValueError("找不到这条启动入口。")
+            if issue := self.inventory.launch_review(self.catalog.get(item["id"]), launcher["path"], launcher["target"]):
+                raise ValueError(issue)
             operations.launch_discovered(launcher)
         else:
             self.inventory.change(action, key=data.get("key", ""), entry_id=data.get("id"), value=data.get("value"))
@@ -136,7 +209,7 @@ class DesktopServer(ThreadingHTTPServer):
         report["windows_installed"] = report["windows_installed"] and os.name == "nt"
         return report
 
-    def cleanup_worker(self, key, cancel, state):
+    def cleanup_worker(self, cancel, key, state):
         try:
             report = self.cleanup_report(key, cancel=cancel)
             result = {"phase": "ready", "report": report}
@@ -146,6 +219,8 @@ class DesktopServer(ThreadingHTTPServer):
             result = {"phase": "error", "error": str(error)}
         with self.cleanup_lock:
             state.update({"phase": "canceled"} if cancel.is_set() else result)
+            if "cancel_requested_at" in state:
+                state["cancelElapsedMs"] = round((monotonic() - state.pop("cancel_requested_at")) * 1000, 3)
 
     def cleanup_action(self, action, data):
         preview = data["preview"]
@@ -157,26 +232,26 @@ class DesktopServer(ThreadingHTTPServer):
                 starting = action == "cleanup-start"
                 key = data["key"] if starting else None
                 state = {"phase": "running" if starting else "canceled"}
-                cancel = threading.Event()
+                cancel = self.tasks.start(self.cleanup_worker, key, state) if starting else threading.Event()
                 self.cleanup_previews[preview] = job = (cancel, state)
                 # Keep recent cancellation requests, including those that arrived before start.
                 if len(self.cleanup_previews) > 32:
                     expired, _ = self.cleanup_previews.pop(next(iter(self.cleanup_previews)))
                     expired.set()
-                if starting:
-                    threading.Thread(target=self.cleanup_worker, args=(key, cancel, state), daemon=True).start()
             if job is None:
                 return {"phase": "canceled", "preview": preview}
             cancel, state = job
             if action == "cleanup-cancel" and state["phase"] == "running":
                 cancel.set()
+                state["cancel_requested_at"] = monotonic()
                 state["phase"] = "canceling"
-            return dict(state, preview=preview)
+            return {**{field: value for field, value in state.items() if field != "cancel_requested_at"}, "preview": preview}
 
     def maintenance_action(self, data):
         action = data["action"]
         if action == "cleanup":
-            return self.cleanup_report(data["key"])
+            with self.tasks.track() as cancel:
+                return self.cleanup_report(data["key"], cancel=cancel)
         if action in ("cleanup-start", "cleanup-status", "cleanup-cancel"):
             return self.cleanup_action(action, data)
         if action == "installed-apps":
@@ -192,7 +267,7 @@ class DesktopServer(ThreadingHTTPServer):
             return self.maintenance.relocate_preview(data["old"], data["new"])
         if action in ("restore", "relocate"):
             with self.scan_lock, self.index_lock:
-                if self.scan_state["phase"] in ("running", "review"):
+                if self.scan_state["phase"] in ("running", "canceling", "review"):
                     raise ValueError("请完成或关闭当前扫描预览，再继续操作台账。")
                 if action == "restore":
                     return self.maintenance.restore(data["file"], data["token"])
@@ -229,7 +304,7 @@ class DesktopServer(ThreadingHTTPServer):
 
         entry = self.catalog.get(int(data["id"]))
         if action == "remove":
-            self.catalog.remove(entry.id)
+            self.inventory.change("hide-entry", entry_id=entry.id)
             return None
         if action == "launch":
             return operations.launch(entry, catalog=self.catalog, desktop=True)
@@ -241,7 +316,7 @@ class DesktopServer(ThreadingHTTPServer):
         with self.scan_lock:
             phase = self.scan_state["phase"]
             if action == "start":
-                if phase in ("running", "review"):
+                if phase in ("running", "canceling", "review"):
                     raise ValueError("请先完成当前扫描。")
                 roots = self.catalog.roots()
                 if data.get("paths") is not None:
@@ -253,90 +328,186 @@ class DesktopServer(ThreadingHTTPServer):
                 profile = "all" if organize else data.get("profile", "all")
                 if profile not in PROFILES:
                     raise ValueError("未知扫描目标。")
-                self.cancel_scan.clear()
+                self.cancel_scan = threading.Event()
+                self.tasks.start(lambda _: self.scan_worker(roots, organize, profile), flag=self.cancel_scan)
+                self.scan_id += 1
+                self.scan_cancel_requested_at = None
                 self.scan_state = {"phase": "running", "directories": 0, "found": 0, "path": ""}
-                threading.Thread(target=self.scan_worker, args=(roots, organize, profile), daemon=True).start()
             elif action == "cancel" and phase == "running":
+                if data.get("task", self.scan_id) != self.scan_id:
+                    return self.scan_state
+                self.scan_cancel_requested_at = monotonic()
                 self.cancel_scan.set()
+                self.scan_state = dict(self.scan_state, phase="canceling")
             elif action == "discard" and phase == "review":
                 self.scan_report = None
                 self.scan_state = {"phase": "idle"}
             elif action == "save" and phase == "review":
                 if data.get("preview") != self.scan_state["preview"]:
                     raise ValueError("扫描预览已过期，请刷新后重试。")
-                selected = set(data["selected"])
-                ignored = set(data.get("ignored", []))
+                selected_ids = data["selected"]
+                ignored_ids = data.get("ignored", [])
+                if (not isinstance(selected_ids, list) or not isinstance(ignored_ids, list)
+                        or any(type(index) is not int for index in selected_ids + ignored_ids)):
+                    raise ValueError("请使用当前扫描预览的候选项。")
+                selected = set(selected_ids)
+                ignored = set(ignored_ids)
                 options = self.scan_report
                 if ignored & selected or not (selected | ignored) <= set(range(len(options["rows"]))):
                     raise ValueError("请使用当前扫描预览的候选项。")
+                if any(options["rows"][index].get("blocked") for index in ignored | selected):
+                    raise ValueError("待核对的条目需要重新检查。")
+                identity = "id" if options["organize"] else "key"
+                remaining = set()
+                if data.get("continueReview") and (selected or ignored):
+                    remaining = {row[identity] for index, row in enumerate(options["rows"])
+                                 if index not in ignored | selected}
                 if options["organize"]:
                     added = self.inventory.apply(options["organize"], [options["rows"][index]["id"] for index in selected],
                                                  kept=[options["rows"][index]["id"] for index in ignored])
                 else:
                     chosen = [options["rows"][index] for index in selected]
+                    held = [options["rows"][index] for index in ignored]
                     added = self.inventory.accept(chosen,
-                                                  ignored=[options["rows"][index]["key"] for index in ignored],
-                                                  on_accept=lambda db: self.daily.save_scan(db, options["comparison"]))
+                                                  ignored_choices=[item for item in held if not item.get("update")],
+                                                  kept_updates=[item for item in held if item.get("update")],
+                                                  expected_revision=options["version"],
+                                                  on_accept=None if remaining else
+                                                  lambda db: self.daily.save_scan(db, options["comparison"]))
                     if chosen:
                         keys = {group["key"] for group in chosen}
-                        threading.Thread(target=self.index_scan, args=(keys,), daemon=True).start()
+                        try:
+                            self.tasks.start(self.index_scan, keys)
+                        except ValueError:
+                            # Enrollment committed before the session began closing.
+                            pass
                 self.scan_report = None
                 self.scan_state = {"phase": "saved", "added": added, "organize": bool(options["organize"])}
+                if recovery := self.inventory.recovery_path:
+                    self.scan_state["recovery"] = str(recovery)
+                if remaining:
+                    try:
+                        state, draft = self.prepare_review(options["result"], options["roots"],
+                                                           bool(options["organize"]), options["profile"], remaining)
+                        self.scan_report = draft
+                        self.scan_state = dict(state, added=added, batchSaved=True,
+                                               batchRecovery=self.scan_state.get("recovery"))
+                    except (OSError, sqlite3.Error, ValueError) as error:
+                        self.scan_state["reviewWarning"] = f"本批次已保存。请重新扫描剩余项。{error}"
             return self.scan_state
 
-    def index_scan(self, keys):
+    def review_exclusions(self, preview, query="", page=1):
+        with self.scan_lock:
+            if self.scan_state["phase"] not in ("review", "empty") or self.scan_state["preview"] != preview:
+                raise ValueError("扫描预览已过期，请刷新后重试。")
+            words = query.casefold().split()
+            excluded = sorted(self.scan_report["result"].excluded, key=lambda item: not item.active)
+            rows = [item for item in excluded if all(word in " ".join((item.path, item.reason, *item.active)).casefold()
+                                                    for word in words)]
+        page_size = 20
+        pages = max(1, (len(rows) + page_size - 1) // page_size)
+        page = max(1, min(page, pages))
+        return {"items": [asdict(item) for item in rows[(page - 1) * page_size:page * page_size]],
+                "total": len(rows), "page": page, "pages": pages}
+
+    def prepare_review(self, result, roots, organize, profile, remaining=None, *, cancel=None):
+        report = result.scan
+        check_canceled(cancel)
+        preview = self.inventory.organize(result) if organize else None
+        check_canceled(cancel)
+        comparison = self.daily.compare(roots, profile, result.groups, scan=report, cancel=cancel) if not organize else None
+        if organize:
+            options, version = preview["changes"], preview["revision"]
+        else:
+            choices, version = self.inventory.preview(result)
+            options = mark_scan_reviews(choices, comparison)
+        identity = "id" if organize else "key"
+        if remaining is not None:
+            options = [item for item in options if item[identity] in remaining]
+        recognition = result.recognition(detailed_coverage=False) if not organize else None
+        pending_keys = {item["key"] for item in options} if not organize else set()
+        rows = []
+        for index, item in enumerate(options):
+            check_canceled(cancel)
+            group = item.get("group", item)
+            rows.append({
+                "index": index, "name": item["name"], "path": item["path"] if organize else item["root"],
+                "kind": group.get("kind", "folder"),
+                "uncertain": organize or group["uncertain"] or bool(item.get("update")) or bool(item.get("blocked")),
+                "evidence": item["reason"], "action": item.get("action"),
+                "members": item["members"], "launchers": group.get("launchers", []),
+                "parent": group.get("parent"),
+                "update": bool(item.get("update")),
+                "blocked": item.get("blocked"),
+                "canUnignore": bool(item.get("can_unignore")),
+                "review": item.get("review", []),
+                "requires": item.get("requires") or (group.get("parent") if group.get("parent") in pending_keys else None),
+                "key": group.get("key"),
+                "canonical": item.get("canonical", {}).get("root"),
+            })
+        draft = {"rows": options, "organize": preview, "comparison": comparison, "version": version,
+                 "result": result, "roots": roots, "profile": profile}
+        state = {
+            "phase": "review" if rows or result.excluded or comparison and comparison["changes"] else "empty",
+            "directories": report.directories,
+            "inaccessible": report.inaccessible, "errors": report.errors, "candidates": rows,
+            "preview": secrets.token_urlsafe(12), "organize": organize,
+            "profile": profile, "changes": comparison["changes"] if comparison else [],
+            "canRecord": bool(comparison and comparison["baselines"]),
+            "coverage": [asdict(issue) for issue in list(report.coverage.values())[:100]],
+            "coverageCount": len(report.coverage), "recognition": recognition,
+            "excluded": [asdict(item) for item in sorted(result.excluded, key=lambda item: not item.active)[:100]],
+            "excludedCount": len(result.excluded),
+        }
+        return state, draft
+
+    def index_purpose(self, cancel, keys=None):
+        with self.index_lock:
+            items = [item for item in self.inventory.list() if keys is None or item["key"] in keys]
+            return self.daily.index(items, lambda paths: version_metadata(paths, cancel=cancel), cancel=cancel)
+
+    def index_scan(self, cancel, keys):
         try:
-            with self.index_lock:
-                self.daily.index([item for item in self.inventory.list() if item["key"] in keys], version_metadata)
-        except (OSError, sqlite3.Error, ValueError):
+            self.index_purpose(cancel, keys)
+        except (CancelledError, OSError, sqlite3.Error, ValueError):
             # The manual index action can retry after files are available.
             pass
 
     def scan_worker(self, roots, organize, profile):
+        cancel = self.cancel_scan
         def progress(directories, found, path):
             with self.scan_lock:
-                self.scan_state = {"phase": "running", "directories": directories, "found": found, "path": path}
+                if not cancel.is_set():
+                    self.scan_state = {"phase": "running", "directories": directories, "found": found, "path": path}
+
+        def stopped(report=None):
+            self.scan_report = None
+            self.scan_state = {"phase": "canceled"}
+            if report is not None:
+                self.scan_state["coverage"] = [asdict(issue) for issue in list(report.coverage.values())[:100]]
+                self.scan_state["coverageCount"] = len(report.coverage)
+            if self.scan_cancel_requested_at is not None:
+                self.scan_state["cancelElapsedMs"] = round((monotonic() - self.scan_cancel_requested_at) * 1000, 3)
 
         try:
-            result = discover(roots, cancel=self.cancel_scan, progress=progress, profile=profile)
+            result = discover(roots, cancel=cancel, progress=progress, profile=profile)
             report = result.scan
-            preview = self.inventory.organize(result) if organize and not report.canceled else None
-            comparison = self.daily.compare(roots, profile, result.groups) if not organize and not report.canceled else None
-            options = (preview["changes"] if preview is not None else self.inventory.choices(result)) if not report.canceled else []
-            moved = {path_key(change["path"]) for change in comparison["changes"] if change["kind"] == "moved"} if comparison else set()
+            if report.canceled or cancel.is_set():
+                with self.scan_lock:
+                    stopped(report)
+                return
+            state, draft = self.prepare_review(result, roots, organize, profile, cancel=cancel)
             with self.scan_lock:
-                if report.canceled or self.cancel_scan.is_set():
-                    self.scan_state = {"phase": "canceled"}
+                if report.canceled or cancel.is_set():
+                    stopped(report)
                     return
-                rows = []
-                for index, item in enumerate(options):
-                    group = item.get("group", item)
-                    rows.append({
-                        "index": index, "name": item["name"], "path": item["path"] if organize else item["root"],
-                        "kind": group.get("kind", "folder"),
-                        "uncertain": organize or group["uncertain"] or bool(item.get("update")) or path_key(group["root"]) in moved,
-                        "evidence": item["reason"], "action": item.get("action"),
-                        "members": item["members"], "launchers": group.get("launchers", []),
-                        "parent": group.get("parent"),
-                        "update": bool(item.get("update")),
-                        "key": group.get("key"),
-                        "canonical": item.get("canonical", {}).get("root"),
-                    })
-                can_record = bool(comparison and comparison["baselines"])
-                self.scan_report = {"rows": options, "organize": preview, "comparison": comparison}
-                self.scan_state = {
-                    "phase": "review" if rows or comparison and comparison["changes"] else "empty",
-                    "directories": report.directories,
-                    "inaccessible": report.inaccessible, "errors": report.errors, "candidates": rows,
-                    "preview": secrets.token_urlsafe(12), "organize": organize,
-                    "profile": profile, "changes": comparison["changes"] if comparison else [],
-                    "canRecord": can_record,
-                    "excluded": [asdict(item) for item in sorted(result.excluded, key=lambda item: not item.active)[:100]],
-                    "excludedCount": len(result.excluded),
-                }
-        except (OSError, sqlite3.Error, ValueError) as error:
+                self.scan_state, self.scan_report = state, draft
+        except (CancelledError, OSError, sqlite3.Error, ValueError) as error:
             with self.scan_lock:
-                self.scan_state = {"phase": "error", "error": str(error)}
+                if cancel.is_set():
+                    stopped()
+                else:
+                    self.scan_state = {"phase": "error", "error": str(error)}
 
 
 class DesktopRequest(BaseHTTPRequestHandler):
@@ -380,12 +551,10 @@ class DesktopRequest(BaseHTTPRequestHandler):
                 query = parse_qs(url.query)
                 entry = self.server.catalog.get(int(query["id"][0]))
                 item = self.server.item(query["key"][0]) if "key" in query else None
-                available = Path(item["path"]).exists() if item and item["id"] == entry.id else entry.available
+                available = io_path(item["path"]).exists() if item and item["id"] == entry.id else entry.available
                 self.json_response({"available": available})
             elif url.path == "/api/item":
-                item = self.server.item(parse_qs(url.query)["key"][0])
-                item["work_actions"] = self.server.work_actions(item)
-                self.json_response(item)
+                self.json_response(self.server.item_details(parse_qs(url.query)["key"][0]))
             elif url.path == "/api/git-details":
                 entry = self.server.catalog.get(int(parse_qs(url.query)["id"][0]))
                 self.json_response(operations.git_details(entry))
@@ -417,6 +586,10 @@ class DesktopRequest(BaseHTTPRequestHandler):
                 value = self.server.act(data)
             elif path == "/api/roots":
                 value = self.server.roots(data)
+            elif path == "/api/library":
+                value = self.server.library.query(**data)
+            elif path == "/api/review-exclusions":
+                value = self.server.review_exclusions(**data)
             elif path == "/api/inventory":
                 value = self.server.inventory_action(data)
             elif path == "/api/daily":
@@ -428,10 +601,14 @@ class DesktopRequest(BaseHTTPRequestHandler):
             elif path == "/api/quit":
                 value = None
                 threading.Thread(target=self.server.shutdown, daemon=True).start()
+            elif path == "/api/detach":
+                value = self.server.detach_tab()
             else:
                 self.json_response({"error": "操作不存在。"}, 404)
                 return
             self.json_response(value)
+        except CancelledError:
+            self.json_response({"error": "操作已取消。"}, 409)
         except (TypeError, KeyError, ValueError, OSError, sqlite3.Error, subprocess.TimeoutExpired) as error:
             self.json_response({"error": str(error)}, 400)
 
@@ -483,6 +660,7 @@ def serve_desktop(server, browsers):
                     process.terminate()
                     process.wait(timeout=10)
             return
+    server.browser_fallback = True
     if not webbrowser.open(server.url):
         raise OSError("无法打开浏览器，请安装 Edge、Chrome 或设置默认浏览器。")
     server.serve_forever()

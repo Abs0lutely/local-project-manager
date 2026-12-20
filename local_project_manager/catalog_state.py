@@ -10,8 +10,10 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from uuid import uuid4
 
 from local_project_manager.catalog import KINDS, normalize, path_key
+from local_project_manager.identity import PREFIX, identity_key
 from local_project_manager.inventory import DEPENDENT_COLUMNS, SNAPSHOT_COLUMNS
 
 TABLES = {**SNAPSHOT_COLUMNS, **DEPENDENT_COLUMNS, "scan_baselines": "key,data",
@@ -47,7 +49,8 @@ def describe_state(state):
     hidden = sum(bool(row[-1]) for row in state["entries"])
     return {"entries": len(state["entries"]) - hidden, "hidden": hidden,
             "roots": len(state["roots"]), "groups": len(state["inventory_groups"]),
-            "decisions": len(state["inventory_decisions"]), "work_actions": len(state["item_work_actions"])}
+            "decisions": sum(not key.startswith(PREFIX) for key, _ in state["inventory_decisions"]),
+            "work_actions": len(state["item_work_actions"])}
 
 
 def backup_file(catalog, filename):
@@ -60,6 +63,12 @@ def backup_file(catalog, filename):
         raise ValueError("无法解析备份路径。") from error
     if resolved in reserved or (path.is_file() and any(other.is_file() and path.samefile(other) for other in reserved)):
         raise ValueError("请选择台账数据库之外的备份文件。")
+    return path
+
+
+def recovery_backup(catalog, operation):
+    path = catalog.file.absolute().with_name(f"before-{operation}-{uuid4().hex}.sqlite3")
+    write_backup(catalog, path)
     return path
 
 
@@ -148,6 +157,9 @@ def validate_group(key, group):
     fields_of_type(group, ("key", "root", "kind", "name", "reason"), str)
     fields_of_type(group, ("parent",), (str, type(None)))
     verify(isinstance(group.get("merged_into"), (str, type(None))))
+    manual = group.get("manual", {})
+    verify(isinstance(manual, dict) and manual.keys() <= {"kind", "parent"})
+    verify(all(group[field] == value for field, value in manual.items()))
     fields_of_type(group, ("entry_id",), int)
     fields_of_type(group, ("directory_owner",), bool)
     verify(Path(group["root"]).is_absolute() and key == group["key"] == path_key(group["root"]))
@@ -178,6 +190,22 @@ def validate_state(state):
         typed_list(json.loads(arguments), str)
     for key, raw in state["inventory_groups"]:
         validate_group(key, json.loads(raw))
+    for key, raw in state["inventory_decisions"]:
+        if key.startswith(PREFIX):
+            category = key[len(PREFIX):].split(":", 1)[0]
+            data = json.loads(raw)
+            fields_of_type(data, ("path",), str)
+            verify(category in ("entry", "keep", "decision") and Path(data["path"]).is_absolute()
+                   and key == identity_key(category, data["path"]))
+            for field in ("identity", "target_identity"):
+                values = data.get(field)
+                verify(values is None or isinstance(values, list) and len(values) == 4
+                       and all(value is None or type(value) is int for value in values))
+            if category == "keep":
+                fields_of_type(data, ("fields",), dict)
+            if category == "decision":
+                fields_of_type(data, ("action",), str)
+                verify(data.get("target") is None or isinstance(data["target"], str) and Path(data["target"]).is_absolute())
     for _, raw in state.get("item_purpose", ()):
         for source in typed_list(json.loads(raw), dict):
             fields_of_type(source, ("path", "text", "label"), str)
@@ -194,6 +222,7 @@ def validate_state(state):
                 verify(len(typed_list(observed["identity"], int)) == 2)
             # Some early records used only the group path as their anchor.
             verify(isinstance(observed.get("anchor", observed["path"]), str))
+            verify(type(observed.get("rules", 0)) is int)
     for _, _, raw in state.get("inventory_undo", ()):
         snapshot = json.loads(raw)
         verify(isinstance(snapshot, dict) and SNAPSHOT_COLUMNS.keys() <= snapshot.keys()

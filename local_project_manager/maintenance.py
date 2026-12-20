@@ -2,10 +2,10 @@
 
 from collections import defaultdict
 from concurrent.futures import CancelledError
-from uuid import uuid4
 
+from local_project_manager.catalog import Catalog
 from local_project_manager.catalog_state import (
-    TABLES, backup_file, describe_state, read_backup, read_state, replace_tables, write_backup,
+    TABLES, backup_file, describe_state, read_backup, read_state, recovery_backup, replace_tables, write_backup,
 )
 from local_project_manager.daily import Daily
 from local_project_manager.inventory import Inventory, revision
@@ -25,7 +25,11 @@ class Maintenance:
                 raise CancelledError
 
         check_cancel()
-        items = self.daily.enrich(self.inventory.list())
+        if not self.catalog.file.is_file():
+            raise ValueError("找不到这条软件或项目记录。")
+        read_catalog = self.catalog if self.catalog.readonly else Catalog(self.catalog.file, readonly=True)
+        daily = Daily(read_catalog)
+        items = daily.enrich(Inventory(read_catalog, readonly=True).list())
         check_cancel()
         item = next((item for item in items if key in (item["key"], item["id"])), None)
         if item is None and isinstance(key, int):
@@ -34,9 +38,9 @@ class Maintenance:
             raise ValueError("找不到这条软件或项目记录。")
         entry_ids = {record["id"] for item in items for record in [item, *item["records"]]}
         actions = defaultdict(list)
-        for row in self.daily.actions_for(entry_ids):
+        for row in daily.actions_for(entry_ids):
             actions[row["entry_id"]].append(row)
-        return cleanup_report(item, items, actions, self.catalog.file, check_cancel=check_cancel)
+        return cleanup_report(item, items, actions, self.catalog.file, check_cancel=check_cancel, cancel=cancel)
 
     def backup(self, filename):
         path = backup_file(self.catalog, filename)
@@ -91,6 +95,4 @@ class Maintenance:
         return {"recovery": str(recovery), "updated": plan["counts"]}
 
     def _recovery(self, operation):
-        path = self.catalog.file.absolute().with_name(f"before-{operation}-{uuid4().hex}.sqlite3")
-        write_backup(self.catalog, path)
-        return path
+        return recovery_backup(self.catalog, operation)
