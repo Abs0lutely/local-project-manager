@@ -15,6 +15,7 @@ import time
 from urllib.request import Request, build_opener, ProxyHandler
 from zipfile import ZipFile
 
+from local_project_manager.windows_window import DESKTOP_TITLE
 from scripts.build_windows import PACKAGE, ROOT, sha256
 
 
@@ -185,7 +186,8 @@ def check_desktop(folder, scratch, env, info, record_id, sample):
         json.loads(request("/api/daily", {"action": "index"}))
         renderer = json.loads(command(["node", ROOT / "scripts/check_renderer.mjs", browser, scratch / "headless"],
                                       input=url, env=env))
-        window = wait_for(lambda: inspect("window", browser_pid), "No visible packaged window was found.")
+        window = wait_for(lambda: inspect("window", "--title", DESKTOP_TITLE, browser_pid),
+                          "No visible packaged project window was found.")
         assert window["width"] > 0 and window["height"] > 0
         check_work_entry(request, scratch, state["items"][0]["key"])
         check_organize(request, sample, record_id)
@@ -202,7 +204,7 @@ def check_desktop(folder, scratch, env, info, record_id, sample):
                  "The packaged scan did not cancel.")
         assert json.loads(request("/api/scan/start", {"paths": [str(wide)]}))["phase"] == "running"
         owned = [row["pid"] for row in inspect("tree", started.pid)]
-        inspect("close", browser_pid)
+        inspect("close", "--title", DESKTOP_TITLE, browser_pid)
         assert started.wait(timeout=20) == 0
         wait_for(lambda: not inspect("tree", *owned), "Packaged desktop left child processes.")
         assert not inspect("listeners", *owned)
