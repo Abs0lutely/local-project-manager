@@ -41,7 +41,7 @@
 
 ## 构建与发布流程
 
-- `Verify and package` 对 PR、`main`、版本标签及手动运行执行测试和构建。Ubuntu 跑全量回归与开发组普通布局。Windows 还跑开发组和候选回归组的两种布局，并实际打开候选 ZIP 的 GUI、调用 CLI、取消扫描和关窗。关窗后通过 TCP 连接原本机端口确认服务已停止，同时核对进程树与监听。
+- `Verify and package` 对 PR、`main`、版本标签及手动运行执行测试和构建。Ubuntu 跑全量回归与开发组普通布局。Windows 在独立虚拟环境安装固定的打包依赖，避免托管镜像自带的 `pipx` 与 `packaging` 版本冲突。随后跑开发组和候选回归组的两种布局，并实际打开候选 ZIP 的 GUI、调用 CLI、取消扫描和关窗。关窗后通过 TCP 连接原本机端口确认服务已停止，同时核对进程树与监听。
 - Windows CI 无需历史发布目录。用固定的 v0.3.0 源码 `6e08533` 创建真实旧格式台账及备份，验证同一 ZIP 直接读取旧库副本、恢复、迁移，以及由旧版恢复升级前备份。记录 `legacy_driver: source`。使用旧版发布 EXE 验收时记录 `legacy_driver: executable`。
 - `Promote verified Windows package` 为独立手动流程，默认 `verify`。它校验已有标签对应的提交、同仓库 `main` 的成功运行和对应运行尝试产物。PR 和标签自己的构建可供测试。发布候选必须来自与标签解引用后完全相同的 `main` 提交。发布环节再次检查同一下载包的摘要、版本、升级回退和桌面退出证据。
 - 选择 `prerelease` 使用 `vX.Y.Z-rc.N` 标签并生成草稿预发布。选择 `stable` 使用 `vX.Y.Z` 标签，并明确确认该产物完成 Q116 验收。两种发布通道使用各自的 GitHub 环境。
