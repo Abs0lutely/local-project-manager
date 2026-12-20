@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from local_project_manager.catalog import normalize, path_key
+from local_project_manager.tasks import check_canceled, read_process
 
 TOOLS = ("adb", "ffmpeg", "ffprobe", "git", "python", "pythonw", "node", "java")
 
@@ -44,7 +45,7 @@ def in_scope(path: str, roots: list[tuple[str, int]]) -> bool:
     return any(Path(path_key(path)).is_relative_to(path_key(root)) for root, _ in roots)
 
 
-def installed_programs(roots: list[tuple[str, int]]) -> list[Installed]:
+def installed_programs(roots: list[tuple[str, int]], *, cancel=None) -> list[Installed]:
     import winreg
 
     subkey = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"
@@ -54,6 +55,7 @@ def installed_programs(roots: list[tuple[str, int]]) -> list[Installed]:
             try:
                 with winreg.OpenKey(hive, subkey, 0, winreg.KEY_READ | view) as parent:
                     for index in range(winreg.QueryInfoKey(parent)[0]):
+                        check_canceled(cancel)
                         try:
                             with winreg.OpenKey(parent, winreg.EnumKey(parent, index)) as item:
                                 program = read_install(item, roots)
@@ -133,7 +135,7 @@ def scoped_shortcuts(links: list[Shortcut], roots: list[tuple[str, int]]) -> lis
     return scoped
 
 
-def read_shortcuts(paths: list[str], *, shell_folders=False) -> list[Shortcut]:
+def read_shortcuts(paths: list[str], *, shell_folders=False, cancel=None) -> list[Shortcut]:
     if os.name != "nt" or not (powershell := shutil.which("powershell.exe")):
         return []
     script = r"""
@@ -160,10 +162,10 @@ $rows = @(foreach ($path in ($links | Sort-Object -Unique)) {
 })
 ConvertTo-Json -InputObject $rows -Compress
 """
-    result = subprocess.run(
+    result = read_process(
         [powershell, "-NoProfile", "-NonInteractive", "-Command", script],
-        input=json.dumps({"paths": paths, "shellFolders": shell_folders}), capture_output=True,
-        encoding="utf-8-sig", timeout=18, creationflags=subprocess.CREATE_NO_WINDOW,
+        input=json.dumps({"paths": paths, "shellFolders": shell_folders}).encode("utf-8-sig"),
+        cancel=cancel, timeout=18, creationflags=subprocess.CREATE_NO_WINDOW,
     )
     if result.returncode:
         raise OSError("无法读取 Windows 快捷方式。")
@@ -175,25 +177,26 @@ ConvertTo-Json -InputObject $rows -Compress
     ]
 
 
-def sources(roots: list[tuple[str, int]], shortcuts: list[str]) -> WindowsSources:
+def sources(roots: list[tuple[str, int]], shortcuts: list[str], *, cancel=None) -> WindowsSources:
     if os.name != "nt":
         return WindowsSources()
     active = defaultdict(list)
     for name in TOOLS:
+        check_canceled(cancel)
         path = shutil.which(name)
         if path and in_scope(path, roots):
             active[normalize(path)].append(name)
     errors = []
     try:
-        links = scoped_shortcuts(read_shortcuts(shortcuts, shell_folders=True), roots)
+        links = scoped_shortcuts(read_shortcuts(shortcuts, shell_folders=True, cancel=cancel), roots)
     except (OSError, ValueError, subprocess.TimeoutExpired):
         links = []
         errors.append("读取 Windows 快捷方式失败，已继续使用磁盘候选。")
-    return WindowsSources(installed_programs(roots), links, {k: tuple(v) for k, v in active.items()}, errors)
+    return WindowsSources(installed_programs(roots, cancel=cancel), links, {k: tuple(v) for k, v in active.items()}, errors)
 
 
 
-def version_metadata(paths: list[str]) -> dict[str, str]:
+def version_metadata(paths: list[str], *, cancel=None) -> dict[str, str]:
     if os.name != "nt" or not paths or not (powershell := shutil.which("powershell.exe")):
         return {}
     script = r"""
@@ -212,9 +215,9 @@ ConvertTo-Json -InputObject $rows -Compress
     metadata = {}
     for start in range(0, len(paths), 128):
         try:
-            result = subprocess.run(
+            result = read_process(
                 [powershell, "-NoProfile", "-NonInteractive", "-Command", script],
-                input=json.dumps(paths[start:start + 128]), capture_output=True, encoding="utf-8-sig",
+                input=json.dumps(paths[start:start + 128]).encode("utf-8-sig"), cancel=cancel,
                 timeout=15, creationflags=subprocess.CREATE_NO_WINDOW,
             )
             if result.returncode:

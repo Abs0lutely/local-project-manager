@@ -9,13 +9,16 @@ import stat
 from collections import defaultdict
 from pathlib import Path
 
-from local_project_manager.catalog import normalize, path_key
+from local_project_manager import grouping
+from local_project_manager.catalog import io_path, normalize, path_key
 from local_project_manager.grouping import README_NAMES, scan_depth
 from local_project_manager.inventory import encode
+from local_project_manager.tasks import check_canceled
 
 PURPOSE_TERMS = (
     ("字幕", "压字幕", "字幕处理", "subtitle", "subtitles", "caption", "srt"),
-    ("音频分离", "人声分离", "去伴奏", "分轨", "source separation", "vocal removal", "uvr"),
+    ("音频分离", "人声分离", "分离人声和伴奏", "分离人声与伴奏", "分离人声", "去伴奏", "分轨",
+     "source separation", "vocal removal", "uvr"),
     ("语音合成", "配音", "文字转语音", "tts", "text to speech"),
     ("音频切分", "切分音频", "音频分割", "audio split", "split audio"),
     ("变声", "声音转换", "voice conversion", "rvc"),
@@ -39,7 +42,7 @@ COMMIT;
 
 def path_status(path):
     try:
-        return "directory" if stat.S_ISDIR(Path(path).stat().st_mode) else "file"
+        return "directory" if stat.S_ISDIR(io_path(path).stat().st_mode) else "file"
     except (FileNotFoundError, NotADirectoryError):
         return "missing"
     except OSError:
@@ -55,7 +58,7 @@ def scan_root_status(root):
 
 def fingerprint(path):
     try:
-        file = Path(path).stat()
+        file = io_path(path).stat()
     except OSError:
         return None
     if file.st_ino and file.st_dev:
@@ -68,7 +71,34 @@ def group_snapshot(group):
     return {"path": group.root, "name": group.name, "kind": group.kind, "identity": root[:2] if root else None,
             "anchor": anchor, "signature": fingerprint(anchor) if path_status(anchor) == "file" else None,
             "directory": path_status(group.root) == "directory", "windows": group.reason.startswith("Windows"),
-            "launchers": sorted(link.path for link in group.launchers)}
+            "launchers": sorted(link.path for link in group.launchers), "rules": grouping.RECOGNITION_VERSION}
+
+
+SCAN_REVIEW_REASONS = {
+    "moved": "可能移动，请核对原位置和新位置后使用迁移",
+    "ambiguous": "有多个可能对应的位置，需要核对身份",
+    "reused": "原路径的对象身份已变化，请核对旧记录",
+}
+
+
+def mark_scan_reviews(choices, comparison):
+    reasons = {path_key(item["path"]): SCAN_REVIEW_REASONS[item["kind"]] for item in comparison["changes"]
+               if item["kind"] in SCAN_REVIEW_REASONS}
+    for item in choices:
+        if item.get("blocked"):
+            reasons.setdefault(item["key"], item["blocked"])
+    parents = {item["key"]: item["parent"] for item in choices}
+    for key in parents:
+        parent = parents[key]
+        seen = {key}
+        while parent and parent not in seen:
+            if parent in reasons:
+                reasons.setdefault(key, "父项需要先核对")
+                break
+            seen.add(parent)
+            parent = parents.get(parent)
+    return [dict(item, uncertain=True, blocked=reasons[path_key(item["root"])])
+            if path_key(item["root"]) in reasons and not item.get("blocked") else item for item in choices]
 
 
 def name_key(text):
@@ -88,15 +118,41 @@ def purpose_matches(words, text):
     )
 
 
+def purpose_words(query):
+    query = query.casefold().strip()
+    # Strip a conversational wrapper only when the remaining intent is a known phrase.
+    intent = re.sub(r"^(?:我)?(?:之前|以前)?(?:用来|用于|想找能|想找|可以|能)", "", query)
+    intent = re.sub(r"(?:的(?:软件|工具|项目))?[吗？?。！!]*$", "", intent)
+    return [intent] if any(intent in family for family in PURPOSE_TERMS) else query.split()
+
+
+def purpose_excerpt(text, words):
+    terms = {word for word in words if word}
+    for family in PURPOSE_TERMS:
+        if terms.intersection(family):
+            terms.update(family)
+    if not terms:
+        return ""
+    text = " ".join(text.split())
+    pattern = "|".join(re.escape(term) for term in sorted(terms, key=lambda term: (-len(term), term)))
+    match = re.search(pattern, text, flags=re.IGNORECASE)
+    if not match:
+        return ""
+    start = max(0, match.start() - 45)
+    end = min(len(text), max(start + 155, match.end() + 45))
+    return ("…" if start else "") + text[start:end] + ("…" if end < len(text) else "")
+
+
 def readme_sources(folder):
-    if not folder.is_dir():
+    if not io_path(folder).is_dir():
         return []
     for name in ("README.zh-CN.md", "README_zh.md", "README.md", "README.txt", "README", *sorted(README_NAMES)):
         path = folder / name
+        source = io_path(path)
         try:
-            if not path.is_file() or path.is_symlink():
+            if not source.is_file() or source.is_symlink():
                 continue
-            with path.open("rb") as stream:
+            with source.open("rb") as stream:
                 text = stream.read(4096).decode("utf-8-sig", errors="replace").strip()
         except OSError:
             continue
@@ -116,16 +172,23 @@ class Daily:
         present = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()
         return db.execute(f"SELECT {columns} FROM {table}").fetchall() if present else []
 
-    def compare(self, roots, profile, groups):
+    def compare(self, roots, profile, groups, *, scan=None, cancel=None):
         previous = {}
         if self.catalog.file.is_file():
             with self.catalog.connect() as db:
                 previous = dict(self.read_table(db, "scan_baselines", "key,data"))
-        observed = {group.key: group_snapshot(group) for group in groups}
+        observed = {}
+        for group in groups:
+            check_canceled(cancel)
+            observed[group.key] = group_snapshot(group)
         changes = []
         baselines = []
+        confirmed_observations = {}
         compared = set()
+        excluded = {Path(key) for key, issue in scan.coverage.items()
+                    if issue.status in ("excluded", "depth", "link")} if scan else set()
         for root, depth in roots:
+            check_canceled(cancel)
             key = encode([profile, path_key(root), depth])
             if key in compared:
                 continue
@@ -133,6 +196,9 @@ class Daily:
             status = scan_root_status(root)
             if status != "online":
                 changes.append({"kind": status, "path": root, "name": Path(root).name or root})
+                continue
+            if scan is not None and not scan.scope_complete(root, scan_depth(profile, depth)):
+                changes.append({"kind": "incomplete", "path": root, "name": Path(root).name or root})
                 continue
             location = Path(path_key(root))
             paths = {}
@@ -148,10 +214,22 @@ class Daily:
             if old is None:
                 changes.append({"kind": "first", "path": root, "name": Path(root).name or root})
             else:
+                # A deliberate traversal boundary is not evidence of removal.
+                for path, row in old.items():
+                    item = Path(path)
+                    if path not in paths and (item in excluded or excluded.intersection(item.parents)):
+                        paths[path] = row
                 self.compare_scope(old, paths, changes)
+            for path, row in paths.items():
+                if observed.get(path) == row:
+                    confirmed_observations[path] = row
             baselines.append((key, previous.get(key), encode(paths)))
         unique = {encode(change): change for change in changes}
-        return {"changes": list(unique.values()), "baselines": baselines}
+        comparison = {"changes": list(unique.values()), "baselines": baselines}
+        if baselines:
+            comparison["rules"] = grouping.RECOGNITION_VERSION
+            comparison["observations"] = list(confirmed_observations.values())
+        return comparison
 
     def compare_scope(self, old, current, changes):
         vanished = {key: row for key, row in old.items() if key not in current}
@@ -162,33 +240,66 @@ class Daily:
                 pending[tuple(row["identity"])].append(key)
             elif status != "missing":
                 current[key] = row
-        moved = set()
-        for key, row in current.items():
+        matches = {}
+        for key, row in list(current.items()):
             if key in old:
-                if (row["launchers"] != old[key]["launchers"] or row["signature"] != old[key].get("signature")):
+                previous = old[key]
+                same_anchor = path_key(row.get("anchor", row["path"])) == path_key(previous.get("anchor", previous["path"]))
+                changed_anchor = (same_anchor and previous.get("signature") and row.get("signature")
+                                  and row["signature"][:2] != previous["signature"][:2])
+                changed_identity = previous["identity"] and row["identity"] and row["identity"] != previous["identity"]
+                if changed_identity or changed_anchor:
+                    changes.append(dict(row, kind="reused", before=previous["path"]))
+                    current[key] = previous
+                elif previous.get("rules") != row.get("rules"):
+                    changes.append(dict(row, kind="rule_review", before_rules=previous.get("rules")))
+                elif row["launchers"] != previous["launchers"] or row.get("signature") != previous.get("signature"):
                     changes.append(dict(row, kind="updated"))
                 continue
-            matches = [match for match in pending.get(tuple(row["identity"] or ()), [])
-                       if old[match]["kind"] == row["kind"]]
-            if len(matches) == 1 and matches[0] not in moved:
-                moved.add(matches[0])
-                changes.append(dict(row, kind="moved", before=old[matches[0]]["path"]))
-            else:
+            matches[key] = [match for match in pending.get(tuple(row["identity"] or ()), [])
+                            if old[match]["kind"] == row["kind"]]
+        successors = defaultdict(list)
+        for key, candidates in matches.items():
+            for candidate in candidates:
+                successors[candidate].append(key)
+        for key, candidates in matches.items():
+            row = current[key]
+            if not candidates:
                 changes.append(dict(row, kind="new"))
+                continue
+            if len(candidates) == 1 and len(successors[candidates[0]]) == 1:
+                changes.append(dict(row, kind="moved", before=old[candidates[0]]["path"]))
+            else:
+                changes.append(dict(row, kind="ambiguous", candidates=[old[match]["path"] for match in candidates]))
+            # Keep verified identities until the user resolves the relationship.
+            del current[key]
+            for candidate in candidates:
+                current[candidate] = old[candidate]
         for key, row in vanished.items():
-            if key not in moved and key not in current:
+            if key not in current:
                 changes.append(dict(row, kind="missing"))
 
     def save_scan(self, db, comparison):
+        if comparison.get("rules", grouping.RECOGNITION_VERSION) != grouping.RECOGNITION_VERSION:
+            raise ValueError("识别规则已经变化，请重新生成扫描预览。")
+        for observed in comparison.get("observations", ()):
+            identity = fingerprint(observed["path"])
+            anchor = observed["anchor"]
+            signature = fingerprint(anchor) if path_status(anchor) == "file" else None
+            if (identity[:2] if identity else None) != observed["identity"] or signature != observed["signature"]:
+                raise ValueError("扫描结果涉及的路径已经变化，请重新扫描确认。")
         for key, expected, data in comparison["baselines"]:
+            _, root, _ = json.loads(key)
+            if scan_root_status(root) != "online":
+                raise ValueError("扫描位置已不可用，请重新扫描确认。")
             row = db.execute("SELECT data FROM scan_baselines WHERE key=?", (key,)).fetchone()
             if (row[0] if row else None) != expected:
                 raise ValueError("扫描记录已更新，请重新预览后确认。")
             db.execute("INSERT OR REPLACE INTO scan_baselines VALUES(?,?)", (key, data))
 
-    def enrich(self, items, *, details=False):
+    def enrich(self, items, *, details=False, purpose_evidence=False):
         with self.catalog.connect() as db:
-            purposes = dict(self.read_table(db, "item_purpose", "key,data"))
+            purposes = {key: json.loads(raw) for key, raw in self.read_table(db, "item_purpose", "key,data")}
             roles = defaultdict(dict)
             for owner, path, role in self.read_table(db, "item_location_role", "owner,path_key,role"):
                 roles[owner][path] = role
@@ -199,15 +310,42 @@ class Daily:
                     primary[token].append(item["key"])
         names = {item["key"]: item["name"] for item in items}
         for item in items:
-            sources = json.loads(purposes[item["key"]]) if item["key"] in purposes else []
+            location_keys = dict.fromkeys([item["key"], *(place["key"] for place in item["locations"])])
+            local = {(source["path"], source["label"], source["text"]): source
+                     for key in location_keys for source in purposes.get(key, ())}
+            records = {record["id"]: record for record in (item, *item["records"])}
+            confirmed = [dict(source, entry_id=entry_id) for entry_id in records
+                         for source in purposes.get(f"confirmed:entry:{entry_id}", ())]
+            sources = [*confirmed, *local.values()]
             item["purpose_indexed"] = item["key"] in purposes
             item["purpose_terms"] = [source["text"] for source in sources]
-            if details:
+            if details is True or details == item["key"]:
                 item["purpose_sources"] = [{**source, "text": source["text"][:720]} for source in sources]
+            if purpose_evidence or details is True or details == item["key"]:
+                notes = [{"kind": "note", "label": "个人备注", "entry_id": record["id"],
+                          "path": "", "text": record["notes"]} for record in records.values() if record["notes"]]
+                item["purpose_evidence"] = [*confirmed, *(dict(source, kind="local") for source in local.values()), *notes]
+                item["purpose_status"] = "confirmed" if confirmed else "local" if local else "unknown"
             if item["kind"] == "archive":
                 item["related"] = [{"key": key, "name": names[key]} for key in primary[archive_key(item["path"])]]
             self.preferred(item, roles[item["key"]])
         return items
+
+    def confirm_purpose(self, entry_id, text):
+        if not isinstance(text, str) or len(text) > 720:
+            raise ValueError("用途说明须为 720 字以内的文本。")
+        text = text.strip()
+        # Old versions can rebuild path-based sources without touching confirmations.
+        key = f"confirmed:entry:{entry_id}"
+        with self.catalog.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if not db.execute("SELECT 1 FROM entries WHERE id=? AND hidden=0", (entry_id,)).fetchone():
+                raise ValueError("找不到这条软件或项目记录。")
+            if text:
+                source = {"kind": "confirmed", "label": "用户确认", "path": "", "text": text}
+                db.execute("INSERT OR REPLACE INTO item_purpose VALUES(?,?)", (key, encode([source])))
+            else:
+                db.execute("DELETE FROM item_purpose WHERE key=?", (key,))
 
     def preferred(self, item, roles):
         locations = item["locations"]
@@ -238,10 +376,11 @@ class Daily:
             else:
                 db.execute("INSERT OR REPLACE INTO item_location_role VALUES(?,?,?)", (key, path_key(path), role))
 
-    def index(self, items, executable_metadata):
+    def index(self, items, executable_metadata, *, cancel=None):
         sources = {}
         binaries = defaultdict(list)
         for item in items:
+            check_canceled(cancel)
             if item["kind"] in ("archive", "resource"):
                 continue
             locations = item["locations"]
@@ -256,15 +395,20 @@ class Daily:
                     readme_folders.append(folder)
                 elif status == "file":
                     readme_folders.append(folder.parent)
-            sources[item["key"]] = [source for folder in readme_folders for source in readme_sources(folder)]
+            sources[item["key"]] = []
+            for folder in readme_folders:
+                check_canceled(cancel)
+                sources[item["key"]].extend(readme_sources(folder))
             for filename in {link["target"] for link in item["launchers"]} | {item["path"]}:
                 if Path(filename).suffix.casefold() == ".exe":
                     binaries[filename].append(item["key"])
+        check_canceled(cancel)
         metadata = executable_metadata(list(binaries))
         for filename, owners in binaries.items():
             if text := metadata.get(filename):
                 for owner in owners:
                     sources[owner].append({"path": filename, "label": "EXE 产品信息", "text": text})
+        check_canceled(cancel)
         with self.catalog.connect() as db:
             db.executemany("INSERT OR REPLACE INTO item_purpose VALUES(?,?)",
                            ((key, encode(source)) for key, source in sources.items()))

@@ -1,0 +1,15 @@
+[package]
+name = "lpm-desktop-prototype"
+version = "0.1.0"
+edition = "2021"
+
+[build-dependencies]
+tauri-build = "2"
+
+[dependencies]
+serde_json = "1"
+tauri = { version = "2", features = ["custom-protocol"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
+
+[profile.dev]
+debug = 0

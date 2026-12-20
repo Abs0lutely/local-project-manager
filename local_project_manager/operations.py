@@ -98,17 +98,20 @@ def argv_for(program: str, args: list[str] | tuple[str, ...], cwd: Path) -> list
 
 def launch(entry: Entry, *, catalog=None, wait=False, desktop=False) -> int | None:
     _require_path(entry)
+    inventory = Inventory(catalog, readonly=True) if catalog is not None else None
+    shortcut = entry.kind == "app" and Path(entry.path).suffix.casefold() == ".lnk"
+    if inventory and (issue := inventory.launch_review(entry, *entry.command[:1])):
+        raise ValueError(issue)
     if entry.command:
         argv = argv_for(entry.command[0], entry.command[1:], entry.directory)
+        if inventory and (issue := inventory.launch_review(entry, argv[0])):
+            raise ValueError(issue)
     elif entry.kind == "app":
-        if Path(entry.path).suffix.casefold() == ".lnk":
-            if catalog is not None and Inventory(catalog, readonly=True).shortcut_needs_review(entry):
-                raise ValueError("请先在系统中更新快捷方式，再复扫确认启动入口。")
-            if os.name == "nt":
-                if wait:
-                    raise ValueError("快捷方式不支持等待进程退出。")
-                os.startfile(entry.path, cwd=str(entry.directory))
-                return None
+        if shortcut and os.name == "nt":
+            if wait:
+                raise ValueError("快捷方式不支持等待进程退出。")
+            os.startfile(entry.path, cwd=str(entry.directory))
+            return None
         argv = [entry.path]
     else:
         raise ValueError("请先为这个项目设置启动命令。")
@@ -136,11 +139,20 @@ def launch_discovered(launcher: dict) -> None:
         subprocess.Popen([str(path)], cwd=cwd)
 
 
-def launch_work(entry: Entry, action: dict, default_directory: str | None = None) -> None:
+def work_command(entry: Entry, action: dict, default_directory: str | None = None, *, inventory=None):
     directory = Path(action["cwd"] or default_directory or entry.directory)
+    if inventory and (issue := inventory.launch_review(entry, action["program"], str(directory))):
+        raise ValueError(issue)
     if not directory.is_dir():
         raise ValueError("工作目录不可用。")
     argv = argv_for(action["program"], action["arguments"], directory)
+    if inventory and (issue := inventory.launch_review(entry, argv[0])):
+        raise ValueError(issue)
+    return argv, directory
+
+
+def launch_work(entry: Entry, action: dict, default_directory: str | None = None, *, inventory=None) -> None:
+    argv, directory = work_command(entry, action, default_directory, inventory=inventory)
     flags = subprocess.CREATE_NEW_CONSOLE if os.name == "nt" else 0
     subprocess.Popen(argv, cwd=directory, creationflags=flags)
 
@@ -193,16 +205,17 @@ def git_details(entry: Entry) -> dict:
     }
 
 
-def describe(entry: Entry) -> str:
-    _require_path(entry)
+def describe(entry: Entry, *, location: Path | None = None) -> str:
+    path = location if location is not None else Path(entry.path)
+    if not path.exists():
+        raise ValueError(f"路径不可用，请检查磁盘是否已连接：{path}")
     details = []
-    path = Path(entry.path)
     if os.name == "nt" and entry.kind == "app" and path.suffix.casefold() == ".exe":
-        if metadata := version_metadata([entry.path]).get(entry.path):
+        if metadata := version_metadata([str(path)]).get(str(path)):
             details.append(metadata)
 
     for name in ("README.zh-CN.md", "README_zh.md", "README.md", "README.txt", "README"):
-        readme = entry.directory / name
+        readme = (path if path.is_dir() else path.parent) / name
         if readme.is_file() and not readme.is_symlink():
             with readme.open("r", encoding="utf-8-sig", errors="replace") as file:
                 excerpt = file.read(2401).strip()
@@ -212,4 +225,4 @@ def describe(entry: Entry) -> str:
 
     if not details:
         details.append("没有找到本机产品说明或 README。你可以在备注中记录用途。")
-    return "\n\n".join([entry.path, *details])
+    return "\n\n".join([str(path), *details])

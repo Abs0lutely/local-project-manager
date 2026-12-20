@@ -39,6 +39,17 @@ def path_key(path: str | Path) -> str:
     return os.path.normcase(normalize(path))
 
 
+def io_path(path: str | Path) -> Path:
+    """Use Win32 extended syntax for long filesystem calls, keeping stored paths intact."""
+    location = Path(path)
+    if os.name != "nt" or len(str(location)) < 248 or not location.is_absolute():
+        return location
+    text = normalize(location)
+    if text.startswith(("\\\\?\\", "\\\\.\\")):
+        return location
+    return Path("\\\\?\\UNC\\" + text[2:] if text.startswith("\\\\") else "\\\\?\\" + text)
+
+
 def tags_from(text: str) -> tuple[str, ...]:
     unique = {}
     for value in text.replace("，", ",").split(","):
@@ -69,7 +80,7 @@ class Entry:
 
     @property
     def available(self) -> bool:
-        path = Path(self.path)
+        path = io_path(self.path)
         return path.is_file() if self.kind == "app" else path.is_dir()
 
     @property
@@ -225,6 +236,9 @@ class Catalog:
                     raise ValueError("该路径已有台账记录。")
                 fields["path"] = new_path
                 fields["path_key"] = new_key
+                if db.execute("SELECT 1 FROM sqlite_master WHERE name='inventory_decisions'").fetchone():
+                    from local_project_manager.identity import remember
+                    remember(db, "entry", new_path, pending=True)
         for key in ("tags", "command"):
             if key in fields:
                 fields[key] = json.dumps(fields[key], ensure_ascii=False)

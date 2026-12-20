@@ -1,0 +1,11 @@
+{
+  "name": "lpm-desktop-prototype",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "build": "tsc && node copy-assets.mjs"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3"
+  }
+}

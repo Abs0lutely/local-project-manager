@@ -1,0 +1,75 @@
+name: Promote verified Windows package
+
+on:
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: Verify only, create a draft prerelease, or publish a stable release
+        type: choice
+        options: [verify, prerelease, stable]
+        default: verify
+        required: true
+      tag:
+        description: Existing vX.Y.Z or vX.Y.Z-rc.N tag
+        type: string
+        required: true
+      build_run_id:
+        description: Successful Verify and package run ID for the tag commit on main
+        type: string
+        required: true
+      checks_complete:
+        description: Q116 acceptance of these exact files is complete
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  RELEASE_TAG: ${{ inputs.tag }}
+  RELEASE_CHANNEL: ${{ inputs.channel }}
+  BUILD_RUN_ID: ${{ inputs.build_run_id }}
+
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      digest: ${{ steps.verified.outputs.digest }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Check the existing tag and tested artifact
+        id: verified
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -m scripts.verify_release verified
+
+  publish:
+    if: inputs.channel == 'prerelease' || (inputs.channel == 'stable' && inputs.checks_complete)
+    needs: verify
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.channel == 'stable' && 'release' || 'prerelease' }}
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Recheck the exact downloaded bytes and promote
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_DIGEST: ${{ needs.verify.outputs.digest }}
+        run: |
+          python3 -m scripts.verify_release --expected-digest "$EXPECTED_DIGEST" verified
+          flags=()
+          if [[ "$RELEASE_CHANNEL" == "prerelease" ]]; then
+            flags=(--draft --prerelease)
+          fi
+          python3 -c 'from zipfile import ZipFile; from pathlib import Path; Path("notes.md").write_bytes(ZipFile("verified/LocalProjectManager-windows-x64.zip").read("RELEASE-NOTES.md"))'
+          gh release create "$RELEASE_TAG" --verify-tag --title "盘点 $RELEASE_TAG" \
+            --notes-file notes.md "${flags[@]}" \
+            verified/LocalProjectManager-windows-x64.zip verified/SHA256SUMS.txt verified/smoke.json

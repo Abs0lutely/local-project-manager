@@ -15,6 +15,7 @@
         <button type="button" data-view="all" aria-pressed="true"><span aria-hidden="true">▦</span>全部条目</button>
         <button type="button" data-view="favorite" aria-pressed="false"><span aria-hidden="true">☆</span>收藏</button>
         <button type="button" data-view="cleanup" aria-pressed="false"><span aria-hidden="true">◇</span>待清理</button>
+        <button type="button" id="discoveries"><span aria-hidden="true">⌕</span>发现中心</button>
       </nav>
       <div class="locations">
         <h2>位置</h2>
@@ -45,7 +46,7 @@
       <div class="workspace">
         <section class="panel inventory" aria-label="条目列表">
           <div class="list-heading">
-            <div><h2 id="list-title">全部条目</h2><p id="list-count"></p></div>
+            <div><h2 id="list-title">全部条目</h2><p id="list-count"></p><p id="list-record-count"></p></div>
             <label class="search"><span aria-hidden="true">⌕</span><input id="search" type="search" aria-label="搜索台账" placeholder="搜索名称、用途或路径"><kbd>Ctrl F</kbd></label>
           </div>
           <div class="table-controls">
@@ -72,6 +73,11 @@
       </div>
     </main>
   </div>
+
+  <dialog class="wide" id="item-dialog" aria-labelledby="full-item-title">
+    <header class="dialog-heading"><h2 id="full-item-title">项目详情</h2><button class="button" type="button" data-close>返回列表</button></header>
+    <div class="dialog-content" id="full-item"></div>
+  </dialog>
 
   <dialog id="edit-dialog" aria-labelledby="edit-title">
     <form id="editor">
@@ -108,16 +114,26 @@
   </dialog>
 
   <dialog id="review-dialog" class="wide" aria-labelledby="review-title">
-    <header class="dialog-heading"><h2 id="review-title">确认扫描结果</h2><button type="button" class="icon-button" id="discard-review" aria-label="放弃本次结果">×</button></header>
+    <header class="dialog-heading"><h2 id="review-title">发现中心</h2><button type="button" class="button" id="pause-review">返回项目库</button></header>
     <div class="dialog-content">
       <p id="review-summary"></p>
+      <div class="review-controls">
+        <label>搜索候选 <input id="review-query" type="search" placeholder="名称、路径或识别依据"></label>
+        <div class="cluster"><button type="button" class="icon-button" id="review-prev" aria-label="候选上一页">‹</button><span id="review-page"></span><button type="button" class="icon-button" id="review-next" aria-label="候选下一页">›</button></div>
+      </div>
       <details id="scan-changes" hidden><summary>与上次确认扫描相比</summary><div></div></details>
       <div class="table-scroll review-scroll" tabindex="0" aria-label="扫描候选，可横向滚动">
         <table class="review-table"><thead><tr><th scope="col">登记</th><th scope="col">名称</th><th scope="col">类型</th><th scope="col">识别线索</th><th scope="col">完整路径</th></tr></thead><tbody id="candidates"></tbody></table>
       </div>
-      <details id="review-excluded" hidden><summary></summary><pre></pre></details>
+      <details id="review-excluded" hidden><summary></summary>
+        <form id="exclusion-form" class="cluster">
+          <label>排除线索 <input id="exclusion-query" type="search"></label><button class="button">搜索</button>
+          <button class="icon-button" type="button" id="exclusion-prev" aria-label="排除上一页">‹</button>
+          <span id="exclusion-page"></span><button class="icon-button" type="button" id="exclusion-next" aria-label="排除下一页">›</button>
+        </form><pre></pre>
+      </details>
     </div>
-    <footer class="dialog-footer"><span class="form-error" id="review-error" role="alert"></span><button class="button" id="reset-review">仅勾选推荐</button><button class="button primary" id="save-review"></button></footer>
+    <footer class="dialog-footer"><span class="form-error" id="review-error" role="alert"></span><button class="button" id="discard-review">放弃本次审阅</button><button class="button" id="reset-review">勾选本页推荐</button><button class="button primary" id="save-review"></button></footer>
   </dialog>
 
   <dialog id="work-dialog" aria-labelledby="work-title">

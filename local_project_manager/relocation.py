@@ -9,6 +9,7 @@ from pathlib import Path
 
 from local_project_manager.catalog import normalize, path_key
 from local_project_manager.daily import path_status
+from local_project_manager.identity import PREFIX, file_identity, identity_key
 from local_project_manager.inventory import encode, revision
 
 
@@ -113,6 +114,8 @@ class Relocation:
         for field in ("parent", "merged_into"):
             if field in group:
                 group[field] = self.path(group[field], key=True)
+        if "parent" in group.get("manual", {}):
+            group["manual"]["parent"] = self.path(group["manual"]["parent"], key=True)
         anchor["path"] = self.report_path("inventory_groups", anchor["path"])
         for launcher in group["launchers"]:
             paths = [launcher[field] for field in ("path", "target", "cwd")]
@@ -168,6 +171,32 @@ class Relocation:
                 row[:2] = [path_key(path), path]
         elif table == "inventory_groups":
             return self.group(*row)
+        elif table == "inventory_decisions" and row[0].startswith(PREFIX):
+            original = json.loads(row[1])
+            category = row[0][len(PREFIX):].split(":", 1)[0]
+            record = original.copy()
+            moved = self.report_path(table, record["path"])
+            if moved != record["path"]:
+                record["path"] = moved
+                if category == "entry":
+                    record["pending"] = True
+                observed = file_identity(moved)
+                if observed is not None:
+                    record["identity"] = observed
+            if record.get("target"):
+                target = self.report_path(table, record["target"])
+                if target != record["target"]:
+                    record["target"] = target
+                    record["target_identity"] = file_identity(target) or record["target_identity"]
+            if "action" in record:
+                record["action"] = self.path(record["action"], key=True)
+            if category == "keep" and "parent" in record["fields"]:
+                parent = record["fields"]["parent"]
+                record["fields"] = dict(record["fields"], parent={
+                    side: self.path(value, key=True) for side, value in parent.items()
+                })
+            if record != original:
+                return [identity_key(category, record["path"]), encode(record)]
         elif table in PATH_COLUMNS:
             for column in PATH_COLUMNS[table]:
                 old = row[column]
