@@ -1,0 +1,12 @@
+{
+  "productName": "盘点桌面原型",
+  "version": "0.1.0",
+  "identifier": "io.localprojectmanager.prototype",
+  "build": {"frontendDist": "../dist"},
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [{"label": "main", "title": "盘点 · 桌面原型", "width": 1000, "height": 720, "minWidth": 420, "minHeight": 420, "create": false}],
+    "security": {"csp": "default-src 'self'; script-src 'self'; style-src 'self'; connect-src ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'"}
+  },
+  "bundle": {"active": false}
+}

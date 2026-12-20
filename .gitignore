@@ -49,6 +49,11 @@ htmlcov/
 # Packaging outputs
 /build/
 /dist/
+/prototype/desktop/node_modules/
+/prototype/desktop/dist/
+/prototype/desktop/src-tauri/gen/
+/prototype/desktop/src-tauri/target/
+/prototype/traversal/target/
 *.egg-info/
 *.spec
 /LocalProjectManager-windows-x64.zip
@@ -56,8 +61,13 @@ htmlcov/
 
 # Local inventory and filesystem metadata
 .lpm-data/
+.lpm-backup-*/
 catalog.sqlite3
 catalog.sqlite3-*
+before-restore-*.sqlite3
+before-relocation-*.sqlite3
+before-organize-*.sqlite3
+before-rescan-*.sqlite3
 local-project-manager.json
 Thumbs.db
 Desktop.ini

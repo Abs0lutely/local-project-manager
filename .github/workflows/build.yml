@@ -6,11 +6,6 @@ on:
     tags: ['v*']
   pull_request:
   workflow_dispatch:
-    inputs:
-      tag:
-        description: Existing version tag to build and publish
-        required: true
-        type: string
 
 permissions:
   contents: read
@@ -21,96 +16,59 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || '' }}
+          persist-credentials: false
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.12'
       - run: python -m unittest discover -s tests -v
+      - run: python -m tests.d01_samples --strict
 
   windows:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || '' }}
+          persist-credentials: false
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.12'
           architecture: x64
-      - name: Install the Windows development environment
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - name: Test the app and package the checked-in source
+        shell: pwsh
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           python -m venv .venv
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          .\.venv\Scripts\python.exe -m pip install -e .
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          .\.venv\Scripts\lpm.exe --version
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if (-not (Test-Path .\.venv\Scripts\lpm-gui.exe)) { throw 'GUI entry point was not installed' }
-      - name: Test the catalog and the desktop
-        run: .\.venv\Scripts\python.exe -m unittest discover -s tests -v
-      - name: Build Windows executables
-        run: |
           $python = '.\.venv\Scripts\python.exe'
           & $python -m pip install -r requirements-build.txt
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $python -m pip check
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $python -m PyInstaller --noconfirm --onefile --windowed --paths . --add-data "local_project_manager/web:local_project_manager/web" --name LocalProjectManager local_project_manager/desktop.pyw
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $python -m PyInstaller --noconfirm --onefile --console --paths . --add-data "local_project_manager/web:local_project_manager/web" --name lpm local_project_manager/__main__.py
-      - name: Smoke test the packaged programs
+          & $python -m unittest discover -s tests -v
+          & $python -m tests.d01_samples --strict
+          & $python -m tests.d01_samples --variant nested --strict
+          & $python -m tests.d01_samples --set candidate-regression --strict
+          & $python -m tests.d01_samples --set candidate-regression --variant nested --strict
+          & $python scripts/build_windows.py build/windows
+      - name: Check out the v0.3.0 source for the upgrade fixture
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: 6e085334c4cef3911ab8d9c4a76377a2e0cf3742
+          path: build/baseline-v030
+          persist-credentials: false
+      - name: Exercise the exact ZIP and close its Windows desktop
+        shell: pwsh
         run: |
-          $ErrorActionPreference = 'Stop'
-          $env:LOCAL_PROJECT_MANAGER_DATA = Join-Path $env:RUNNER_TEMP 'lpm-smoke'
-          New-Item -ItemType Directory fixture | Out-Null
-          New-Item -ItemType File fixture/Example.exe | Out-Null
-          & "./dist/lpm.exe" --version
-          if ($LASTEXITCODE -ne 0) { throw 'CLI failed to start' }
-          & "./dist/lpm.exe" scan fixture --depth 0
-          if ($LASTEXITCODE -ne 0) { throw 'Packaged scan failed' }
-          $entries = & "./dist/lpm.exe" list --json | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0 -or $entries.name -ne 'Example') { throw 'Packaged catalog failed' }
-          $desktop = Start-Process -FilePath "$PWD/dist/LocalProjectManager.exe" -WindowStyle Hidden -PassThru
-          try {
-            Start-Sleep -Seconds 5
-            if ($desktop.HasExited) { throw "Packaged desktop exited with code $($desktop.ExitCode)" }
-          } finally {
-            if (-not $desktop.HasExited) { taskkill /F /T /PID $desktop.Id | Out-Null }
-          }
-      - name: Archive the portable package
-        run: |
-          Copy-Item README.md, LICENSE -Destination dist
-          Compress-Archive -Path dist/* -DestinationPath LocalProjectManager-windows-x64.zip
-          $hash = (Get-FileHash LocalProjectManager-windows-x64.zip -Algorithm SHA256).Hash.ToLower()
-          "$hash  LocalProjectManager-windows-x64.zip" | Set-Content -Encoding ascii SHA256SUMS.txt
+          $PSNativeCommandUseErrorActionPreference = $true
+          node --version
+          & .\.venv\Scripts\python.exe -m scripts.smoke_windows build/windows/LocalProjectManager-windows-x64.zip "$env:RUNNER_TEMP/t12" --legacy-source build/baseline-v030 |
+            Set-Content -Encoding utf8NoBOM build/windows/smoke.json
+          Get-Content build/windows/smoke.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: windows-x64
+          name: windows-x64-${{ github.run_attempt }}
+          if-no-files-found: error
           path: |
-            LocalProjectManager-windows-x64.zip
-            SHA256SUMS.txt
-
-  release:
-    if: startsWith(github.ref, 'refs/tags/v') || startsWith(inputs.tag, 'v')
-    needs: [test, windows]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || '' }}
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: windows-x64
-      - name: Publish the verified release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
-        run: |
-          gh release create "$RELEASE_TAG" --verify-tag \
-            --title "盘点 $RELEASE_TAG" \
-            --notes-from-tag \
-            LocalProjectManager-windows-x64.zip SHA256SUMS.txt
+            build/windows/LocalProjectManager-windows-x64.zip
+            build/windows/SHA256SUMS.txt
+            build/windows/smoke.json
