@@ -1,6 +1,6 @@
 # 盘点 0.4.0 RC2 候选
 
-Windows x64 候选版。可运行 `LocalProjectManager-Setup.exe` 安装，或将便携 ZIP 完整解压。双击 `LocalProjectManager.exe` 打开独立窗口。请保留旁边的 `LpmWindow.exe`。命令行入口为 `lpm.exe`。独立窗口使用 Windows WebView2，`LocalProjectManager.exe --browser` 可显式打开兼容界面。
+Windows x64 预发布测试版，未进行代码签名。此 RC2 使用冻结识别实现，不包含社区实验分支后续的识别修订；扫描可能仍误列附属组件或产生较多待审项。可运行 `LocalProjectManager-Setup.exe` 安装，或将便携 ZIP 完整解压。双击 `LocalProjectManager.exe` 打开独立窗口。请保留旁边的 `LpmWindow.exe`。命令行入口为 `lpm.exe`。独立窗口使用 Windows WebView2，`LocalProjectManager.exe --browser` 可显式打开兼容界面。
 
 - 项目库将主项、子项和内部组件分开，补充整合包、共享资源和识别依据。
 - 用途搜索支持本机说明和个人备注。启动前可核对工作目录、参数和待确认的快捷方式。

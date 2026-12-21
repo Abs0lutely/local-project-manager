@@ -14,7 +14,7 @@ from local_project_manager import discovery, recognition, windows_sources
 from local_project_manager.catalog import Candidate, io_path, normalize, path_key
 
 ENVIRONMENT_MARKERS = {"conda-meta", "pyvenv.cfg"}
-RECOGNITION_VERSION = 4
+RECOGNITION_VERSION = 3
 COMPONENT_DIRS = {
     "plugins", "extensions", "resources", "app.asar.unpacked", "runtime", "runtimes", "backup", "cache", "caches",
     "node_cache", "_npx", "pkgs", "usr", "mingw64", "mingw32", "jbr", "lib", "lib64", "site-packages", "_internal",
@@ -382,26 +382,6 @@ def recognize(roots, raw, *, cancel=None, windows=None, profile="all") -> Groupe
             note.signals[signal] for signal in signals if signal in note.signals
         )) if note else ())
 
-    installers = set()
-    if os.name == "nt" and profile != "archives":
-        exes = {path for path in [*(item.target for item in sources.installed),
-                                  *(link.target for link in sources.shortcuts)]
-                if Path(path).suffix.casefold() == ".exe" and not blocked(path)}
-        for item in observations:
-            if canceled():
-                return GroupedScan(raw)
-            if item.names & ENVIRONMENT_MARKERS or any(part in confined for part in ancestors(item.path)):
-                continue
-            exes.update(app.path for app in item.apps if Path(app.path).suffix.casefold() == ".exe"
-                        and (profile != "projects" or discovery.portable_match(Path(app.path))))
-        try:
-            metadata = windows_sources.version_fields(sorted(exes), cancel=cancel)
-        except CancelledError:
-            raw.canceled = True
-            return GroupedScan(raw)
-        installers.update(path_key(path) for path, info in metadata.items()
-                          if re.search(r"\b(?:setup|installer)\Z", (info.get("description") or "").strip(), re.I))
-
     for item in sorted(sources.installed, key=lambda item: (path_key(item.path), not bool(item.target), item.name.casefold())):
         if canceled():
             return GroupedScan(raw)
@@ -411,14 +391,12 @@ def recognize(roots, raw, *, cancel=None, windows=None, profile="all") -> Groupe
         if path.name.casefold() in {"program files", "program files (x86)", "programdata", "windows", "appdata"}:
             continue
         localized = raw.observations.get(path_key(item.path))
-        target = (item.target if item.target and path_key(item.target) not in installers
-                  and not blocked(item.target) and discovery.executable_candidate(Path(item.target)) else "")
+        target = item.target if item.target and not blocked(item.target) and discovery.executable_candidate(Path(item.target)) else ""
         has_shortcut = target and any(path_key(link.target) == path_key(target) for link in sources.shortcuts)
         if target and not has_shortcut and not discovery.portable_match(Path(target)):
             target = ""
         if not target and localized:
-            names = [app for app in localized.apps if path_key(app.path) not in installers
-                     and Path(app.path).suffix.casefold() == ".exe"
+            names = [app for app in localized.apps if Path(app.path).suffix.casefold() == ".exe"
                      and Path(app.path).stem.casefold() not in SUPPORT_TOOLS]
             primary = next((app for app in names if discovery.portable_match(Path(app.path))), None)
             if primary or len(names) == 1:
@@ -457,8 +435,7 @@ def recognize(roots, raw, *, cancel=None, windows=None, profile="all") -> Groupe
         python_entry = next((entry for entry in ENTRY_NAMES if entry in item.names), None)
         standalone_service = service_entry(item)
         possible_tool = up and python_entry == "webui.py" and not private
-        programs = [app for app in item.apps if path_key(app.path) not in installers
-                    and Path(app.path).suffix.casefold() != ".lnk"
+        programs = [app for app in item.apps if Path(app.path).suffix.casefold() != ".lnk"
                     and Path(app.path).stem.casefold() not in SUPPORT_TOOLS]
         named = next((app for app in programs if discovery.portable_match(Path(app.path))), None)
         git_install = {"git-bash.exe", "cmd", "usr"} <= item.names
@@ -519,7 +496,7 @@ def recognize(roots, raw, *, cancel=None, windows=None, profile="all") -> Groupe
                              parent=up, owner=True, launchers=scripts)
             if note.has("self_deployed") and not note.has("repacker", "ready"):
                 delivery(group, "self_deployed", note, ("self_deployed",))
-        elif standalone and path_key(standalone.path) not in installers:
+        elif standalone:
             group = register(item.path, name, "tool", "独立命令行分发说明及可用入口", standalone,
                              owner=True, launchers=[executable(standalone)])
             delivery(group, "standalone_tool", note, ("standalone_tool",))
@@ -579,9 +556,7 @@ def recognize(roots, raw, *, cancel=None, windows=None, profile="all") -> Groupe
                 continue
             if path_key(item.path) in confined:
                 continue
-            if path_key(app.path) in installers:
-                excluded(app.path, "可执行文件的版本说明标为安装程序", home)
-            elif home:
+            if home:
                 excluded(app.path, "随所属软件提供的程序", home)
             elif not is_environment and not any(part in confined for part in ancestors(app.path)):
                 suffix = Path(app.path).suffix.casefold()
@@ -600,7 +575,7 @@ def recognize(roots, raw, *, cancel=None, windows=None, profile="all") -> Groupe
         group = groups.get(target) or owner_of(link.target)
         if Path(link.target).suffix.casefold() not in discovery.APP_SUFFIXES + discovery.SCRIPT_SUFFIXES:
             continue
-        if (target in installers or discovery.maintenance_role(link.target) or discovery.maintenance_role(link.path)
+        if (discovery.maintenance_role(link.target) or discovery.maintenance_role(link.path)
                 or Path(link.target).suffix.casefold() in discovery.APP_SUFFIXES and not discovery.executable_candidate(Path(link.target))
                 or not discovery.executable_candidate(Path(link.path))
                 or any(word in Path(link.path).stem for word in ("卸载", "安装程序"))):
@@ -688,10 +663,6 @@ def recognize(roots, raw, *, cancel=None, windows=None, profile="all") -> Groupe
         if canceled():
             return GroupedScan(raw)
         owner = owner_of(item.path)
-        if not owner:
-            for path in item.maintenance_files:
-                if not blocked(path) and discovery.maintenance_role(path) == "install":
-                    excluded(path, "文件名标明是安装程序")
         if not owner or owner.key not in visible or any(part in confined for part in ancestors(item.path)):
             continue
         entries = result.maintenance.setdefault(owner.key, [])

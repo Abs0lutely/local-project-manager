@@ -196,7 +196,7 @@ def sources(roots: list[tuple[str, int]], shortcuts: list[str], *, cancel=None) 
 
 
 
-def version_fields(paths: list[str], *, cancel=None) -> dict[str, dict]:
+def version_metadata(paths: list[str], *, cancel=None) -> dict[str, str]:
     if os.name != "nt" or not paths or not (powershell := shutil.which("powershell.exe")):
         return {}
     script = r"""
@@ -205,7 +205,7 @@ def version_fields(paths: list[str], *, cancel=None) -> dict[str, dict]:
 $paths = [Console]::In.ReadToEnd() | ConvertFrom-Json
 $rows = @(foreach ($path in $paths) {
     try {
-        $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($path)
+        $info = (Get-Item -LiteralPath $path -ErrorAction Stop).VersionInfo
         @{path = $path; product = $info.ProductName; description = $info.FileDescription;
           company = $info.CompanyName; version = $info.ProductVersion}
     } catch {}
@@ -213,27 +213,20 @@ $rows = @(foreach ($path in $paths) {
 ConvertTo-Json -InputObject $rows -Compress
 """
     metadata = {}
-    for start in range(0, len(paths), 512):
+    for start in range(0, len(paths), 128):
         try:
             result = read_process(
                 [powershell, "-NoProfile", "-NonInteractive", "-Command", script],
-                input=json.dumps(paths[start:start + 512]).encode("utf-8-sig"), cancel=cancel,
+                input=json.dumps(paths[start:start + 128]).encode("utf-8-sig"), cancel=cancel,
                 timeout=15, creationflags=subprocess.CREATE_NO_WINDOW,
             )
             if result.returncode:
                 continue
             for row in json.loads(result.stdout):
-                metadata[row["path"]] = row
+                fields = {"product": "产品", "description": "说明", "company": "发布者", "version": "版本"}
+                text = "\n".join(f"{label}：{row[key]}" for key, label in fields.items() if row.get(key))
+                if text:
+                    metadata[row["path"]] = text
         except (OSError, ValueError, subprocess.TimeoutExpired):
             continue
-    return metadata
-
-
-def version_metadata(paths: list[str], *, cancel=None) -> dict[str, str]:
-    fields = {"product": "产品", "description": "说明", "company": "发布者", "version": "版本"}
-    metadata = {}
-    for path, row in version_fields(paths, cancel=cancel).items():
-        text = "\n".join(f"{label}：{row[key]}" for key, label in fields.items() if row.get(key))
-        if text:
-            metadata[path] = text
     return metadata

@@ -39,17 +39,6 @@ def remember(db, category, path, **details):
                (key, json.dumps(data, ensure_ascii=False, sort_keys=True)))
 
 
-def same_file_identity(recorded, observed):
-    if recorded == observed:
-        return True
-    if os.name != "nt" or not recorded or not observed or recorded[1:] != observed[1:]:
-        return False
-    # Windows Python releases have returned both 32-bit and 64-bit volume serials.
-    # Require the other identity fields to match, and compare full serials when available.
-    short, full = sorted((recorded[0], observed[0]))
-    return 0 < short <= 0xffffffff < full and short == full & 0xffffffff
-
-
 def matches(record):
     identity = record["identity"]
-    return identity is not None and same_file_identity(identity, file_identity(record["path"]))
+    return identity is not None and identity == file_identity(record["path"])

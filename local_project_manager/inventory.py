@@ -13,7 +13,7 @@ from local_project_manager import grouping
 from local_project_manager.catalog import KINDS, Candidate, path_key
 from local_project_manager.discovery import first_link_in_root
 from local_project_manager.grouping import ancestors
-from local_project_manager.identity import evidence, file_identity, identity_key, matches, remember, same_file_identity
+from local_project_manager.identity import evidence, file_identity, identity_key, matches, remember
 
 SCHEMA = """
 BEGIN IMMEDIATE;
@@ -94,7 +94,7 @@ def decision_issue(record, action):
         return ""
     if record["identity"] is not None and not matches(record):
         return "此路径的对象身份已变化，请核对旧记录和当前对象"
-    if record.get("target_identity") and not same_file_identity(record["target_identity"], file_identity(record["target"])):
+    if record.get("target_identity") and file_identity(record["target"]) != record["target_identity"]:
         return "记录所依据的入口或归属目标身份已变化，请核对原决定"
     return ""
 

@@ -12,7 +12,6 @@ from pathlib import Path
 from local_project_manager import grouping
 from local_project_manager.catalog import io_path, normalize, path_key
 from local_project_manager.grouping import README_NAMES, scan_depth
-from local_project_manager.identity import same_file_identity
 from local_project_manager.inventory import encode
 from local_project_manager.tasks import check_canceled
 
@@ -238,7 +237,7 @@ class Daily:
         for key, row in vanished.items():
             status = path_status(row.get("anchor", row["path"]))
             if status == "missing" and row["identity"]:
-                pending[row["identity"][1]].append(key)
+                pending[tuple(row["identity"])].append(key)
             elif status != "missing":
                 current[key] = row
         matches = {}
@@ -247,26 +246,18 @@ class Daily:
                 previous = old[key]
                 same_anchor = path_key(row.get("anchor", row["path"])) == path_key(previous.get("anchor", previous["path"]))
                 changed_anchor = (same_anchor and previous.get("signature") and row.get("signature")
-                                  and not same_file_identity(previous["signature"][:2], row["signature"][:2]))
-                changed_identity = (previous["identity"] and row["identity"]
-                                    and not same_file_identity(previous["identity"], row["identity"]))
+                                  and row["signature"][:2] != previous["signature"][:2])
+                changed_identity = previous["identity"] and row["identity"] and row["identity"] != previous["identity"]
                 if changed_identity or changed_anchor:
                     changes.append(dict(row, kind="reused", before=previous["path"]))
                     current[key] = previous
                 elif previous.get("rules") != row.get("rules"):
                     changes.append(dict(row, kind="rule_review", before_rules=previous.get("rules")))
-                elif (row["launchers"] != previous["launchers"]
-                      or not same_file_identity(previous.get("signature"), row.get("signature"))):
+                elif row["launchers"] != previous["launchers"] or row.get("signature") != previous.get("signature"):
                     changes.append(dict(row, kind="updated"))
                 continue
-            if identity := row["identity"]:
-                matches[key] = [match for match in pending[identity[1]]
-                                if old[match]["kind"] == row["kind"]
-                                and (old[match]["identity"] == identity or (
-                                    Path(match).anchor == Path(key).anchor
-                                    and same_file_identity(old[match]["identity"], identity)))]
-            else:
-                matches[key] = []
+            matches[key] = [match for match in pending.get(tuple(row["identity"] or ()), [])
+                            if old[match]["kind"] == row["kind"]]
         successors = defaultdict(list)
         for key, candidates in matches.items():
             for candidate in candidates:
