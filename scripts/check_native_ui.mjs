@@ -5,7 +5,10 @@ import {readFile, writeFile} from "node:fs/promises";
 import {dirname, join} from "node:path";
 import {setTimeout as delay} from "node:timers/promises";
 
-const [profile, fixture, cli, scratch] = process.argv.slice(2);
+const [debugPort, fixture, cli, scratch] = process.argv.slice(2);
+assert.ok(/^\d{1,5}$/.test(debugPort) && Number(debugPort) >= 1 && Number(debugPort) <= 65535,
+  "Expected the owned test WebView2's loopback debugger port");
+const debugHost = `127.0.0.1:${debugPort}`;
 const {originals, rows: originalRows, groupedRows} = JSON.parse(await readFile(fixture, "utf8"));
 const manifest = JSON.parse(await readFile(join(dirname(cli), "build-info.json"), "utf8"));
 
@@ -25,12 +28,14 @@ async function until(check, label, timeout = 15000) {
 }
 
 const target = await until(async () => {
-  const portFile = await readFile(join(profile, "EBWebView", "DevToolsActivePort"), "utf8");
-  const port = Number(portFile.split("\n", 1)[0]);
-  const reply = await fetch(`http://127.0.0.1:${port}/json/list`, {signal: AbortSignal.timeout(700)});
-  return (await reply.json()).find((item) => item.type === "page" && item.url.startsWith("http://127.0.0.1:"));
-}, "No native WebView2 target was found");
-const socket = new WebSocket(target.webSocketDebuggerUrl);
+  const reply = await fetch(`http://${debugHost}/json/list`, {signal: AbortSignal.timeout(700)});
+  assert.ok(reply.ok, "WebView2 target listing failed");
+  return (await reply.json()).find((item) => item.type === "page" && /^http:\/\/127\.0\.0\.1:\d+\/#[A-Za-z0-9_-]+$/.test(item.url));
+}, "No native WebView2 catalog target was found");
+const debuggerUrl = new URL(target.webSocketDebuggerUrl);
+assert.ok(debuggerUrl.protocol === "ws:" && debuggerUrl.host === debugHost &&
+  debuggerUrl.pathname.startsWith("/devtools/page/"), "WebView2 debugger target is outside the owned loopback endpoint");
+const socket = new WebSocket(debuggerUrl);
 const url = new URL(target.url);
 const token = url.hash.slice(1);
 async function readApp(path) {

@@ -74,10 +74,17 @@ def verify(executable, scratch, archive=None):
     scratch.mkdir(parents=True)
     catalog, originals = prepare_fixture(scratch)
     profile = scratch / "独立 WebView"
+    # A nonzero ephemeral port does not depend on DevToolsActivePort, which
+    # some WebView2 Runtime versions do not create in the custom profile.
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as reservation:
+        reservation.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        reservation.bind(("127.0.0.1", 0))
+        debug_port = reservation.getsockname()[1]
     env = dict(os.environ, LOCAL_PROJECT_MANAGER_DATA=str(catalog.file.parent), PYTHONUTF8="1",
                NO_PROXY="127.0.0.1,localhost", TEMP=str(scratch), TMP=str(scratch),
                WEBVIEW2_USER_DATA_FOLDER=str(profile),
-               WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--remote-debugging-port=0 --disable-background-networking "
+               WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=f"--remote-debugging-port={debug_port} "
+               "--remote-debugging-address=127.0.0.1 --disable-background-networking "
                '--no-proxy-server --host-resolver-rules="MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"')
     original_rows = json_command([cli, "list", "--json"], env)
     grouped_rows = json_command([cli, "list", "--grouped", "--json"], env)
@@ -102,8 +109,19 @@ def verify(executable, scratch, archive=None):
         assert "lpmwindow.exe" in owned and "msedgewebview2.exe" in owned
         assert not owned & {"chrome.exe", "msedge.exe"}
         api(user, "SetForegroundWindow", w.BOOL, w.HWND)(window["hwnd"])
+        debug_address = f"127.0.0.1:{debug_port}"
+
+        def debug_listener_owned():
+            addresses = [address for address in probe("listeners", str(started.pid))
+                         if address.endswith(f":{debug_port}")]
+            if any(address != debug_address for address in addresses):
+                raise RuntimeError("Native WebView2 debugger did not bind exclusively to loopback.")
+            return debug_address in addresses
+
+        wait_for(debug_listener_owned, "The owned WebView2 debugger did not bind to the assigned loopback port.")
         try:
-            report = json_command(["node", ROOT / "scripts/check_native_ui.mjs", profile, fixture, cli, scratch], env, 80)
+            report = json_command(["node", ROOT / "scripts/check_native_ui.mjs", str(debug_port), fixture, cli, scratch],
+                                  env, 80)
         except subprocess.CalledProcessError as error:
             raise RuntimeError(error.stderr.strip()) from error
         port = report.pop("loopbackPort")
@@ -124,14 +142,15 @@ def verify(executable, scratch, archive=None):
         assert started.wait(timeout=15) == 0
         wait_for(lambda: not tree(owned_pids), "The native desktop left owned processes running.")
 
-        def port_closed():
+        def port_closed(listener_port):
             try:
-                with socket.create_connection(("127.0.0.1", port), timeout=5):
+                with socket.create_connection(("127.0.0.1", listener_port), timeout=5):
                     return False
             except ConnectionRefusedError:
                 return True
 
-        wait_for(port_closed, "The native desktop still accepts loopback connections.")
+        wait_for(lambda: port_closed(port) and port_closed(debug_port),
+                 "The native desktop or its debugger still accepts loopback connections.")
         assert not probe("listeners", *(str(pid) for pid in owned_pids))
         result = {**report, "windowKind": "tauri-webview2", "visibleWindow": True, "ownedProcessesRemaining": 0,
                   "ownedListenersRemaining": 0, "loopbackPortClosed": True, "closedDuringScan": True}
