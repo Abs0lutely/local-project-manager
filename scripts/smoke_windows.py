@@ -16,7 +16,7 @@ from urllib.request import Request, build_opener, ProxyHandler
 from zipfile import ZipFile
 
 from local_project_manager.windows_window import DESKTOP_TITLE
-from scripts.build_windows import PACKAGE, ROOT, sha256
+from scripts.build_windows import NATIVE_FILES, PACKAGE, PACKAGE_FILES, ROOT, sha256
 
 
 def wait_for(check, label, timeout=22):
@@ -31,8 +31,8 @@ def wait_for(check, label, timeout=22):
     raise RuntimeError(label)
 
 
-def command(args, *, cwd=None, env=None, input=None, code=0):
-    result = subprocess.run(args, cwd=cwd, env=env, input=input, capture_output=True, encoding="utf-8", timeout=90)
+def command(args, *, cwd=None, env=None, input=None, code=0, timeout=90):
+    result = subprocess.run(args, cwd=cwd, env=env, input=input, capture_output=True, encoding="utf-8", timeout=timeout)
     if result.returncode != code:
         raise RuntimeError(f"{Path(args[0]).name} returned {result.returncode}. {result.stderr[-4000:]}")
     return result.stdout
@@ -45,10 +45,11 @@ def verify(archive, scratch, legacy=None, *, legacy_source=None):
                NO_PROXY="localhost,127.0.0.1", TEMP=str(scratch), TMP=str(scratch))
     before = sha256(archive)
     with ZipFile(archive) as bundle:
-        members = ("LocalProjectManager.exe", "lpm.exe", "README.md", "LICENSE", "RELEASE-NOTES.md", "build-info.json")
+        info = json.loads(bundle.read("build-info.json"))
+        native = info.get("desktop") == "tauri-webview2"
+        members = PACKAGE_FILES + (NATIVE_FILES if native else ())
         assert Counter(bundle.namelist()) == Counter(members)
         bundle.extractall(folder)
-    info = json.loads((folder / "build-info.json").read_text(encoding="utf-8"))
 
     def cli(*args, extra=None, prefix=None, cwd=None, code=0, raw=False):
         output = command([*(prefix or [folder / "lpm.exe"]), *args], cwd=cwd,
@@ -142,7 +143,11 @@ def verify(archive, scratch, legacy=None, *, legacy_source=None):
     assert cli("show", str(deep_id), "--json", extra=deep_data)["available"]
     assert cli("cleanup", str(deep_id), "--json", extra=deep_data)["errors"] == 0
 
-    desktop = check_desktop(folder, scratch, env, info, record_id, sample)
+    if native:
+        desktop = json.loads(command([sys.executable, "-m", "scripts.check_native_ui", folder / "LocalProjectManager.exe",
+                                      scratch / "原生窗口验收", "--zip", archive], env=env, timeout=180))
+    else:
+        desktop = check_desktop(folder, scratch, env, info, record_id, sample)
     assert sha256(archive) == before
     return {"package": PACKAGE, "package_sha256": before, "version": info["version"], "commit": info["commit"],
             "local_worktree": info["local_worktree"], "cli": "passed", "backup_restore": "passed",

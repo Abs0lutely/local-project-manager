@@ -47,4 +47,4 @@ $fixture = Join-Path 'build/d10' ('acceptance-' + [guid]::NewGuid().ToString('N'
 node prototype/desktop/acceptance.mjs $fixture d10
 ~~~
 
-本机证据见 [验收报告](../build/d10/final/report-d10.json)、[普通窗口](../build/d10/final/d10-cleanup.png) 与 [Tauri 候选窗口](../build/d10/final/d10-native-cleanup.png)。
+本机证据见 验收报告（原件留在本机）、普通窗口（原件留在本机） 与 Tauri 候选窗口（原件留在本机）。

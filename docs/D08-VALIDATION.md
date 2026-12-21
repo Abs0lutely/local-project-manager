@@ -25,7 +25,7 @@ lpm list "导出字幕校对" --library --kind project --location E: --page 1 --
 | 候选跨页审阅 | 65 条候选分页。批选本页只勾选 25 条。手动保留第 1、2 页各一条，筛选隐藏两条选择后仍显示实际待提交范围。暂缓再回到发现中心后仍保留选择。实际只登记 Batch 00、Batch 25，其余 63 条继续留在草稿。 |
 | 排除与过期保护 | 实际窗口能检索 100 条摘要之后的 ExcludedFixture 104。接口回归拒绝旧预览编号和非整数候选索引。批量登记中途保留上一次扫描基线，完成本轮审阅后才记录。 |
 
-[项目库窗口](../build/d08/evidence/d08-library.png) · [半屏横向滚动](../build/d08/evidence/d08-narrow-library.png) · [完整详情](../build/d08/evidence/d08-details.png) · [跨页审阅](../build/d08/evidence/d08-review-scope.png) · [Tauri 候选](../build/d08/evidence/d08-tauri.png) · [默认桌面和 CLI 对照数据](../build/d08/evidence/d08-window.json)
+项目库窗口（原件留在本机） · 半屏横向滚动（原件留在本机） · 完整详情（原件留在本机） · 跨页审阅（原件留在本机） · Tauri 候选（原件留在本机） · 默认桌面和 CLI 对照数据（原件留在本机）
 
 完成 GUI、旧编号与日常操作的 43 项定向回归。实机批次暴露了 Windows PowerShell 将本机编码写到错误流时的解码问题，现分别读取进程输出并只解析 JSON。修正后重新通过真实 `.lnk`、批次接口和真实窗口验收。TypeScript 离线构建、JavaScript 语法检查通过。
 

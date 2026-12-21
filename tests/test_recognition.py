@@ -51,6 +51,21 @@ class RecognitionTests(unittest.TestCase):
         root, fixture, report = self.run_case("R02")
         self.assertEqual(compare_sample(root, fixture, report)["differences"], {})
 
+    def test_embedded_python_without_lib_does_not_list_private_executables(self):
+        kit = self.root / "Extra files" / "Dependencies"
+        kit.mkdir(parents=True)
+        for name in ("python.exe", "python311.dll", "python311._pth", "ffmpeg.exe", "helper.exe"):
+            (kit / name).touch()
+        tool = self.root / "My tools" / "FFmpeg"
+        tool.mkdir(parents=True)
+        (tool / "ffmpeg.exe").touch()
+        (tool / "README.md").write_text("Independent command-line distribution", encoding="utf-8")
+        result = discover([(str(self.root), 4)], windows=lambda _: WindowsSources())
+        self.assertEqual({group.root for group in result.groups}, {str(tool)})
+        self.assertEqual({item.path for item in result.excluded if "开发环境" in item.reason}, {
+            str(kit), *(str(kit / name) for name in ("python.exe", "ffmpeg.exe", "helper.exe")),
+        })
+
     def test_repack_retains_daily_entries_and_explains_source_and_maintenance(self):
         root, fixture, report = self.run_case("R04")
         self.assertEqual(compare_sample(root, fixture, report)["differences"], {})
@@ -93,6 +108,28 @@ class RecognitionTests(unittest.TestCase):
         group = next(group for group in report.groups if group.key == path_key(package))
         self.assertEqual(group.kind, "project")
         self.assertEqual(report.recognition()["objects"][group.key]["delivery"], "unknown")
+
+    def test_distribution_claim_and_verified_entry_are_separate_from_embedded_runtime(self):
+        project = self.root / "Portable workspace"
+        project.mkdir()
+        (project / "start.bat").write_text(r"runtime\python.exe app.py", encoding="utf-8")
+        (project / "app.py").touch()
+        (project / "runtime").mkdir()
+        (project / "runtime" / "python.exe").touch()
+        pack = self.root / "Viewer"
+        pack.mkdir()
+        (pack / "Viewer.exe").touch()
+        (pack / "使用说明.txt").write_text("第三方整合发布，解压后运行本目录中的程序。", encoding="utf-8")
+
+        for profile in ("all", "apps", "projects"):
+            with self.subTest(profile=profile):
+                report = discover([(str(self.root), 2)], windows=lambda _: WindowsSources(), profile=profile)
+                objects = report.recognition()["objects"]
+                self.assertEqual((objects[path_key(project)]["kind"], objects[path_key(project)]["delivery"]),
+                                 ("project", "unknown"))
+                self.assertEqual((objects[path_key(pack)]["kind"], objects[path_key(pack)]["delivery"]),
+                                 ("package", "third_party_package"))
+                self.assertEqual(objects[path_key(pack)]["entries"][0]["path"], str(pack / "Viewer.exe"))
 
     def test_references_only_use_literal_paths_to_observed_matching_resources(self):
         root, _, report = self.run_case("R16")
@@ -137,6 +174,25 @@ class RecognitionTests(unittest.TestCase):
         self.assertEqual(compare_sample(root, fixture, report)["differences"], {})
         course = next(group for group in report.groups if group.key == path_key(root / "Course"))
         self.assertEqual({Path(member.path).parent.name for member in course.members}, {"01", "02"})
+
+    def test_repeated_lesson_layout_creates_one_collection_without_top_level_readme(self):
+        course = self.root / "Download B"
+        for lesson in ("01", "02"):
+            classes = course / lesson / "01 上课代码"
+            classes.mkdir(parents=True)
+            (classes / "package.json").write_text('{"name":"example"}', encoding="utf-8")
+            homework = course / lesson / "02 课后作业"
+            homework.mkdir()
+            (homework / "exercises.zip").touch()
+        separate = course / "Independent" / ".git"
+        separate.mkdir(parents=True)
+        (separate / "HEAD").write_text("ref: refs/heads/main", encoding="utf-8")
+        report = discover([(str(self.root), 5)], windows=lambda _: WindowsSources())
+        self.assertEqual([(group.root, group.kind, group.parent) for group in report.groups], [
+            (str(course), "folder", None), (str(separate.parent), "git", None),
+        ])
+        self.assertEqual(report.recognition()["objects"][path_key(course)]["delivery"], "learning_collection")
+        self.assertEqual(sum("课程" in item.reason for item in report.excluded), 4)
 
     def test_opt_in_cli_details_preserve_legacy_preview_and_do_not_create_catalog(self):
         root = self.root / "scan"

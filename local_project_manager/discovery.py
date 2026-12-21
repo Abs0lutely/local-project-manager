@@ -22,7 +22,8 @@ PROJECT_MARKERS = {
 }
 CONFIG_MARKERS = {"compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml"}
 STRUCTURED_MARKERS = {"package.json", "pyproject.toml"}
-README_NAMES = {"readme.md", "readme", "readme.txt", "readme_zh.md", "readme.zh-cn.md"}
+README_NAMES = {"readme.md", "readme", "readme.txt", "readme_zh.md", "readme.zh-cn.md",
+                "使用说明.txt", "使用说明.md", "整合说明.txt", "整合说明.md"}
 REFERENCE_CONFIGS = {"settings.txt", "settings.ini", "config.ini", "settings.json", "config.json",
                      "settings.toml", "config.toml", "settings.yaml", "config.yaml", "settings.yml", "config.yml"}
 MAINTENANCE_NAMES = {
@@ -41,6 +42,8 @@ SKIP_DIRS = {
 }
 PROBE_DIRS = {"build", "dist", "target", "obj", "vendor", "env"}
 PRUNED_DIRS = SKIP_DIRS - PROBE_DIRS
+NPM_CACHE_DIRS = {"_cacache", "_logs", "_npx", "_prebuilds", "_libvips"}
+NPM_CACHE_MARKERS = {"_cacache", "_logs"}
 APP_SUFFIXES = (".exe", ".lnk", ".appimage")
 SOLUTION_SUFFIXES = (".sln", ".slnx", ".csproj")
 SCRIPT_SUFFIXES = (".bat", ".cmd", ".ps1")
@@ -105,12 +108,23 @@ class DirectoryObservation:
     readmes: tuple[str, ...] = ()
     reference_configs: tuple[str, ...] = ()
     maintenance_files: tuple[str, ...] = ()
+    lesson_material: bool = False
 
 
 @dataclass(frozen=True)
 class DirectoryFacts:
     observation: DirectoryObservation
     children: tuple[str, ...]
+
+
+def has_lesson_material(children):
+    # The same chapter must contain both instruction and practice materials.
+    if len(children) < 2:
+        return False
+    labels = {re.sub(r"^\d{1,3}[.、_ -]+", "", Path(path).name.casefold()) for path in children}
+    instruction = {"上课代码", "课堂代码", "上课课件", "课堂课件", "课件", "讲义", "class code", "lecture slides"}
+    practice = {"课后作业", "课后练习", "课堂练习", "随堂练习", "习题", "homework", "class exercises"}
+    return bool(labels & instruction and labels & practice)
 
 
 def model_filename(name: str) -> bool:
@@ -171,15 +185,23 @@ def executable_candidate(path: Path) -> Candidate | None:
     if (stem in IGNORED_APP_NAMES or stem.startswith(IGNORED_APP_PREFIXES)
             or stem.endswith(("setup", "uninstall", "updateagent"))):
         return None
-    if re.search(r"(?:^|[-_ .])(setup|installer|uninstall|updater|crashreporter)(?:$|[-_ .])", stem):
+    if (maintenance_role(str(path)) == "install"
+            or re.search(r"(?:^|[-_ .])(uninstall|updater|crashreporter)(?:$|[-_ .])", stem)):
         return None
     return Candidate(normalize(path), "app", path.stem)
 
 
+def compound_installer_name(stem: str) -> bool:
+    return bool(re.search(r"(?<=[a-z0-9])(?:Setup|Installer)(?=$|[-_ .0-9])", stem))
+
+
 def maintenance_role(path: str) -> str | None:
-    stem = Path(path).stem.casefold()
+    name = Path(path).stem
+    stem = name.casefold()
     if stem in MAINTENANCE_NAMES:
         return MAINTENANCE_NAMES[stem]
+    if compound_installer_name(name) or re.search(r"(?:^|[-_ .])(?:setup|installer)(?:$|[-_ .])", stem):
+        return "install"
     if re.fullmatch(r"unins\d+", stem):
         return "uninstall"
     if stem.startswith(("start-install", "start-update")):
@@ -313,14 +335,14 @@ def read_directory(path, cancel, *, skip, fail, open_entries=None) -> DirectoryF
         path, frozenset(names), tuple(apps), tuple(sorted(scripts)), git,
         tuple(sorted(markers)), tuple(sorted(configs)), False,
         tuple(sorted(archives)), tuple(sorted(models)), tuple(sorted(readmes)),
-        tuple(sorted(configs_for_references)), tuple(sorted(maintenance_files)),
+        tuple(sorted(configs_for_references)), tuple(sorted(maintenance_files)), has_lesson_material(children),
     )
     return DirectoryFacts(observation, tuple(sorted(children)))
 
 
 def observed_exclusion(item: DirectoryObservation) -> str | None:
     folder = Path(item.path)
-    docs = any(name == "readme" or name.startswith("readme.") for name in item.names)
+    docs = bool(item.readmes)
     service = ("requirements.txt" in item.names and
                bool(item.names & {"app.py", "main.py", "server.py", "webui.py", "launch.py"}))
     if (folder.name.casefold() in PROBE_DIRS and not item.git
@@ -449,6 +471,7 @@ def scan(
                 if observe and (observation.apps or observation.git or observation.markers or observation.configs
                                 or observation.scripts or observation.archives or observation.model_files
                                 or observation.readmes or observation.reference_configs or observation.maintenance_files
+                                or observation.lesson_material
                                 or {"conda-meta", "pyvenv.cfg"} & observation.names
                                 or {"python", "scripts"} <= observation.names
                                 or observation.names & {"webui.py", "server.py", "app.py", "main.py", "launch.py"}):
@@ -476,10 +499,15 @@ def scan(
                 if progress is not None and first_visit and (report.directories == 1 or report.directories % 30 == 0):
                     progress(report.directories, len(found), current)
                 environment = bool(observation.names & {"conda-meta", "pyvenv.cfg"})
+                npm_cache = NPM_CACHE_MARKERS <= observation.names and NPM_CACHE_MARKERS <= {
+                    os.path.basename(child).casefold() for child in facts.children
+                }
                 for child in facts.children:
                     check_cancel(cancel)
                     if environment:
                         note(child, "excluded", "开发环境内部目录")
+                    elif npm_cache and os.path.basename(child).casefold() in NPM_CACHE_DIRS:
+                        note(child, "excluded", "npm 缓存内部目录（_cacache、_logs）")
                     elif not remaining:
                         note(child, "depth", "达到此扫描位置的深度限制")
                     else:

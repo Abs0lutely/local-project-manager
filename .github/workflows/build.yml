@@ -49,7 +49,13 @@ jobs:
           & $python -m tests.d01_samples --variant nested --strict
           & $python -m tests.d01_samples --set candidate-regression --strict
           & $python -m tests.d01_samples --set candidate-regression --variant nested --strict
-          & $python scripts/build_windows.py build/windows
+          rustup target add x86_64-pc-windows-msvc
+          $compilerCommand = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+          $compiler = if ($compilerCommand) { $compilerCommand.Source } else {
+            Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
+          }
+          if (-not (Test-Path -LiteralPath $compiler -PathType Leaf)) { throw 'Inno Setup 6 is missing from the runner image.' }
+          & $python scripts/build_windows.py build/windows --desktop --setup-compiler $compiler
       - name: Check out the v0.3.0 source for the upgrade fixture
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -63,12 +69,17 @@ jobs:
           node --version
           & .\.venv\Scripts\python.exe -m scripts.smoke_windows build/windows/LocalProjectManager-windows-x64.zip "$env:RUNNER_TEMP/t12" --legacy-source build/baseline-v030 |
             Set-Content -Encoding utf8NoBOM build/windows/smoke.json
+          & .\.venv\Scripts\python.exe -m scripts.smoke_installer build/windows/LocalProjectManager-Setup.exe build/windows/LocalProjectManager-windows-x64.zip "$env:RUNNER_TEMP/t12-setup" |
+            Set-Content -Encoding utf8NoBOM build/windows/setup-smoke.json
           Get-Content build/windows/smoke.json
+          Get-Content build/windows/setup-smoke.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: windows-x64-${{ github.run_attempt }}
           if-no-files-found: error
           path: |
             build/windows/LocalProjectManager-windows-x64.zip
+            build/windows/LocalProjectManager-Setup.exe
             build/windows/SHA256SUMS.txt
             build/windows/smoke.json
+            build/windows/setup-smoke.json

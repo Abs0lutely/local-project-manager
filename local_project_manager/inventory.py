@@ -13,7 +13,7 @@ from local_project_manager import grouping
 from local_project_manager.catalog import KINDS, Candidate, path_key
 from local_project_manager.discovery import first_link_in_root
 from local_project_manager.grouping import ancestors
-from local_project_manager.identity import evidence, file_identity, identity_key, matches, remember
+from local_project_manager.identity import evidence, file_identity, identity_key, matches, remember, same_file_identity
 
 SCHEMA = """
 BEGIN IMMEDIATE;
@@ -94,7 +94,7 @@ def decision_issue(record, action):
         return ""
     if record["identity"] is not None and not matches(record):
         return "此路径的对象身份已变化，请核对旧记录和当前对象"
-    if record.get("target_identity") and file_identity(record["target"]) != record["target_identity"]:
+    if record.get("target_identity") and not same_file_identity(record["target_identity"], file_identity(record["target"])):
         return "记录所依据的入口或归属目标身份已变化，请核对原决定"
     return ""
 
@@ -549,6 +549,7 @@ class Inventory:
         environments = {path_key(item.path) for item in report.excluded if item.reason.startswith("开发环境 ·")}
         assignments = defaultdict(list)
         hides = defaultdict(list)
+        potential_owners = owners | uncertain_owners
         for entry in state["entries"]:
             entry_id, key, path, kind, *_, hidden = entry
             if hidden or key in conflicts or decisions.get(key) in ("independent", "ignore"):
@@ -568,7 +569,9 @@ class Inventory:
                     continue
                 owner = next(iter(candidates), None)
             if not owner and kind != "git":
-                owner = next((part for part in lineage if part in owners or part in uncertain_owners), None)
+                owner = next((part for part in lineage if part in potential_owners
+                              and (part not in report.restricted_owners
+                                   or report.restricted_owners[part].intersection(lineage))), None)
             environment = next((part for part in lineage if part in environments), None)
             issue = scope.issue((path,), excluded_environment=environment)
             if environment and not issue:

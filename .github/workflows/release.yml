@@ -72,4 +72,5 @@ jobs:
           python3 -c 'from zipfile import ZipFile; from pathlib import Path; Path("notes.md").write_bytes(ZipFile("verified/LocalProjectManager-windows-x64.zip").read("RELEASE-NOTES.md"))'
           gh release create "$RELEASE_TAG" --verify-tag --title "盘点 $RELEASE_TAG" \
             --notes-file notes.md "${flags[@]}" \
-            verified/LocalProjectManager-windows-x64.zip verified/SHA256SUMS.txt verified/smoke.json
+            verified/LocalProjectManager-windows-x64.zip verified/LocalProjectManager-Setup.exe \
+            verified/SHA256SUMS.txt verified/smoke.json verified/setup-smoke.json

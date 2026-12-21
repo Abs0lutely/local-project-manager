@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import hmac
 import json
 import os
@@ -38,6 +39,25 @@ ASSETS = {
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
 }
 ACTIONS = {"open": operations.open_directory, "status": operations.git_status, "describe": operations.describe}
+
+
+def review_selection(data, size):
+    if "selectedMask" not in data:
+        selected = data["selected"]
+        if not isinstance(selected, list) or any(type(index) is not int for index in selected):
+            raise ValueError("请使用当前扫描预览的候选项。")
+        return set(selected)
+    encoded = data["selectedMask"]
+    byte_count = (size + 7) // 8
+    if not isinstance(encoded, str) or len(encoded) != 4 * ((byte_count + 2) // 3):
+        raise ValueError("选项与当前预览不一致。")
+    try:
+        mask = base64.b64decode(encoded, validate=True)
+    except ValueError as error:
+        raise ValueError("选项与当前预览不一致。") from error
+    if len(mask) != byte_count or size % 8 and mask[-1] >> (size % 8):
+        raise ValueError("选项与当前预览不一致。")
+    return {offset * 8 + bit for offset, byte in enumerate(mask) if byte for bit in range(8) if byte & (1 << bit)}
 
 
 class DesktopServer(ThreadingHTTPServer):
@@ -93,6 +113,7 @@ class DesktopServer(ThreadingHTTPServer):
         items = [presentation(item) for item in self.library.items()]
         return {
             "version": __version__,
+            "dataDir": str(self.catalog.file.parent),
             "entries": entries, "items": items, "roots": self.catalog.roots(), "drives": operations.local_drives(),
             "kinds": {**KIND_LABELS, "package": "整合包", "tool": "开发工具",
                       "archive": "归档", "resource": "资源"}, "defaultDepth": DEFAULT_DEPTH,
@@ -293,7 +314,22 @@ class DesktopServer(ThreadingHTTPServer):
     def act(self, data):
         action = data["action"]
         if action == "pick":
-            return operations.pick_path(file=data["file"], save=bool(data.get("save")))
+            with self.tasks.track() as cancel:
+                return operations.pick_path(file=data["file"], save=bool(data.get("save")), cancel=cancel)
+        if action == "inspect-drop":
+            paths = data["paths"]
+            if not isinstance(paths, list) or not 0 < len(paths) <= 32:
+                raise ValueError("一次可预览 1 至 32 个拖入位置。")
+            items = []
+            for value in dict.fromkeys(paths):
+                path = Path(value)
+                if not path.is_absolute():
+                    raise ValueError("请选择绝对路径。")
+                item = io_path(path)
+                directory = item.is_dir()
+                items.append({"path": str(path), "name": path.name or str(path), "directory": directory,
+                              "available": directory or item.is_file()})
+            return items
         if action in ("add", "edit"):
             fields = data["fields"]
             if "tags" in fields:
@@ -323,6 +359,11 @@ class DesktopServer(ThreadingHTTPServer):
                 if data.get("paths") is not None:
                     selected = set(data["paths"])
                     roots = [(path, depth) for path, depth in roots if path in selected]
+                if "droppedRoot" in data:
+                    dropped = Path(data["droppedRoot"])
+                    if data.get("organize") or not dropped.is_absolute() or not io_path(dropped).is_dir():
+                        raise ValueError("拖入的文件夹不可用。")
+                    roots = [(str(dropped), DEFAULT_DEPTH)]
                 if not roots:
                     raise ValueError("请选择一个扫描位置。")
                 organize = bool(data.get("organize"))
@@ -346,14 +387,12 @@ class DesktopServer(ThreadingHTTPServer):
             elif action == "save" and phase == "review":
                 if data.get("preview") != self.scan_state["preview"]:
                     raise ValueError("扫描预览已过期，请刷新后重试。")
-                selected_ids = data["selected"]
                 ignored_ids = data.get("ignored", [])
-                if (not isinstance(selected_ids, list) or not isinstance(ignored_ids, list)
-                        or any(type(index) is not int for index in selected_ids + ignored_ids)):
+                if not isinstance(ignored_ids, list) or any(type(index) is not int for index in ignored_ids):
                     raise ValueError("请使用当前扫描预览的候选项。")
-                selected = set(selected_ids)
-                ignored = set(ignored_ids)
                 options = self.scan_report
+                selected = review_selection(data, len(options["rows"]))
+                ignored = set(ignored_ids)
                 if ignored & selected or not (selected | ignored) <= set(range(len(options["rows"]))):
                     raise ValueError("请使用当前扫描预览的候选项。")
                 if any(options["rows"][index].get("blocked") for index in ignored | selected):
@@ -434,7 +473,8 @@ class DesktopServer(ThreadingHTTPServer):
             rows.append({
                 "index": index, "name": item["name"], "path": item["path"] if organize else item["root"],
                 "kind": group.get("kind", "folder"),
-                "uncertain": organize or group["uncertain"] or bool(item.get("update")) or bool(item.get("blocked")),
+                "uncertain": bool(group.get("uncertain", True) or item.get("update") or item.get("blocked")
+                                  or (organize and (item["action"] != "group" or item.get("requires")))),
                 "evidence": item["reason"], "action": item.get("action"),
                 "members": item["members"], "launchers": group.get("launchers", []),
                 "parent": group.get("parent"),
@@ -670,10 +710,50 @@ def serve_desktop(server, browsers):
     server.serve_forever()
 
 
+def serve_window(server, window):
+    with TemporaryDirectory(ignore_cleanup_errors=True, prefix="lpm-webview-") as profile:
+        environment = os.environ.copy()
+        environment.setdefault("WEBVIEW2_USER_DATA_FOLDER", profile)
+        run_window(server, window, environment)
+
+
+def run_window(server, window, environment):
+    with subprocess.Popen([str(window)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=environment,
+                          creationflags=subprocess.CREATE_NO_WINDOW) as child:
+        placement = server.catalog.file.parent / "desktop-window.txt"
+        child.stdin.write(f"{server.url}\n{placement}\n".encode("utf-8"))
+        child.stdin.flush()
+
+        def monitor():
+            for line in child.stdout:
+                if line.strip() == b"closed":
+                    break
+            server.shutdown()
+
+        threading.Thread(target=monitor, daemon=True).start()
+        try:
+            server.serve_forever()
+        finally:
+            child.stdin.close()
+            try:
+                child.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                child.terminate()
+                child.wait(timeout=5)
+        if child.returncode:
+            raise OSError("盘点窗口启动或运行失败，请检查 WebView2 运行时。")
+
+
 def main() -> int:
     with DesktopServer(Catalog()) as server:
         try:
-            serve_desktop(server, browser_paths())
+            window = Path(sys.executable).with_name("LpmWindow.exe")
+            if os.name == "nt" and getattr(sys, "frozen", False) and "--browser" not in sys.argv:
+                if not window.is_file():
+                    raise OSError("找不到 LpmWindow.exe。请完整解压盘点 ZIP 或重新安装。")
+                serve_window(server, window)
+            else:
+                serve_desktop(server, browser_paths())
         except KeyboardInterrupt:
             pass
     return 0

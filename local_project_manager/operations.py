@@ -10,10 +10,11 @@ from pathlib import Path
 
 from local_project_manager.catalog import Entry
 from local_project_manager.inventory import Inventory
+from local_project_manager.tasks import read_process
 from local_project_manager.windows_sources import version_metadata
 
 
-def pick_path(*, file: bool, save=False) -> str:
+def pick_path(*, file: bool, save=False, cancel=None) -> str:
     if os.name == "nt":
         powershell = shutil.which("powershell.exe")
         if not powershell:
@@ -31,15 +32,14 @@ def pick_path(*, file: bool, save=False) -> str:
             f"try {{ if ($dialog.ShowDialog($owner) -eq 'OK') {{ {selected} }} }} "
             "finally { $dialog.Dispose(); $owner.Dispose() }"
         )
-        result = subprocess.run([powershell, "-NoProfile", "-Sta", "-Command", script], capture_output=True,
-                                encoding="utf-8-sig", errors="replace", creationflags=subprocess.CREATE_NO_WINDOW)
+        result = read_process([powershell, "-NoProfile", "-Sta", "-Command", script], cancel=cancel, timeout=None,
+                              encoding="utf-8-sig", errors="replace", creationflags=subprocess.CREATE_NO_WINDOW)
     else:
         chooser = shutil.which("zenity")
         if not chooser:
             raise ValueError("请选择手动输入路径。")
         mode = ["--save"] if save else [] if file else ["--directory"]
-        result = subprocess.run([chooser, "--file-selection", *mode],
-                                capture_output=True, text=True)
+        result = read_process([chooser, "--file-selection", *mode], cancel=cancel, timeout=None, text=True)
     if result.returncode != 0 and result.stderr.strip():
         raise ValueError("无法打开系统路径选择器，请手动输入路径。")
     return result.stdout.rstrip("\r\n") if result.returncode == 0 else ""

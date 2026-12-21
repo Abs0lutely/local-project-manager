@@ -4,8 +4,8 @@ from tempfile import TemporaryDirectory
 import unittest
 from zipfile import ZipFile
 
-from scripts.build_windows import PACKAGE, sha256
-from scripts.verify_release import check_artifact, check_run, resolve_tag, tag_version
+from scripts.build_windows import NATIVE_FILES, PACKAGE, PACKAGE_FILES, SETUP, sha256
+from scripts.verify_release import REVIEW_CHECKS, check_artifact, check_run, resolve_tag, tag_version
 
 
 class ReleaseGateTests(unittest.TestCase):
@@ -38,26 +38,43 @@ class ReleaseGateTests(unittest.TestCase):
             archive = folder / PACKAGE
             metadata = {"commit": "c" * 40, "version": "0.4.0rc1", "local_worktree": False}
             with ZipFile(archive, "x") as bundle:
-                bundle.writestr("build-info.json", json.dumps(metadata))
+                bundle.writestr("build-info.json", json.dumps({**metadata, "desktop": "tauri-webview2"}))
+                for name in PACKAGE_FILES + NATIVE_FILES:
+                    if name != "build-info.json":
+                        bundle.writestr(name, "fixture")
             digest = sha256(archive)
-            (folder / "SHA256SUMS.txt").write_text(f"{digest}  {PACKAGE}\n", encoding="ascii")
+            installer = folder / SETUP
+            installer.write_bytes(b"installer fixture")
+            setup_digest = sha256(installer)
+            (folder / "SHA256SUMS.txt").write_text(f"{digest}  {PACKAGE}\n{setup_digest}  {SETUP}\n", encoding="ascii")
             desktop = dict(guiVersion=metadata["version"], visibleWindow=True, catalogRendered=True,
-                           purposeSearch=True, detailOpened=True, cleanupRendered=True, assetsVerified=True,
-                           cancellation="passed", closedDuringScan=True, organizeAndUndo="passed", workEntry="passed",
-                           ownedProcessesRemaining=0, ownedListenersRemaining=0, loopbackPortClosed=True)
+                           purposeSearch=True, detailOpened=True, cleanupRendered=True, windowKind="tauri-webview2",
+                           clickMethod="cdp-mouse-events", ownedProcessesRemaining=0, loopbackPortClosed=True,
+                           ownedListenersRemaining=0, assetsVerified=True, closedDuringScan=True,
+                           cancellation="passed", portablePackageSha256=digest,
+                           review=dict.fromkeys(REVIEW_CHECKS, True))
             smoke = {**metadata, "package_sha256": digest, "cli": "passed", "backup_restore": "passed",
                      "legacy_upgrade_rollback": "passed", "legacy_driver": "source", "desktop": desktop}
             receipt = folder / "smoke.json"
             receipt.write_text(json.dumps(smoke), encoding="utf-8")
-            self.assertEqual(check_artifact(folder, metadata["version"], metadata["commit"]), digest)
+            setup = {**metadata, "installer_sha256": setup_digest, "package_sha256": digest, "shipping_app_id": True,
+                     "installation": "passed", "reinstall": "passed", "uninstall_retains_data": "passed", "desktop": desktop}
+            setup_receipt = folder / "setup-smoke.json"
+            setup_receipt.write_text(json.dumps(setup), encoding="utf-8")
+            self.assertEqual(check_artifact(folder, metadata["version"], metadata["commit"]), f"{digest}:{setup_digest}")
+            setup_receipt.write_text(json.dumps({**setup, "shipping_app_id": False}), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Setup must use the same payload"):
+                check_artifact(folder, metadata["version"], metadata["commit"])
+            setup_receipt.write_text(json.dumps(setup), encoding="utf-8")
             for missing_legacy_evidence in ({"legacy_upgrade_rollback": "not_run"}, {"legacy_driver": "none"}):
                 with self.subTest(evidence=missing_legacy_evidence):
                     receipt.write_text(json.dumps({**smoke, **missing_legacy_evidence}), encoding="utf-8")
                     with self.assertRaisesRegex(ValueError, "upgrade and rollback"):
                         check_artifact(folder, metadata["version"], metadata["commit"])
-            for missing_desktop_evidence in ("visibleWindow", "loopbackPortClosed"):
+            for missing_desktop_evidence in ({"visibleWindow": False}, {"loopbackPortClosed": False},
+                                             {"windowKind": "browser"}, {"review": {"savedOnlySelected": True}}):
                 with self.subTest(evidence=missing_desktop_evidence):
-                    receipt.write_text(json.dumps({**smoke, "desktop": {**desktop, missing_desktop_evidence: False}}),
+                    receipt.write_text(json.dumps({**smoke, "desktop": {**desktop, **missing_desktop_evidence}}),
                                        encoding="utf-8")
                     with self.assertRaisesRegex(ValueError, "desktop checks"):
                         check_artifact(folder, metadata["version"], metadata["commit"])

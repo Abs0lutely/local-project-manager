@@ -72,7 +72,7 @@ def read_process(command, *, cancel=None, timeout, input=None, **options):
     """Capture output and stop only the read-only helper started by this call."""
     if cancel is None:
         return subprocess.run(command, input=input, capture_output=True, timeout=timeout, **options)
-    deadline = monotonic() + timeout
+    deadline = monotonic() + timeout if timeout is not None else None
     with ExitStack() as stack:
         stdin = subprocess.DEVNULL
         if input is not None:
@@ -85,7 +85,7 @@ def read_process(command, *, cancel=None, timeout, input=None, **options):
         try:
             while True:
                 check_canceled(cancel)
-                remaining = deadline - monotonic()
+                remaining = deadline - monotonic() if deadline is not None else 0.1
                 if remaining <= 0:
                     raise subprocess.TimeoutExpired(command, timeout)
                 try:

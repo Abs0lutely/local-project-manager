@@ -14,7 +14,7 @@ from local_project_manager import discovery, recognition, windows_sources
 from local_project_manager.catalog import Candidate, io_path, normalize, path_key
 
 ENVIRONMENT_MARKERS = {"conda-meta", "pyvenv.cfg"}
-RECOGNITION_VERSION = 2
+RECOGNITION_VERSION = 4
 COMPONENT_DIRS = {
     "plugins", "extensions", "resources", "app.asar.unpacked", "runtime", "runtimes", "backup", "cache", "caches",
     "node_cache", "_npx", "pkgs", "usr", "mingw64", "mingw32", "jbr", "lib", "lib64", "site-packages", "_internal",
@@ -83,6 +83,7 @@ class GroupedScan:
     deliveries: dict[str, tuple[str, tuple[str, ...]]] = field(default_factory=dict)
     maintenance: dict[str, list[dict]] = field(default_factory=dict)
     references: list[dict] = field(default_factory=list)
+    restricted_owners: dict[str, set[str]] = field(default_factory=dict)
 
     def recognition(self, *, detailed_coverage=True):
         keys = {group.key for group in self.groups}
@@ -126,11 +127,27 @@ def environment_at(path: Path) -> bool:
     return False
 
 
-def embedded_environment(path: Path) -> bool:
-    def runtime(directory):
-        return io_path(directory / "python.exe").is_file() and io_path(directory / "Lib").is_dir()
+def embedded_environment(path: Path, names=()) -> bool:
+    def plain(path, check):
+        try:
+            info = io_path(path).lstat()
+        except OSError:
+            return False
+        return check(info.st_mode) and not discovery.is_link_info(info)
 
-    return runtime(path) or (runtime(path / "python") and io_path(path / "scripts").is_dir())
+    def runtime(directory):
+        return plain(directory / "python.exe", stat.S_ISREG) and plain(directory / "Lib", stat.S_ISDIR)
+
+    if runtime(path) or (plain(path / "python", stat.S_ISDIR) and runtime(path / "python")
+                         and plain(path / "scripts", stat.S_ISDIR)):
+        return True
+    if not plain(path / "python.exe", stat.S_ISREG):
+        return False
+    for name in names:
+        if (match := re.fullmatch(r"(python\d+)\._pth", name)) and plain(path / name, stat.S_ISREG):
+            if plain(path / (match[1] + ".dll"), stat.S_ISREG):
+                return True
+    return False
 
 
 def model_directory(path: Path) -> bool:
@@ -257,7 +274,20 @@ def recognize(roots, raw, *, cancel=None, windows=None, profile="all") -> Groupe
     available = [(path, depth) for path, depth in roots if path_key(path) in raw.roots_read]
     if not available:
         return result
-    observations = sorted(raw.observations.values(), key=lambda item: (len(Path(item.path).parts), path_key(item.path)))
+    observed = dict(raw.observations)
+    scanned_roots = [Path(path_key(root)) for root, _ in available]
+    chapters = {}
+    for item in observed.values():
+        if item.lesson_material:
+            path = Path(item.path)
+            if any(Path(path_key(path.parent)).is_relative_to(root) for root in scanned_roots):
+                chapters.setdefault(str(path.parent), set()).add(path_key(path))
+    course_roots = {path_key(path): members for path, members in chapters.items() if len(members) >= 2}
+    for path in chapters:
+        key = path_key(path)
+        if key in course_roots and key not in observed:
+            observed[key] = discovery.DirectoryObservation(path, frozenset(), (), (), False, (), (), False)
+    observations = sorted(observed.values(), key=lambda item: (len(Path(item.path).parts), path_key(item.path)))
     links = [app.path for item in observations for app in item.apps if Path(app.path).suffix.casefold() == ".lnk"]
     if windows:
         sources = windows(available)
@@ -275,7 +305,17 @@ def recognize(roots, raw, *, cancel=None, windows=None, profile="all") -> Groupe
     owners = {}
     groups = {}
     confined = {}
-    observed = {path_key(item.path): item for item in observations}
+    runtime_projects = set()
+    recognized_courses = result.restricted_owners
+
+    def owner_of(path, *, entry=None):
+        group = nearest_owner(path, owners)
+        if group and group.key in recognized_courses:
+            parts = Path(path_key(entry or path)).relative_to(group.key).parts
+            if parts and path_key(Path(group.key) / parts[0]) not in recognized_courses[group.key]:
+                return None
+        return group
+
     def blocked(path):
         return any(part in raw.coverage and raw.coverage[part].status in ("link", "failed", "missing", "offline")
                    for part in ancestors(path))
@@ -342,6 +382,26 @@ def recognize(roots, raw, *, cancel=None, windows=None, profile="all") -> Groupe
             note.signals[signal] for signal in signals if signal in note.signals
         )) if note else ())
 
+    installers = set()
+    if os.name == "nt" and profile != "archives":
+        exes = {path for path in [*(item.target for item in sources.installed),
+                                  *(link.target for link in sources.shortcuts)]
+                if Path(path).suffix.casefold() == ".exe" and not blocked(path)}
+        for item in observations:
+            if canceled():
+                return GroupedScan(raw)
+            if item.names & ENVIRONMENT_MARKERS or any(part in confined for part in ancestors(item.path)):
+                continue
+            exes.update(app.path for app in item.apps if Path(app.path).suffix.casefold() == ".exe"
+                        and (profile != "projects" or discovery.portable_match(Path(app.path))))
+        try:
+            metadata = windows_sources.version_fields(sorted(exes), cancel=cancel)
+        except CancelledError:
+            raw.canceled = True
+            return GroupedScan(raw)
+        installers.update(path_key(path) for path, info in metadata.items()
+                          if re.search(r"\b(?:setup|installer)\Z", (info.get("description") or "").strip(), re.I))
+
     for item in sorted(sources.installed, key=lambda item: (path_key(item.path), not bool(item.target), item.name.casefold())):
         if canceled():
             return GroupedScan(raw)
@@ -351,12 +411,14 @@ def recognize(roots, raw, *, cancel=None, windows=None, profile="all") -> Groupe
         if path.name.casefold() in {"program files", "program files (x86)", "programdata", "windows", "appdata"}:
             continue
         localized = raw.observations.get(path_key(item.path))
-        target = item.target if item.target and not blocked(item.target) and discovery.executable_candidate(Path(item.target)) else ""
+        target = (item.target if item.target and path_key(item.target) not in installers
+                  and not blocked(item.target) and discovery.executable_candidate(Path(item.target)) else "")
         has_shortcut = target and any(path_key(link.target) == path_key(target) for link in sources.shortcuts)
         if target and not has_shortcut and not discovery.portable_match(Path(target)):
             target = ""
         if not target and localized:
-            names = [app for app in localized.apps if Path(app.path).suffix.casefold() == ".exe"
+            names = [app for app in localized.apps if path_key(app.path) not in installers
+                     and Path(app.path).suffix.casefold() == ".exe"
                      and Path(app.path).stem.casefold() not in SUPPORT_TOOLS]
             primary = next((app for app in names if discovery.portable_match(Path(app.path))), None)
             if primary or len(names) == 1:
@@ -374,7 +436,7 @@ def recognize(roots, raw, *, cancel=None, windows=None, profile="all") -> Groupe
         key = path_key(item.path)
         note = notes.get(key) or recognition.Notes()
         existing = owners.get(key)
-        up = nearest_owner(str(folder.parent), owners) if folder.parent != folder else None
+        up = owner_of(str(folder.parent), entry=item.path) if folder.parent != folder else None
         private = False
         if up:
             parts = Path(key).relative_to(up.key).parts
@@ -382,7 +444,7 @@ def recognize(roots, raw, *, cancel=None, windows=None, profile="all") -> Groupe
         in_environment = bool(item.names & ENVIRONMENT_MARKERS)
         scripts, bundled_runtime = launch_scripts(item, blocked) if item.scripts and (not private or item.git) else ([], False)
         embedded = (not (item.git or item.markers or scripts) and bool(item.names & {"python", "python.exe"})
-                    and embedded_environment(folder))
+                    and embedded_environment(folder, item.names))
         if (in_environment or embedded) and not existing:
             markers = ", ".join(sorted(item.names & ENVIRONMENT_MARKERS)) or "本机 Python 与脚本环境"
             confined[key] = "开发环境"
@@ -395,13 +457,14 @@ def recognize(roots, raw, *, cancel=None, windows=None, profile="all") -> Groupe
         python_entry = next((entry for entry in ENTRY_NAMES if entry in item.names), None)
         standalone_service = service_entry(item)
         possible_tool = up and python_entry == "webui.py" and not private
-        programs = [app for app in item.apps if Path(app.path).suffix.casefold() != ".lnk"
+        programs = [app for app in item.apps if path_key(app.path) not in installers
+                    and Path(app.path).suffix.casefold() != ".lnk"
                     and Path(app.path).stem.casefold() not in SUPPORT_TOOLS]
         named = next((app for app in programs if discovery.portable_match(Path(app.path))), None)
         git_install = {"git-bash.exe", "cmd", "usr"} <= item.names
         android_sdk = {"adb.exe", "fastboot.exe", "source.properties"} <= item.names
         has_uninstaller = any(val.startswith(("unins", "uninstall")) and val.endswith(".exe") for val in item.names)
-        third_party = bool(scripts and note.has("repacker", "ready") and not note.has("self_deployed"))
+        third_party = bool((scripts or named) and note.has("repacker", "ready") and not note.has("self_deployed"))
         suite = bool(scripts and note.has("suite") and not note.has("self_deployed")
                      and has_branches(folder, lambda child: service_entry(child) or bool(child.readmes and child.scripts)))
         standalone = independent_tool(folder, observed) if not up and note.has("standalone_tool") else None
@@ -435,11 +498,19 @@ def recognize(roots, raw, *, cancel=None, windows=None, profile="all") -> Groupe
             if item.git:
                 reason += " · 含 Git 源码"
             group = register(item.path, name, "package", reason, Candidate(item.path, "project", name),
-                             parent=up, owner=True, launchers=scripts)
+                             parent=up, owner=True, launchers=scripts or [executable(named)])
             delivery(group, "third_party_package" if third_party else "configured_suite", note,
                      ("repacker", "ready") if third_party else ("suite",))
-        elif not up and note.has("course") and not own_entry and has_branches(folder, lambda child: bool(child.markers)):
-            group = register(item.path, name, "folder", "课程说明及多个章节的配套清单",
+        elif not up and not own_entry and (
+            (key in course_roots and not item.git and not item.markers)
+            or (note.has("course") and has_branches(folder, lambda child: bool(child.markers)))
+        ):
+            if key in course_roots:
+                recognized_courses[key] = course_roots[key]
+                reason = "多个章节重复出现课堂资料和配套练习"
+            else:
+                reason = "课程说明及多个章节的配套清单"
+            group = register(item.path, name, "folder", reason,
                              Candidate(item.path, "folder", name), owner=True)
             delivery(group, "learning_collection", note, ("course",))
         elif item.git and (not private or up is None or own_entry):
@@ -448,7 +519,7 @@ def recognize(roots, raw, *, cancel=None, windows=None, profile="all") -> Groupe
                              parent=up, owner=True, launchers=scripts)
             if note.has("self_deployed") and not note.has("repacker", "ready"):
                 delivery(group, "self_deployed", note, ("self_deployed",))
-        elif standalone:
+        elif standalone and path_key(standalone.path) not in installers:
             group = register(item.path, name, "tool", "独立命令行分发说明及可用入口", standalone,
                              owner=True, launchers=[executable(standalone)])
             delivery(group, "standalone_tool", note, ("standalone_tool",))
@@ -464,12 +535,12 @@ def recognize(roots, raw, *, cancel=None, windows=None, profile="all") -> Groupe
                               (item.markers and (not up or up.kind in {"git", "project", "package"}))):
             reason = ("本机启动脚本" if scripts else "README 和服务入口" if standalone_service else
                       "子工具 WebUI 线索" if possible_tool else "项目清单 · " + ", ".join(item.markers))
-            kind = "package" if scripts and bundled_runtime and not note.has("self_deployed") else "project"
-            if kind == "package":
+            if scripts and bundled_runtime and not note.has("self_deployed"):
+                runtime_projects.add(key)
                 reason += " · 使用内置运行时，分发来源未核实"
             if note.has("self_deployed", "repacker", "ready"):
                 reason += " · 自行部署与分发说明冲突"
-            group = register(item.path, name, kind, reason, Candidate(item.path, "project", name), parent=up,
+            group = register(item.path, name, "project", reason, Candidate(item.path, "project", name), parent=up,
                              owner=True, uncertain=bool(possible_tool and not scripts and not standalone_service), launchers=scripts)
             if note.has("self_deployed") and not note.has("repacker", "ready"):
                 delivery(group, "self_deployed", note, ("self_deployed",))
@@ -499,7 +570,7 @@ def recognize(roots, raw, *, cancel=None, windows=None, profile="all") -> Groupe
     for item in observations:
         if canceled():
             return GroupedScan(raw)
-        home = nearest_owner(item.path, owners)
+        home = owner_of(item.path)
         is_environment = bool(item.names & ENVIRONMENT_MARKERS)
         for app in item.apps:
             if canceled():
@@ -508,7 +579,9 @@ def recognize(roots, raw, *, cancel=None, windows=None, profile="all") -> Groupe
                 continue
             if path_key(item.path) in confined:
                 continue
-            if home:
+            if path_key(app.path) in installers:
+                excluded(app.path, "可执行文件的版本说明标为安装程序", home)
+            elif home:
                 excluded(app.path, "随所属软件提供的程序", home)
             elif not is_environment and not any(part in confined for part in ancestors(app.path)):
                 suffix = Path(app.path).suffix.casefold()
@@ -524,10 +597,10 @@ def recognize(roots, raw, *, cancel=None, windows=None, profile="all") -> Groupe
         if blocked(link.target):
             continue
         target = path_key(link.target)
-        group = groups.get(target) or nearest_owner(link.target, owners)
+        group = groups.get(target) or owner_of(link.target)
         if Path(link.target).suffix.casefold() not in discovery.APP_SUFFIXES + discovery.SCRIPT_SUFFIXES:
             continue
-        if (discovery.maintenance_role(link.target) or discovery.maintenance_role(link.path)
+        if (target in installers or discovery.maintenance_role(link.target) or discovery.maintenance_role(link.path)
                 or Path(link.target).suffix.casefold() in discovery.APP_SUFFIXES and not discovery.executable_candidate(Path(link.target))
                 or not discovery.executable_candidate(Path(link.path))
                 or any(word in Path(link.path).stem for word in ("卸载", "安装程序"))):
@@ -559,7 +632,7 @@ def recognize(roots, raw, *, cancel=None, windows=None, profile="all") -> Groupe
             return GroupedScan(raw)
         if blocked(path):
             continue
-        group = groups.get(path_key(path)) or nearest_owner(path, owners)
+        group = groups.get(path_key(path)) or owner_of(path)
         if group and not any(path_key(member.path) == path_key(path) for member in group.members):
             group.members.append(Evidence(path, "当前 PATH 指向的程序", commands))
         elif not group:
@@ -574,9 +647,12 @@ def recognize(roots, raw, *, cancel=None, windows=None, profile="all") -> Groupe
             archive_collection = not (item.apps or item.scripts or item.git or item.markers or item.configs or item.model_files)
             if profile != "archives" and not archive_collection:
                 continue
-            owner = nearest_owner(item.path, owners)
+            owner = owner_of(item.path)
             private = owner and any(part in COMPONENT_DIRS for part in Path(path_key(item.path)).relative_to(owner.key).parts)
             for path in item.archives:
+                if profile != "archives" and owner and owner.key in recognized_courses:
+                    excluded(path, "课程配套归档，可在学习资料集合中查看", owner)
+                    continue
                 name = Path(path).name
                 embedded_zip = name.casefold() == "base_library.zip" and any(re.fullmatch(r"python\d*\.dll", part) for part in item.names)
                 if private or (owner and embedded_zip):
@@ -592,7 +668,8 @@ def recognize(roots, raw, *, cancel=None, windows=None, profile="all") -> Groupe
     for key, issue in raw.coverage.items():
         if issue.status == "excluded" and key not in reported_exclusions:
             excluded(issue.path, issue.reason)
-    result.groups = [group for group in groups.values() if profile == "all" or group.kind in kinds[profile]]
+    result.groups = [group for group in groups.values() if profile == "all" or group.kind in kinds[profile]
+                     or (profile == "apps" and group.key in runtime_projects)]
     if profile == "projects":
         result.groups.extend(group for group in groups.values()
                              if result.deliveries.get(group.key, (None, ()))[0] == "learning_collection")
@@ -610,7 +687,11 @@ def recognize(roots, raw, *, cancel=None, windows=None, profile="all") -> Groupe
     for item in observations:
         if canceled():
             return GroupedScan(raw)
-        owner = nearest_owner(item.path, owners)
+        owner = owner_of(item.path)
+        if not owner:
+            for path in item.maintenance_files:
+                if not blocked(path) and discovery.maintenance_role(path) == "install":
+                    excluded(path, "文件名标明是安装程序")
         if not owner or owner.key not in visible or any(part in confined for part in ancestors(item.path)):
             continue
         entries = result.maintenance.setdefault(owner.key, [])
@@ -624,7 +705,7 @@ def recognize(roots, raw, *, cancel=None, windows=None, profile="all") -> Groupe
             consumers = references.setdefault(path_key(path), (path, role, {}))[2]
             consumers.setdefault(owner.key, set()).add(config)
     for _, (path, role, consumers) in sorted(references.items()):
-        owner = nearest_owner(path, owners)
+        owner = owner_of(path)
         result.references.append({
             "path": path, "role": role, "owner": owner.key if owner and owner.key in visible else None,
             "consumers": sorted(consumers), "shared": len(consumers) > 1,

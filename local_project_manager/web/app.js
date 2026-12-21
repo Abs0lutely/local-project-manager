@@ -12,7 +12,15 @@
   const expanded = new Set();
   const ignored = new Set();
   const reviewSelection = new Set();
-  const reviewPageSize = 25;
+  const reviewManualExclusions = new Set();
+  let reviewEntries = [];
+  let reviewMatches = [];
+  let reviewVisibleRows = [];
+  let reviewNames = new Map();
+  let reviewActive = null;
+  let reviewSearchTimer;
+  let reviewFilterPending = false;
+  let reviewSaving = false;
   let reviewPage = 0;
   let reviewToken = null;
   let pausedReview = null;
@@ -86,6 +94,7 @@
   }
 
   function changeView(next, drive = locationFilter) {
+    if (!get("review-dialog").hidden) pauseReview();
     view = next;
     locationFilter = drive;
     page = 0;
@@ -95,7 +104,7 @@
 
   function renderNavigation(library) {
     for (const node of get("views").querySelectorAll("[data-view]")) {
-      node.setAttribute("aria-pressed", String(node.dataset.view === view && !locationFilter));
+      node.setAttribute("aria-pressed", String(get("review-dialog").hidden && node.dataset.view === view && !locationFilter));
     }
     const drives = library.drives;
     get("locations").parentElement.hidden = drives.length === 0;
@@ -899,7 +908,7 @@
   function openScan() {
     get("scan-error").textContent = "";
     if (scanState.phase === "review") {
-      if (!get("review-dialog").open) renderReview();
+      if (get("review-dialog").hidden) renderReview();
       return;
     }
     renderRoots();
@@ -962,10 +971,10 @@
     }
   }
 
-  async function startScan(paths, organize = false) {
+  async function startScan(paths, organize = false, droppedRoot) {
     get("scan-error").textContent = "";
     try {
-      updateScan(await api("scan/start", {paths, organize, profile: get("scan-profile").value}));
+      updateScan(await api("scan/start", {paths, organize, droppedRoot, profile: get("scan-profile").value}));
       renderRoots();
       await pollScan();
     } catch (error) {
@@ -973,60 +982,108 @@
     }
   }
 
+  function showReviewWorkspace(show) {
+    get("review-dialog").hidden = !show;
+    for (const id of ["catalog-topbar", "categories", "catalog-workspace"]) get(id).hidden = show;
+    get("discoveries").setAttribute("aria-pressed", String(show));
+    for (const node of get("views").querySelectorAll("[data-view]")) {
+      node.setAttribute("aria-pressed", String(!show && node.dataset.view === view && !locationFilter));
+    }
+    if (show && get("scan-dialog").open) get("scan-dialog").close();
+  }
+
+  function reviewDrive(path) {
+    return path.match(/^[a-z]:|^\\\\[^\\]+\\[^\\]+/i)?.[0].toUpperCase() ?? "";
+  }
+
+  function setReviewOptions(control, options, label) {
+    const selected = control.value;
+    control.replaceChildren(new Option(label, "all"), ...options);
+    if ([...control.options].some((option) => option.value === selected)) control.value = selected;
+  }
+
+  function reviewCanRecommend(item) {
+    return !item.uncertain && !item.blocked && !ignored.has(item.index) &&
+      !reviewSelection.has(item.index) && !reviewManualExclusions.has(item.index);
+  }
+
   function renderReview() {
-    if (reviewToken !== scanState.preview) {
+    clearTimeout(reviewSearchTimer);
+    reviewFilterPending = false;
+    const newPreview = reviewToken !== scanState.preview;
+    if (newPreview) {
       reviewToken = scanState.preview;
       reviewPage = 0;
+      reviewActive = null;
       exclusionPage = 1;
       reviewSelection.clear();
+      reviewManualExclusions.clear();
       ignored.clear();
       if (!scanState.batchSaved) {
-        get("review-query").value = "";
-        get("exclusion-query").value = "";
+        for (const id of ["review-query", "exclusion-query"]) get(id).value = "";
+        for (const id of ["review-filter", "review-kind", "review-location"]) get(id).value = "all";
+      } else if (["selected", "kept"].includes(get("review-filter").value)) {
+        get("review-filter").value = "all";
       }
+      reviewNames = new Map([...data.items, ...scanState.candidates].map((item) => [item.key, item.name]));
+      reviewEntries = scanState.candidates.map((item) => {
+        const drive = reviewDrive(item.path);
+        const search = [item.name, item.path, item.evidence, item.blocked, reviewNames.get(item.parent)]
+          .join(" ").toLocaleLowerCase();
+        return {item, drive, search};
+      }).sort(({item: a}, {item: b}) => Number(b.uncertain) - Number(a.uncertain)
+        || (reviewNames.get(a.parent) ?? "").localeCompare(reviewNames.get(b.parent) ?? "") || a.name.localeCompare(b.name));
+      const kinds = [...new Set(reviewEntries.map(({item}) => item.kind))];
+      setReviewOptions(get("review-kind"), kinds.map((kind) => new Option(data.kinds[kind] ?? kind, kind)), "全部类型");
+      const drives = [...new Set(reviewEntries.map(({drive}) => drive).filter(Boolean))].sort();
+      setReviewOptions(get("review-location"), drives.map((drive) => new Option(drive, drive)), "所有盘符");
+      get("review-title").textContent = scanState.organize ? "旧台账整理" : "发现中心";
+      get("review-error").textContent = "";
+      renderReviewNotes();
     }
-    get("review-title").textContent = scanState.organize ? "旧台账整理" : "发现中心";
     const words = get("review-query").value.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
-    const names = new Map([...data.items, ...scanState.candidates].map((item) => [item.key, item.name]));
-    const ordered = scanState.candidates.filter((item) => {
-      const text = [item.name, item.path, item.evidence, item.blocked, names.get(item.parent)].join(" ").toLocaleLowerCase();
-      return words.every((word) => text.includes(word));
-    }).sort((a, b) => Number(b.uncertain) - Number(a.uncertain)
-      || (names.get(a.parent) ?? "").localeCompare(names.get(b.parent) ?? "") || a.name.localeCompare(b.name));
-    const pages = Math.max(1, Math.ceil(ordered.length / reviewPageSize));
-    reviewPage = Math.min(reviewPage, pages - 1);
-    get("review-page").textContent = `${reviewPage + 1} / ${pages} · ${ordered.length} 条匹配`;
+    const filter = get("review-filter").value;
+    const drive = get("review-location").value;
+    const kind = get("review-kind").value;
+    reviewMatches = reviewEntries.filter(({item, drive: location, search}) =>
+      (drive === "all" || location === drive) && (kind === "all" || item.kind === kind) &&
+      (filter === "all" || filter === "recommended" && !item.uncertain && !item.blocked && !ignored.has(item.index)
+        || filter === "uncertain" && item.uncertain || filter === "selected" && reviewSelection.has(item.index)
+        || filter === "kept" && ignored.has(item.index)) && words.every((word) => search.includes(word))
+    ).map(({item}) => item);
+    const size = Number(get("review-size").value);
+    const pages = Math.max(1, Math.ceil(reviewMatches.length / size));
+    reviewPage = Math.max(0, Math.min(reviewPage, pages - 1));
+    reviewVisibleRows = reviewMatches.slice(reviewPage * size, (reviewPage + 1) * size);
+    get("review-page").textContent = (reviewPage + 1) + " / " + pages + " · " + reviewMatches.length + " 条匹配";
+    get("review-jump").max = pages;
+    get("review-jump").value = reviewPage + 1;
     get("review-prev").disabled = reviewPage === 0;
     get("review-next").disabled = reviewPage >= pages - 1;
-    const deliveries = {installed: "系统安装", official_portable: "官方便携版", third_party_package: "第三方预配置",
-      configured_suite: "统一配置的合集", self_deployed: "源码自行部署", standalone_tool: "独立工具",
-      learning_collection: "学习资料集合", unknown: "交付来源未核实"};
-    const roles = {update: "更新", uninstall: "卸载", repair: "修复", maintenance: "维护", install: "安装", diagnostic: "诊断"};
-    const referencesByGroup = new Map();
-    for (const ref of scanState.recognition?.references ?? []) {
-      for (const key of new Set([ref.owner, ...ref.consumers])) {
-        if (key) {
-          if (!referencesByGroup.has(key)) referencesByGroup.set(key, []);
-          referencesByGroup.get(key).push(ref);
-        }
-      }
-    }
+    get("review-empty").hidden = Boolean(reviewVisibleRows.length);
     const rows = document.createDocumentFragment();
-    for (const item of ordered.slice(reviewPage * reviewPageSize, (reviewPage + 1) * reviewPageSize)) {
+    for (const item of reviewVisibleRows) {
       const row = element("tr");
       row.dataset.uncertain = item.uncertain;
+      row.dataset.index = item.index;
       const check = element("input");
       check.type = "checkbox";
       check.value = item.index;
       check.checked = reviewSelection.has(item.index);
       check.disabled = Boolean(item.blocked) || ignored.has(item.index);
-      check.setAttribute("aria-label", `登记 ${item.name}`);
+      check.setAttribute("aria-label", "登记 " + item.name);
       check.addEventListener("change", () => {
-        if (check.checked) reviewSelection.add(item.index);
-        else reviewSelection.delete(item.index);
-        updateReviewCount();
+        if (check.checked) {
+          reviewSelection.add(item.index);
+          reviewManualExclusions.delete(item.index);
+        } else {
+          reviewSelection.delete(item.index);
+          reviewManualExclusions.add(item.index);
+        }
+        if (filter === "selected") renderReview();
+        else updateReviewCount();
       });
-      const actions = element("div", null, "item-line");
+      const actions = element("div", null, "review-actions");
       actions.append(check);
       if (!item.blocked) {
         const label = item.update ? "保留当前判断" : scanState.organize ? "保留独立" : "忽略";
@@ -1041,72 +1098,118 @@
             check.checked = false;
             check.disabled = true;
           }
-          updateReviewCount();
-        });
+          if (filter !== "all" && filter !== "uncertain") renderReview();
+          else updateReviewCount();
+        }, "review-keep");
         actions.append(ignore);
       }
       cell(row, actions);
-      const name = element("div", item.name);
-      if (names.has(item.parent)) name.append(element("div", names.get(item.parent), "group-parent"));
-      cell(row, name);
-      cell(row, kindBadge(item.kind));
-      const evidence = element("div", null, "review-evidence");
-      const label = {group: "归组", merge: "合并位置", hide: "移出台账", update: "更新分组", review: "待核对"};
-      evidence.append(element("span", [label[item.action] ?? (item.update ? "复扫更新" : null), item.evidence]
-        .filter(Boolean).join(" · ")));
-      if (item.blocked && item.blocked !== item.evidence) {
-        evidence.append(element("div", item.blocked, "item-line"));
-      }
-      if (item.canUnignore) {
-        evidence.append(button("解除旧忽略并重新扫描", async () => {
-          if (await inventoryAction("unignore", {key: item.path})) await finishReview("discard");
-        }));
-      }
-      if (item.requires) {
-        evidence.append(element("div", `同时确认父项 ${names.get(item.requires) ?? item.requires}`, "item-line"));
-      }
-      if (item.review.length) {
-        const fieldLabels = {reason: "识别依据", publisher: "发布者", launchers: "入口",
-          members: "成员", directory_owner: "目录归属", owner: "所属分组", hidden: "台账可见性"};
-        const records = item.review.map((record) => {
-          const {kind, parent, ...other} = record.fields;
-          const description = [
-            kind && `类型 ${data.kinds[kind.before] ?? kind.before} → ${data.kinds[kind.after] ?? kind.after}`,
-            parent && `父项 ${names.get(parent.before) ?? parent.before ?? "无"} → ${names.get(parent.after) ?? parent.after ?? "无"}`,
-            ...Object.keys(other).map((field) => fieldLabels[field] ?? field),
-          ].filter(Boolean).join("、");
-          const detail = section(`#${record.id} ${record.name} · ${record.outcome}`, [
-            element("div", `原位置 ${record.path}`, "item-line"),
-          ]);
-          if (record.destination) detail.append(element("div", `去向 ${record.destination}`, "item-line"));
-          if (description) detail.append(element("div", `影响 ${description}`, "item-line"));
-          return detail;
-        });
-        evidence.append(section(`核对 ${records.length} 个旧编号`, records));
-      }
-      const contained = [...item.members, ...item.launchers].map((member) =>
-        element("div", [member.name || member.label, member.path, member.reason].filter(Boolean).join(" · "), "item-line"));
-      if (contained.length) evidence.append(section(`${contained.length} 个成员或入口`, contained));
-      const recognition = scanState.recognition?.objects[item.key];
-      if (recognition) {
-        evidence.append(element("div", deliveries[recognition.delivery] ?? recognition.delivery, "item-line"));
-        const details = [
-          ...recognition.deliveryEvidence.map((path) => element("div", path, "item-line")),
-          ...recognition.entries.filter((entry) => entry.role !== "daily").map((entry) =>
-            element("div", [roles[entry.role] ?? entry.role, entry.path, entry.reason].join(" · "), "item-line")),
-          ...(referencesByGroup.get(item.key) ?? []).map((ref) => element("div",
-            [ref.shared ? "共享引用" : "资源引用", ref.path, ref.consumers.map((key) => names.get(key) ?? key).join("、")]
-              .join(" · "), "item-line")),
-        ];
-        if (details.length) evidence.append(section("交付、维护入口与引用依据", details));
-      }
-      if (item.canonical) evidence.append(element("div", "合并到 " + item.canonical, "group-parent"));
-      cell(row, evidence);
-      cell(row, item.path);
+      const name = button(item.name, () => focusReview(item), "review-name");
+      name.setAttribute("aria-pressed", "false");
+      const details = element("div");
+      details.append(name, element("p", item.path, "review-row-path"));
+      cell(row, details);
+      const status = element("div", item.blocked ? "受保护" : item.uncertain ? "需核对" : "推荐", "review-row-status");
+      status.append(kindBadge(item.kind));
+      cell(row, status);
       rows.append(row);
     }
     get("candidates").replaceChildren(rows);
-    get("review-error").textContent = "";
+    focusReview(reviewVisibleRows.find((item) => item.index === reviewActive) ?? reviewVisibleRows[0]);
+    updateReviewCount();
+    showReviewWorkspace(true);
+    if (newPreview && get("review-excluded").open && scanState.excludedCount) void renderExclusions();
+  }
+
+  function focusReview(item) {
+    reviewActive = item?.index ?? null;
+    for (const row of get("candidates").rows) {
+      const active = Number(row.dataset.index) === reviewActive;
+      row.classList.toggle("review-current", active);
+      row.querySelector(".review-name").setAttribute("aria-pressed", String(active));
+    }
+    const detail = get("review-detail");
+    if (!item) {
+      detail.replaceChildren(element("p", "选择候选后可查看完整路径与识别依据。", "muted"));
+      return;
+    }
+    const heading = element("h2", item.name);
+    const path = element("p", item.path, "path-value review-full-path");
+    const copy = button("复制完整路径", async () => {
+      try {
+        await navigator.clipboard.writeText(item.path);
+        notify("已复制路径。");
+      } catch (error) {
+        showError(error);
+      }
+    });
+    const nodes = [heading, kindBadge(item.kind), element("p", "完整路径", "muted"), path, copy];
+    if (reviewNames.has(item.parent)) nodes.push(element("p", "所属项目 " + reviewNames.get(item.parent), "group-parent"));
+    nodes.push(reviewEvidence(item, reviewNames));
+    detail.replaceChildren(...nodes);
+    detail.scrollTop = 0;
+  }
+
+  function reviewEvidence(item, names) {
+    const deliveries = {installed: "系统安装", official_portable: "官方便携版", third_party_package: "第三方预配置",
+      configured_suite: "统一配置的合集", self_deployed: "源码自行部署", standalone_tool: "独立工具",
+      learning_collection: "学习资料集合", unknown: "交付来源未核实"};
+    const roles = {update: "更新", uninstall: "卸载", repair: "修复", maintenance: "维护", install: "安装", diagnostic: "诊断"};
+    const evidence = element("div", null, "review-evidence");
+    const label = {group: "归组", merge: "合并位置", hide: "移出台账", update: "更新分组", review: "待核对"};
+    evidence.append(element("span", [!item.uncertain && "推荐", label[item.action] ?? (item.update ? "复扫更新" : null), item.evidence]
+      .filter(Boolean).join(" · ")));
+    if (item.blocked && item.blocked !== item.evidence) {
+      evidence.append(element("div", item.blocked, "item-line"));
+    }
+    if (item.canUnignore) {
+      evidence.append(button("解除旧忽略并重新扫描", async () => {
+        if (await inventoryAction("unignore", {key: item.path})) await finishReview("discard");
+      }));
+    }
+    if (item.requires) {
+      evidence.append(element("div", `同时确认父项 ${names.get(item.requires) ?? item.requires}`, "item-line"));
+    }
+    if (item.review.length) {
+      const fieldLabels = {reason: "识别依据", publisher: "发布者", launchers: "入口",
+        members: "成员", directory_owner: "目录归属", owner: "所属分组", hidden: "台账可见性"};
+      const records = item.review.map((record) => {
+        const {kind, parent, ...other} = record.fields;
+        const description = [
+          kind && `类型 ${data.kinds[kind.before] ?? kind.before} → ${data.kinds[kind.after] ?? kind.after}`,
+          parent && `父项 ${names.get(parent.before) ?? parent.before ?? "无"} → ${names.get(parent.after) ?? parent.after ?? "无"}`,
+          ...Object.keys(other).map((field) => fieldLabels[field] ?? field),
+        ].filter(Boolean).join("、");
+        const detail = section(`#${record.id} ${record.name} · ${record.outcome}`, [
+          element("div", `原位置 ${record.path}`, "item-line"),
+        ]);
+        if (record.destination) detail.append(element("div", `去向 ${record.destination}`, "item-line"));
+        if (description) detail.append(element("div", `影响 ${description}`, "item-line"));
+        return detail;
+      });
+      evidence.append(section(`核对 ${records.length} 个旧编号`, records));
+    }
+    const contained = [...item.members, ...item.launchers].map((member) =>
+      element("div", [member.name || member.label, member.path, member.reason].filter(Boolean).join(" · "), "item-line"));
+    if (contained.length) evidence.append(section(`${contained.length} 个成员或入口`, contained));
+    const recognition = scanState.recognition?.objects[item.key];
+    if (recognition) {
+      evidence.append(element("div", deliveries[recognition.delivery] ?? recognition.delivery, "item-line"));
+      const details = [
+        ...recognition.deliveryEvidence.map((path) => element("div", path, "item-line")),
+        ...recognition.entries.filter((entry) => entry.role !== "daily").map((entry) =>
+          element("div", [roles[entry.role] ?? entry.role, entry.path, entry.reason].join(" · "), "item-line")),
+        ...(scanState.recognition?.references ?? []).filter((ref) => ref.owner === item.key || ref.consumers.includes(item.key)).map((ref) => element("div",
+          [ref.shared ? "共享引用" : "资源引用", ref.path, ref.consumers.map((key) => names.get(key) ?? key).join("、")]
+            .join(" · "), "item-line")),
+      ];
+      if (details.length) evidence.append(section("交付、维护入口与引用依据", details));
+    }
+    if (item.canonical) evidence.append(element("div", "合并到 " + item.canonical, "group-parent"));
+    return evidence;
+  }
+
+  function renderReviewNotes() {
     const counts = scanState.recognition?.counts;
     const pending = scanState.candidates.filter((item) => item.uncertain).length;
     get("review-summary").textContent = [
@@ -1123,11 +1226,12 @@
       ambiguous: "多个可能对应位置", rule_review: "识别规则版本已变化"};
     changes.hidden = !scanState.changes.length;
     changes.open = Boolean(scanState.changes.length);
-    changes.querySelector("div").replaceChildren(...scanState.changes.map((item) =>
-      element("div", [status[item.kind], item.before, item.path, ...(item.candidates ?? [])].filter(Boolean).join(" · "), "item-line")));
-    updateReviewCount();
-    if (!get("review-dialog").open) get("review-dialog").showModal();
-    if (get("review-excluded").open && scanState.excludedCount) void renderExclusions();
+    const visibleChanges = scanState.changes.slice(0, 100).map((item) =>
+      element("div", [status[item.kind], item.before, item.path, ...(item.candidates ?? [])].filter(Boolean).join(" · "), "item-line"));
+    if (scanState.changes.length > visibleChanges.length) {
+      visibleChanges.unshift(element("p", "共 " + scanState.changes.length + " 条变化，展示前 100 条。其余候选可在列表搜索。", "muted"));
+    }
+    changes.querySelector("div").replaceChildren(...visibleChanges);
   }
 
   async function renderExclusions() {
@@ -1151,19 +1255,49 @@
     const count = reviewSelection.size;
     const label = scanState.organize ? "确认整理" : count || ignored.size ? "登记所选" : "记录本次扫描";
     const here = get("candidates").querySelectorAll("input:checked").length;
+    const pageRemaining = reviewVisibleRows.filter(reviewCanRecommend).length;
+    const pageHasRecommended = reviewVisibleRows.some((item) => !item.uncertain && !item.blocked && !ignored.has(item.index));
+    const allRemaining = reviewMatches.filter(reviewCanRecommend).length;
+    const select = get("reset-review");
+    select.disabled = reviewFilterPending || !pageRemaining;
+    select.textContent = pageRemaining ? "勾选本页推荐（" + pageRemaining + "）" :
+      pageHasRecommended ? "本页推荐已选完" : "本页无可选推荐";
+    const bulk = get("bulk-review");
+    bulk.disabled = reviewFilterPending || !allRemaining;
+    bulk.textContent = allRemaining ? "勾选筛选内推荐（" + allRemaining + "）" : "筛选内无剩余推荐";
+    const inFilter = reviewMatches.reduce((total, item) => total + Number(reviewSelection.has(item.index)), 0);
     const elsewhere = count - here;
-    get("save-review").textContent = `${label}${count ? `（${count}，其他页 ${elsewhere}）` : ""}${ignored.size ? ` · ${ignored.size} 条保留或忽略` : ""}`;
-    get("save-review").disabled = !count && !ignored.size &&
-      (!scanState.canRecord || scanState.candidates.some((item) => !item.blocked));
+    get("review-selection-summary").textContent = [
+      "已勾选 " + count + " 条",
+      elsewhere ? "其他页 " + elsewhere + " 条" : "",
+      count > inFilter ? "其中 " + (count - inFilter) + " 条不在当前筛选范围" : "",
+      ignored.size ? "保留或忽略 " + ignored.size + " 条" : "",
+    ].filter(Boolean).join(" · ");
+    get("save-review").textContent = label + (count ? "（" + count + "，其他页 " + elsewhere + "）" : "");
+    get("save-review").disabled = reviewFilterPending || reviewSaving || (!count && !ignored.size &&
+      (!scanState.canRecord || scanState.candidates.some((item) => !item.blocked)));
+  }
+
+  function reviewSelectionMask() {
+    const bytes = new Uint8Array(Math.ceil(scanState.candidates.length / 8));
+    for (const index of reviewSelection) bytes[index >> 3] |= 1 << (index & 7);
+    const chunks = [];
+    for (let start = 0; start < bytes.length; start += 4096) {
+      chunks.push(String.fromCharCode(...bytes.subarray(start, start + 4096)));
+    }
+    return btoa(chunks.join(""));
   }
 
   async function finishReview(action) {
+    if (reviewFilterPending || reviewSaving) return;
+    reviewSaving = true;
+    get("review-dialog").inert = true;
     get("review-error").textContent = "";
     get("save-review").disabled = true;
     try {
-      const state = await api(`scan/${action}`, {selected: [...reviewSelection], preview: scanState.preview,
+      const state = await api(`scan/${action}`, {selectedMask: reviewSelectionMask(), preview: scanState.preview,
         ignored: [...ignored], continueReview: true});
-      if (state.phase !== "review") get("review-dialog").close();
+      if (state.phase !== "review") showReviewWorkspace(false);
       updateScan(state);
       if (action === "save") {
         if (get("scan-dialog").open) get("scan-dialog").close();
@@ -1172,6 +1306,9 @@
       }
     } catch (error) {
       showError(error, "review-error");
+    } finally {
+      reviewSaving = false;
+      get("review-dialog").inert = false;
       updateReviewCount();
     }
   }
@@ -1278,7 +1415,34 @@
     closeStorage();
     if (data?.browserFallback) api("detach", {}, {keepalive: true}).catch(() => {});
   });
+  window.addEventListener("lpm-drop", async ({detail: paths}) => {
+    try {
+      const items = await api("action", {action: "inspect-drop", paths});
+      const rows = items.map((item) => {
+        const row = element("div", null, "item-line");
+        const next = button(item.directory ? "扫描预览" : "核对登记", () => {
+          get("organize-tools").close();
+          if (item.directory) {
+            openScan();
+            startScan([], false, item.path);
+          } else {
+            openEditor();
+            get("input-kind").value = "app";
+            get("entry-path").value = item.path;
+            get("entry-name").value = item.name;
+          }
+        });
+        next.disabled = !item.available;
+        row.append(element("span", item.path, "path-value"), next);
+        return row;
+      });
+      openOrganizer("拖入的文件与文件夹", rows);
+    } catch (error) {
+      showError(error);
+    }
+  });
   get("maintain").addEventListener("click", () => {
+    get("active-data-dir").textContent = `当前台账目录 ${data.dataDir ?? ""}`;
     resetMaintenance();
     get("maintenance-dialog").showModal();
   });
@@ -1376,32 +1540,63 @@
     }
   });
   get("candidates").addEventListener("change", updateReviewCount);
-  get("reset-review").addEventListener("click", () => {
-    for (const row of get("candidates").rows) {
-      const checkbox = row.querySelector("input");
-      checkbox.checked = !checkbox.disabled && row.dataset.uncertain === "false";
-      if (checkbox.checked) reviewSelection.add(Number(checkbox.value));
-      else reviewSelection.delete(Number(checkbox.value));
+  function selectRecommendations(items) {
+    for (const item of items) {
+      if (reviewCanRecommend(item)) reviewSelection.add(item.index);
+    }
+    for (const checkbox of get("candidates").querySelectorAll("input")) {
+      checkbox.checked = reviewSelection.has(Number(checkbox.value));
     }
     updateReviewCount();
-  });
+  }
+
+  get("reset-review").addEventListener("click", () => selectRecommendations(reviewVisibleRows));
+  get("bulk-review").addEventListener("click", () => selectRecommendations(reviewMatches));
   get("save-review").addEventListener("click", () => finishReview("save"));
   get("discard-review").addEventListener("click", () => finishReview("discard"));
   const pauseReview = () => {
+    clearTimeout(reviewSearchTimer);
+    reviewFilterPending = false;
     pausedReview = scanState.preview;
-    get("review-dialog").close();
+    showReviewWorkspace(false);
     if (get("scan-dialog").open) get("scan-dialog").close();
   };
   get("pause-review").addEventListener("click", pauseReview);
-  get("review-dialog").addEventListener("cancel", (event) => { event.preventDefault(); pauseReview(); });
+
   get("discoveries").addEventListener("click", () => {
     pausedReview = null;
     if (scanState.phase === "review" || scanState.phase === "empty" && scanState.excludedCount) renderReview();
     else openScan();
   });
-  get("review-query").addEventListener("input", () => { reviewPage = 0; renderReview(); });
+  function resetReviewFilter() {
+    clearTimeout(reviewSearchTimer);
+    reviewPage = 0;
+    get("review-scroll").scrollTop = 0;
+    renderReview();
+  }
+  get("review-query").addEventListener("input", () => {
+    clearTimeout(reviewSearchTimer);
+    reviewFilterPending = true;
+    updateReviewCount();
+    reviewSearchTimer = setTimeout(() => {
+      if (!get("review-dialog").hidden) resetReviewFilter();
+    }, 140);
+  });
+  for (const id of ["review-filter", "review-kind", "review-location", "review-size"]) {
+    get(id).addEventListener("change", resetReviewFilter);
+  }
+  get("review-jump-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    reviewPage = Number(get("review-jump").value) - 1;
+    renderReview();
+    get("review-scroll").scrollTop = 0;
+  });
   for (const [id, delta] of [["review-prev", -1], ["review-next", 1]]) {
-    get(id).addEventListener("click", () => { reviewPage += delta; renderReview(); });
+    get(id).addEventListener("click", () => {
+      reviewPage += delta;
+      renderReview();
+      get("review-scroll").scrollTop = 0;
+    });
   }
   get("review-excluded").addEventListener("toggle", (event) => {
     if (event.currentTarget.open) void renderExclusions();

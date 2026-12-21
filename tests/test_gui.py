@@ -1,3 +1,4 @@
+import base64
 import json
 import subprocess
 import tempfile
@@ -12,12 +13,26 @@ from urllib.request import Request, urlopen
 
 from local_project_manager.catalog import Candidate, Catalog, path_key
 from local_project_manager.discovery import ScanReport
-from local_project_manager.grouping import Evidence, Group, GroupedScan
-from local_project_manager.gui import DesktopServer, serve_desktop
+from local_project_manager.grouping import Evidence, Group, GroupedScan, discover
+from local_project_manager.windows_sources import WindowsSources
+from local_project_manager.gui import DesktopServer, review_selection, serve_desktop
 from local_project_manager.windows_window import wait_for_app_window
 
 
 class DesktopLaunchTests(unittest.TestCase):
+    def test_bulk_selection_mask_is_bounded_to_current_preview(self):
+        self.assertEqual(review_selection({"selectedMask": "AQE="}, 9), {0, 8})
+        self.assertEqual(review_selection({"selected": [0, 8]}, 9), {0, 8})
+        for mask in ("AQU=", "AQ==", "****"):
+            with self.subTest(mask=mask), self.assertRaises(ValueError):
+                review_selection({"selectedMask": mask}, 9)
+
+        size = 250_000
+        encoded = base64.b64encode(b"\xaa" * (size // 8)).decode("ascii")
+        selected = review_selection({"selectedMask": encoded}, size)
+        self.assertEqual(len(selected), size // 2)
+        self.assertEqual((min(selected), max(selected)), (1, size - 1))
+
     def test_tries_alternate_browser_when_first_browser_exits_at_startup(self):
         edge = Mock()
         edge.wait.return_value = 0
@@ -87,6 +102,26 @@ class DesktopTests(unittest.TestCase):
             urlopen(request, timeout=4)
         self.assertEqual(failure.exception.code, 403)
 
+    def test_legacy_review_recommends_clear_groups_only(self):
+        editor = self.documents / "Editor"
+        editor.mkdir()
+        primary = editor / "Editor.exe"
+        primary.touch()
+        self.catalog.add(Candidate(str(primary), "app", "Editor"))
+        changes = [
+            {"action": "hide"}, {"action": "merge"}, {"action": "review", "blocked": "冲突"},
+            {"action": "group", "group": {"uncertain": True}},
+            {"action": "group", "update": True}, {"action": "group", "requires": "parent"},
+        ]
+        result = discover([(str(self.documents), 3)], windows=lambda roots: WindowsSources())
+        preview = self.server.inventory.organize(result)
+        group, = preview["changes"]
+        self.assertEqual(group["action"], "group")
+        preview["changes"].extend({**group, **change} for change in changes)
+        with patch.object(self.server.inventory, "organize", return_value=preview):
+            state, _ = self.server.prepare_review(result, [], True, "all")
+        self.assertEqual([row["index"] for row in state["candidates"] if not row["uncertain"]], [0])
+
     def test_scan_preview_and_edit_shared_catalog(self):
         (self.documents / "Sample.exe").touch()
         (self.documents / "compose.yaml").touch()
@@ -125,6 +160,21 @@ class DesktopTests(unittest.TestCase):
         self.api("action", {"action": "remove", "id": record["id"]})
         self.assertTrue(path.exists())
         self.assertEqual(self.catalog.list(), [])
+
+    def test_dropped_paths_only_preview_and_do_not_change_saved_roots(self):
+        program = self.documents / "Player.exe"
+        program.touch()
+        dropped = self.api("action", {"action": "inspect-drop", "paths": [str(program), str(self.documents)]})
+        self.assertEqual([(row["available"], row["directory"]) for row in dropped], [(True, False), (True, True)])
+        self.assertEqual(self.catalog.list(), [])
+        self.assertEqual(self.catalog.roots(), [])
+        self.api("scan/start", {"paths": [], "droppedRoot": str(self.documents)})
+        deadline = time.monotonic() + 5
+        while self.api("scan")["phase"] == "running" and time.monotonic() < deadline:
+            time.sleep(.03)
+        self.assertEqual(self.api("scan")["phase"], "review")
+        self.assertEqual(self.catalog.list(), [])
+        self.assertEqual(self.catalog.roots(), [])
 
     def test_d08_batch_accepts_only_named_indices_and_refreshes_the_draft(self):
         groups = []

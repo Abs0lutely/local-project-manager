@@ -21,7 +21,7 @@ Windows 11 25H2，`dev/windows11-acceptance`，基线 `6e08533`。D09 已通过�
 
 定向回归 `tests.test_daily tests.test_gui tests.test_maintenance` 共 36 项，35 项通过，1 项因本机创建符号链接所需权限跳过。最后补跑用途确认与两项快捷方式回归，3 项通过。用途回归包含重新索引、确认记录进入备份并从只读副本读取，以及模拟 EXE 产品信息检索。
 
-D10 接续时补跑了不同目录对照。切换首选位置后，默认入口记录为发行甲，固定目录入口记录为发行乙，两个入口收到相同的三个原始参数。此前同目录实测的限制仍见上表。 [补测报告](../build/d10/d09-distinct-cwd/d09-window.json)
+D10 接续时补跑了不同目录对照。切换首选位置后，默认入口记录为发行甲，固定目录入口记录为发行乙，两个入口收到相同的三个原始参数。此前同目录实测的限制仍见上表。 补测报告（原件留在本机）
 
 复现脚本和 Windows 本机产物位于以下位置。脚本使用新建的样本目录，自定义入口只运行记录参数和当前目录的临时 Python 脚本。
 
@@ -35,8 +35,8 @@ node prototype/desktop/d09_acceptance.mjs $fixture
 node prototype/desktop/d09_acceptance.mjs $fixture native
 ~~~
 
-- [普通窗口报告](../build/d09/t07/d09-window.json) · [命中片段与来源](../build/d09/t07/d09-purpose.png) · [位置与工作入口](../build/d09/t07/d09-entries.png)
-- [Tauri 离线报告](../build/d09/t07/d09-native.json) · [Tauri 实际窗口](../build/d09/t07/d09-native.png)
+- 普通窗口报告（原件留在本机） · 命中片段与来源（原件留在本机） · 位置与工作入口（原件留在本机）
+- Tauri 离线报告（原件留在本机） · Tauri 实际窗口（原件留在本机）
 
 ## 后续验证
 

@@ -191,6 +191,7 @@ class GroupedInventoryTests(unittest.TestCase):
             self.file("Projects/Bundle/start.bat", "python main.py")
         else:
             self.file("Projects/Bundle/Child/start.bat", r"runtime\python.exe main.py")
+            self.file("Projects/Bundle/Child/使用说明.md", "第三方整合发布，解压后运行 start.bat。")
         report = discover(roots, windows=lambda _: WindowsSources())
         candidate = next(group for group in report.groups if group.key == child)
         return inventory, prior, candidate, report
@@ -608,7 +609,8 @@ class GroupedInventoryTests(unittest.TestCase):
         groups = {item.name: item for item in report.groups}
         self.assertEqual(groups["checkpoints"].kind, "project")
         self.assertEqual(groups["Shared datasets"].kind, "resource")
-        self.assertEqual(groups["Launcher kit"].kind, "package")
+        self.assertEqual(groups["Launcher kit"].kind, "project")
+        self.assertEqual(report.recognition()["objects"][groups["Launcher kit"].key]["delivery"], "unknown")
         self.assertEqual(groups["Child Tool"].parent, groups["Launcher kit"].key)
         self.assertNotIn("notebook", groups)
 

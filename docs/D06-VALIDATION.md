@@ -1,6 +1,6 @@
 # D06 独立桌面原型验证
 
-原型在 Windows 11 25H2（26200.9974，x64）实测通过用途搜索、详情、扫描与空间预览、取消及窗口关闭。机器为 Ryzen 9 7940HX，使用同一块 E 盘。Rust 1.100.1、Tauri 2.13.1、TypeScript 5.9.3、Python 3.10.10，机器上安装了 WebView2 159.0.4402.55。已通过复审，Tauri 保持候选。首次使用新配置与复用配置的统一对照、真实冷启动、安装体积、缺少 WebView2，以及物理 I/O 仍待验证。
+原型在 Windows 11 25H2（26200.9974，x64）实测通过用途搜索、详情、扫描与空间预览、取消及窗口关闭。对照在同一台测试设备和同一块存储卷上完成。Rust 1.100.1、Tauri 2.13.1、TypeScript 5.9.3、Python 3.10.10，机器上安装了 WebView2 159.0.4402.55。已通过复审，Tauri 保持候选。首次使用新配置与复用配置的统一对照、真实冷启动、安装体积、缺少 WebView2，以及物理 I/O 仍待验证。
 
 ## 运行方式
 
@@ -27,7 +27,7 @@ Rust 通过标准输入输出管道向会话自己的 Python 进程发请求。�
 
 第一轮曾出现一次在 10 秒后才完成进程与监听的综合确认。最终版把私有 WebView 也纳入窗口会话的 Job Object，并独立计量进程退出及监听确认。任务中关窗的相对时刻由可控检查点确定。读盘停止的证据来自核心进程退出和检查点停止，物理磁盘 I/O 尚未用 ETW 验证。
 
-本机截图和报告存于 `build/d06/evidence`。 [150% 半屏截图](../build/d06/evidence/split-150-percent.png) · [原型窗口](../build/d06/evidence/native-window.png) · [旧窗口](../build/d06/evidence/old-window.png) · [原型结果](../build/d06/evidence/report-new.json) · [旧窗口结果](../build/d06/evidence/report-old.json) · [普通启动结果](../build/d06/evidence/report-normal.json) · [进程检查点](../build/d06/evidence/task-trace.jsonl)
+本机截图和报告存于 `build/d06/evidence`。 150% 半屏截图（原件留在本机） · 原型窗口（原件留在本机） · 旧窗口（原件留在本机） · 原型结果（原件留在本机） · 旧窗口结果（原件留在本机） · 普通启动结果（原件留在本机） · 进程检查点（原件留在本机）
 
 `run.ps1 -BuildOnly -Offline` 通过。旧 GUI 和大目录取消的 9 项定向回归通过，TypeScript、JavaScript 及 Rust 格式检查通过。
 

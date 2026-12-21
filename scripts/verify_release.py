@@ -9,12 +9,16 @@ import re
 import subprocess
 from zipfile import ZipFile
 
-from scripts.build_windows import PACKAGE, sha256
+from scripts.build_windows import NATIVE_FILES, PACKAGE, PACKAGE_FILES, SETUP, sha256
 
 
 VERSION = r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)"
 TAG = re.compile(rf"v({VERSION})(?:-rc\.([1-9]\d*))?", flags=re.ASCII)
 SHA = re.compile(r"[0-9a-f]{40}")
+REVIEW_CHECKS = ("pageWithoutRecommendations", "batchPreservesManualSelection", "batchPreservesExplicitKeep",
+                 "crossPageSelection", "savedOnlySelected", "undoRestoredOriginal", "nonModalWorkspace",
+                 "fullPathWithoutHorizontalScroll", "filterWideRecommendations", "directPageJump",
+                 "manualOptOutPreserved")
 
 
 def tag_version(tag, channel):
@@ -40,28 +44,42 @@ def check_run(run, workflow, repository, tag_sha):
 def check_artifact(folder, version, tag_sha):
     archive = folder / PACKAGE
     digest = sha256(archive)
-    check = (folder / "SHA256SUMS.txt").read_text(encoding="ascii").strip()
-    if not hmac.compare_digest(check, f"{digest}  {PACKAGE}"):
-        raise ValueError("The Windows package differs from its verified checksum.")
+    setup_digest = sha256(folder / SETUP)
+    check = (folder / "SHA256SUMS.txt").read_text(encoding="ascii").splitlines()
+    if check != [f"{digest}  {PACKAGE}", f"{setup_digest}  {SETUP}"]:
+        raise ValueError("The Windows ZIP or Setup differs from its verified checksum.")
     with ZipFile(archive) as bundle:
         build = json.loads(bundle.read("build-info.json"))
+        if sorted(bundle.namelist()) != sorted(PACKAGE_FILES + NATIVE_FILES) or build.get("desktop") != "tauri-webview2":
+            raise ValueError("A complete native desktop ZIP is required.")
     smoke = json.loads((folder / "smoke.json").read_text(encoding="utf-8"))
-    for record in (build, smoke):
+    setup = json.loads((folder / "setup-smoke.json").read_text(encoding="utf-8"))
+    for record in (build, smoke, setup):
         if record["commit"] != tag_sha or record["version"] != version or record["local_worktree"] is not False:
             raise ValueError("The package version and commit must match the release tag.")
     if (smoke.get("legacy_upgrade_rollback") != "passed"
             or smoke.get("legacy_driver") not in {"source", "executable"}):
         raise ValueError("The same Windows ZIP must pass the previous release upgrade and rollback checks.")
-    desktop = smoke["desktop"]
     if (smoke["package_sha256"] != digest or smoke["cli"] != "passed"
-            or smoke["backup_restore"] != "passed" or desktop["guiVersion"] != version
-            or not all(desktop.get(field) is True for field in ("visibleWindow", "catalogRendered", "purposeSearch",
-                                                               "detailOpened", "cleanupRendered", "assetsVerified",
-                                                               "closedDuringScan", "loopbackPortClosed"))
-            or any(desktop[field] != "passed" for field in ("cancellation", "organizeAndUndo", "workEntry"))
-            or desktop["ownedProcessesRemaining"] != 0 or desktop["ownedListenersRemaining"] != 0):
+            or smoke["backup_restore"] != "passed" or not native_desktop_passed(smoke["desktop"], version, digest)):
         raise ValueError("The same Windows ZIP must pass the packaged CLI and desktop checks.")
-    return digest
+    if (setup["installer_sha256"] != setup_digest or setup["package_sha256"] != digest
+            or setup.get("shipping_app_id") is not True
+            or any(setup.get(field) != "passed" for field in ("installation", "reinstall", "uninstall_retains_data"))
+            or not native_desktop_passed(setup["desktop"], version, digest)):
+        raise ValueError("Setup must use the same payload and pass installation, desktop, and retention checks.")
+    return f"{digest}:{setup_digest}"
+
+
+def native_desktop_passed(report, version, digest):
+    return (report.get("windowKind") == "tauri-webview2" and report.get("clickMethod") == "cdp-mouse-events"
+            and report.get("portablePackageSha256") == digest and report.get("cancellation") == "passed"
+            and report.get("guiVersion") == version and report.get("ownedProcessesRemaining") == 0
+            and report.get("ownedListenersRemaining") == 0
+            and all(report.get(field) is True for field in ("visibleWindow", "catalogRendered", "purposeSearch",
+                                                           "detailOpened", "cleanupRendered", "loopbackPortClosed",
+                                                           "assetsVerified", "closedDuringScan"))
+            and all(report.get("review", {}).get(field) is True for field in REVIEW_CHECKS))
 
 
 def resolve_tag(api, tag):
