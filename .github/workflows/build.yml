@@ -64,15 +64,9 @@ jobs:
           persist-credentials: false
       - name: Exercise the exact ZIP and close its Windows desktop
         shell: pwsh
+        timeout-minutes: 12
         run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          node --version
-          & .\.venv\Scripts\python.exe -m scripts.smoke_windows build/windows/LocalProjectManager-windows-x64.zip "$env:RUNNER_TEMP/t12" --legacy-source build/baseline-v030 |
-            Set-Content -Encoding utf8NoBOM build/windows/smoke.json
-          & .\.venv\Scripts\python.exe -m scripts.smoke_installer build/windows/LocalProjectManager-Setup.exe build/windows/LocalProjectManager-windows-x64.zip "$env:RUNNER_TEMP/t12-setup" |
-            Set-Content -Encoding utf8NoBOM build/windows/setup-smoke.json
-          Get-Content build/windows/smoke.json
-          Get-Content build/windows/setup-smoke.json
+          ./scripts/smoke_windows_ci.ps1 -Python ./.venv/Scripts/python.exe -BuildFolder build/windows -LegacySource build/baseline-v030
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: windows-x64-${{ github.run_attempt }}
