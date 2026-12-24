@@ -1,4 +1,7 @@
 # Run the exact built ZIP and shipping-AppId Setup in an ordinary Windows desktop session.
+# Hosted runners sign in as the built-in Administrator, which has no filtered UAC token: a
+# scheduled task with RunLevel Limited stays elevated. WebView2 ignores WEBVIEW2_* variables in
+# elevated hosts, so the debugger never opens. A temporary standard user avoids both.
 [CmdletBinding(DefaultParameterSetName='Runner')]
 param(
     [Parameter(Mandatory,ParameterSetName='Runner')][string] $Python,
@@ -40,7 +43,6 @@ function Invoke-ExactPackageSmoke {
         throw 'Package UI acceptance requires an interactive, non-elevated Windows desktop.'
     }
     Set-Location -LiteralPath $Settings.Repository
-    # The limited task does not inherit the build shell's toolcache PATH.
     $nodeDirectory = Split-Path -Parent $Settings.Node
     $env:Path = "$nodeDirectory;$env:Path"
     $env:PYTHONUTF8 = '1'
@@ -60,16 +62,18 @@ function Invoke-ExactPackageSmoke {
 
 if ($PSCmdlet.ParameterSetName -eq 'Worker') {
     $settings = Get-Content -Raw -LiteralPath $WorkerConfig | ConvertFrom-Json
-    $result = Join-Path $settings.Scratch 'result.txt'
     $log = Join-Path $settings.Scratch 'smoke-run.log'
     $status = 1
     try {
+        # The process starts with the runner account's environment. Point it at this user's profile.
+        $env:USERPROFILE = [Environment]::GetFolderPath('UserProfile')
+        $env:APPDATA = [Environment]::GetFolderPath('ApplicationData')
+        $env:LOCALAPPDATA = [Environment]::GetFolderPath('LocalApplicationData')
+        $env:TEMP = $env:TMP = $settings.Scratch
         Invoke-ExactPackageSmoke $settings *> $log
         $status = 0
     } catch {
         $_ | Out-String | Add-Content -LiteralPath $log
-    } finally {
-        Set-Content -LiteralPath $result -Value $status -Encoding ascii
     }
     exit $status
 }
@@ -98,32 +102,22 @@ $configPath = Join-Path $scratch 'config.json'
 $settings | ConvertTo-Json | Set-Content -LiteralPath $configPath -Encoding utf8NoBOM
 $exe = (Get-Process -Id $PID).Path
 $arguments = '-NoLogo -NoProfile -NonInteractive -File "{0}" -WorkerConfig "{1}"' -f $PSCommandPath, $configPath
-$action = New-ScheduledTaskAction -Execute $exe -Argument $arguments -WorkingDirectory $settings.Repository
-$userSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-$principal = New-ScheduledTaskPrincipal -UserId $userSid -LogonType Interactive -RunLevel Limited
-$limits = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 9)
-$registered = $false
+$userName = 'lpm-' + [Guid]::NewGuid().ToString('N').Substring(0, 12)
+$password = ConvertTo-SecureString ('Aa1!' + [Guid]::NewGuid().ToString('N')) -AsPlainText -Force
+$log = Join-Path $scratch 'smoke-run.log'
+$worker = $null
+New-LocalUser -Name $userName -Password $password -Description 'Temporary package smoke user' | Out-Null
 try {
-    Register-ScheduledTask -TaskName $taskName -Action $action -Principal $principal -Settings $limits | Out-Null
-    $registered = $true
-    Start-ScheduledTask -TaskName $taskName
-    $result = Join-Path $scratch 'result.txt'
-    $log = Join-Path $scratch 'smoke-run.log'
-    $deadline = [Diagnostics.Stopwatch]::StartNew()
-    while (-not (Test-Path -LiteralPath $result) -and $deadline.Elapsed.TotalMinutes -lt 10) {
-        Start-Sleep -Seconds 1
-    }
+    Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $userName
+    $credential = [pscredential]::new($userName, $password)
+    # This keeps the runner's interactive session, unlike a task with a stored password.
+    $worker = Start-Process -FilePath $exe -ArgumentList $arguments -WorkingDirectory $settings.Repository `
+        -Credential $credential -LoadUserProfile -PassThru
+    $finished = $worker.WaitForExit([int] [TimeSpan]::FromMinutes(10).TotalMilliseconds)
     if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log }
-    if (-not (Test-Path -LiteralPath $result)) {
-        $info = Get-ScheduledTaskInfo -TaskName $taskName
-        throw "The limited desktop smoke did not finish; Task Scheduler result=$($info.LastTaskResult)."
-    }
-    if ((Get-Content -Raw -LiteralPath $result).Trim() -ne '0') {
-        throw 'The limited desktop smoke failed; see the diagnostic output above.'
-    }
+    if (-not $finished) { throw 'The standard-user desktop smoke did not finish within 10 minutes.' }
+    if ($worker.ExitCode -ne 0) { throw 'The standard-user desktop smoke failed; see the diagnostic output above.' }
 } finally {
-    if ($registered) {
-        Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
-        Unregister-ScheduledTask -TaskName $taskName -Confirm:$false
-    }
+    if ($worker -and -not $worker.HasExited) { $worker.Kill($true) }
+    Remove-LocalUser -Name $userName
 }
