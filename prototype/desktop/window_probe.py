@@ -42,7 +42,27 @@ snapshot = api(kernel, "CreateToolhelp32Snapshot", w.HANDLE, w.DWORD, w.DWORD)
 first = api(kernel, "Process32FirstW", w.BOOL, w.HANDLE, c.POINTER(Process))
 next_process = api(kernel, "Process32NextW", w.BOOL, w.HANDLE, c.POINTER(Process))
 read_memory = api(psapi, "GetProcessMemoryInfo", w.BOOL, w.HANDLE, c.POINTER(Memory), w.DWORD)
+read_times = api(kernel, "GetProcessTimes", w.BOOL, w.HANDLE, *[c.POINTER(w.FILETIME)] * 4)
 read_io = api(kernel, "GetProcessIoCounters", w.BOOL, w.HANDLE, c.POINTER(IO))
+
+
+def created(pid):
+    process = open_process(0x1000, False, pid)
+    if not process:
+        return None
+    try:
+        times = [w.FILETIME() for _ in range(4)]
+        if not read_times(process, *map(c.byref, times)):
+            return None
+        return times[0].dwHighDateTime << 32 | times[0].dwLowDateTime
+    finally:
+        close_handle(process)
+
+
+def is_child(pid, parent):
+    """Reject older processes whose exited parent's PID was reused, such as winlogon.exe."""
+    child_time, parent_time = created(pid), created(parent)
+    return child_time is not None and parent_time is not None and child_time >= parent_time
 
 
 def tree(roots):
@@ -60,7 +80,8 @@ def tree(roots):
         close_handle(handle)
     selected = set(roots) & rows.keys()
     while True:
-        expanded = selected | {pid for pid, (parent, _) in rows.items() if parent in selected}
+        expanded = selected | {pid for pid, (parent, _) in rows.items()
+                               if pid not in selected and parent in selected and is_child(pid, parent)}
         if expanded == selected:
             break
         selected = expanded
