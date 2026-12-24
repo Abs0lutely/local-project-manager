@@ -87,7 +87,7 @@ New-Item -ItemType Directory -Path $scratch | Out-Null
 $settings = @{
     Repository = (Get-Location).ProviderPath
     Python = (Resolve-Path -LiteralPath $Python).ProviderPath
-    Node = (Get-Command node.exe -CommandType Application -ErrorAction Stop).Source
+    Node = (Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
     BuildFolder = (Resolve-Path -LiteralPath $BuildFolder).ProviderPath
     LegacySource = (Resolve-Path -LiteralPath $LegacySource).ProviderPath
     Scratch = $scratch
