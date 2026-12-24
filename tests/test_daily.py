@@ -183,6 +183,18 @@ class DailyTests(unittest.TestCase):
         self.assertEqual((change["kind"], change["before"], change["path"]), ("moved", str(original), str(moved)))
         self.assertEqual(self.catalog.get(record.id).path, str(original))
 
+    @unittest.skipUnless(os.name == "nt", "Windows volume serial compatibility")
+    def test_rescan_still_detects_move_after_volume_serial_width_changes(self):
+        self.file("Original/pyproject.toml", '[project]\nname="move-test"')
+        original = self.library / "Original"
+        with patch("local_project_manager.daily.fingerprint", return_value=[0x1234, 7, 1, 1]):
+            self.confirm(self.scan("projects"), "projects")
+        moved = original.rename(self.library / "Moved")
+        with patch("local_project_manager.daily.fingerprint", return_value=[0xABCD00001234, 7, 1, 1]):
+            changes = self.daily.compare(self.roots, "projects", self.scan("projects").groups)["changes"]
+        self.assertEqual([(row["kind"], row["before"], row["path"]) for row in changes],
+                         [("moved", str(original), str(moved))])
+
     def test_d05_recording_a_scan_keeps_move_suggestions_until_resolved(self):
         self.file("Old/pyproject.toml", '[project]\nname="fixture"')
         self.confirm(self.scan("projects"), "projects")

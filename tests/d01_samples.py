@@ -309,7 +309,8 @@ def inspect_sample(root, fixture):
         opened.add(path)
         return entries
 
-    with patch("subprocess.Popen", side_effect=AssertionError("Discovery tried to launch a program")):
+    with (patch("local_project_manager.windows_sources.version_fields", return_value={}),
+          patch("subprocess.Popen", side_effect=AssertionError("Discovery tried to launch a program"))):
         with patch("local_project_manager.discovery.os.scandir", observe_directory):
             report = discover([(str(root), 8)], windows=lambda _: sources)
     return compare_sample(root, fixture, report, opened)

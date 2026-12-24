@@ -115,6 +115,17 @@ class ScanCoverageTests(unittest.TestCase):
         self.assertCountEqual([group.root for group in report.groups], [str(marker.parent), str(service.parent)])
         self.assertEqual(report.scan.coverage[path_key(self.root / "Cache/build")].status, "excluded")
 
+    def test_npm_cache_excludes_internal_directories_but_keeps_neighbor_projects(self):
+        hidden = self.file("shared-cache/_cacache/cached/pyproject.toml").parent
+        self.file("shared-cache/_logs/debug.log")
+        neighbor = self.file("shared-cache/work/pyproject.toml").parent
+        lone_marker = self.file("independent/_cacache/project/pyproject.toml").parent
+        report = scan([(str(self.root), 5)], observe=True)
+        self.assertEqual(report.coverage[path_key(hidden.parent)].status, "excluded")
+        self.assertNotIn(path_key(hidden), report.observations)
+        self.assertIn(path_key(neighbor), report.observations)
+        self.assertIn(path_key(lone_marker), report.observations)
+
     def test_npx_temporary_dependencies_keep_the_independent_same_named_project(self):
         from tests.d01_samples import SAMPLES, inspect_sample
 

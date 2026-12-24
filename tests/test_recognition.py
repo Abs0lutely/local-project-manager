@@ -26,9 +26,25 @@ class RecognitionTests(unittest.TestCase):
         root = self.root / tag
         fixture = SAMPLES[tag]
         sources = materialize(root, fixture)
-        with patch("subprocess.Popen", side_effect=AssertionError("scan must not run targets")):
+        with (patch("local_project_manager.windows_sources.version_fields", return_value={}),
+              patch("subprocess.Popen", side_effect=AssertionError("scan must not run targets"))):
             report = discover([(str(root), 8)], windows=lambda _: sources)
         return root, fixture, report
+
+    @unittest.skipUnless(os.name == "nt", "Windows executable version metadata")
+    def test_installers_are_excluded_by_name_and_version_description(self):
+        installer = self.root / "Download.exe"
+        named_installer = self.root / "EditorInstaller64.exe"
+        app = self.root / "Editor.exe"
+        (self.root / "start.cmd").write_text("Download.exe", encoding="utf-8")
+        for path in (installer, named_installer, app):
+            path.touch()
+        with patch("local_project_manager.windows_sources.version_fields",
+                   return_value={str(installer): {"description": "Editor Setup"}}) as metadata:
+            result = discover([(str(self.root), 2)], windows=lambda _: WindowsSources())
+        self.assertIn(str(installer), metadata.call_args.args[0])
+        self.assertEqual([item.anchor.path for item in result.groups], [str(app)])
+        self.assertEqual({entry.path for entry in result.excluded}, {str(installer), str(named_installer)})
 
     def test_common_distribution_groups_children_and_reuses_observed_resources(self):
         root, fixture, package = self.run_case("R05")

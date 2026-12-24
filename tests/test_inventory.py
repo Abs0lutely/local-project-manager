@@ -65,7 +65,8 @@ class GroupedInventoryTests(unittest.TestCase):
         self.file("RVC/mcp_bridge/README.md", "# MCP bridge")
         self.file("RVC/mcp_bridge/requirements.txt", "")
         self.file("RVC/mcp_bridge/server.py")
-        with patch("subprocess.Popen", side_effect=AssertionError("Opened a process during static scanning")):
+        with (patch("local_project_manager.windows_sources.version_fields", return_value={}),
+              patch("subprocess.Popen", side_effect=AssertionError("Opened a process during static scanning"))):
             report = discover([(str(self.root), 5)], windows=lambda roots: WindowsSources())
         groups = {item.name: item for item in report.groups}
         self.assertEqual(set(groups), {"RVC", "mcp_bridge"})

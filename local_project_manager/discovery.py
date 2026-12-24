@@ -42,6 +42,8 @@ SKIP_DIRS = {
 }
 PROBE_DIRS = {"build", "dist", "target", "obj", "vendor", "env"}
 PRUNED_DIRS = SKIP_DIRS - PROBE_DIRS
+NPM_CACHE_DIRS = {"_cacache", "_logs", "_npx", "_prebuilds", "_libvips"}
+NPM_CACHE_MARKERS = {"_cacache", "_logs"}
 APP_SUFFIXES = (".exe", ".lnk", ".appimage")
 SOLUTION_SUFFIXES = (".sln", ".slnx", ".csproj")
 SCRIPT_SUFFIXES = (".bat", ".cmd", ".ps1")
@@ -183,15 +185,23 @@ def executable_candidate(path: Path) -> Candidate | None:
     if (stem in IGNORED_APP_NAMES or stem.startswith(IGNORED_APP_PREFIXES)
             or stem.endswith(("setup", "uninstall", "updateagent"))):
         return None
-    if re.search(r"(?:^|[-_ .])(setup|installer|uninstall|updater|crashreporter)(?:$|[-_ .])", stem):
+    if (maintenance_role(str(path)) == "install"
+            or re.search(r"(?:^|[-_ .])(uninstall|updater|crashreporter)(?:$|[-_ .])", stem)):
         return None
     return Candidate(normalize(path), "app", path.stem)
 
 
+def compound_installer_name(stem: str) -> bool:
+    return bool(re.search(r"(?<=[a-z0-9])(?:Setup|Installer)(?=$|[-_ .0-9])", stem))
+
+
 def maintenance_role(path: str) -> str | None:
-    stem = Path(path).stem.casefold()
+    name = Path(path).stem
+    stem = name.casefold()
     if stem in MAINTENANCE_NAMES:
         return MAINTENANCE_NAMES[stem]
+    if compound_installer_name(name) or re.search(r"(?:^|[-_ .])(?:setup|installer)(?:$|[-_ .])", stem):
+        return "install"
     if re.fullmatch(r"unins\d+", stem):
         return "uninstall"
     if stem.startswith(("start-install", "start-update")):
@@ -489,10 +499,15 @@ def scan(
                 if progress is not None and first_visit and (report.directories == 1 or report.directories % 30 == 0):
                     progress(report.directories, len(found), current)
                 environment = bool(observation.names & {"conda-meta", "pyvenv.cfg"})
+                npm_cache = NPM_CACHE_MARKERS <= observation.names and NPM_CACHE_MARKERS <= {
+                    os.path.basename(child).casefold() for child in facts.children
+                }
                 for child in facts.children:
                     check_cancel(cancel)
                     if environment:
                         note(child, "excluded", "开发环境内部目录")
+                    elif npm_cache and os.path.basename(child).casefold() in NPM_CACHE_DIRS:
+                        note(child, "excluded", "npm 缓存内部目录（_cacache、_logs）")
                     elif not remaining:
                         note(child, "depth", "达到此扫描位置的深度限制")
                     else:
