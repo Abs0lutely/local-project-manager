@@ -1,0 +1,15 @@
+{"schema_version":"1.0","observations":[
+ {"path":".","kind":"directory"},
+ {"path":"Workshop","kind":"directory"},
+ {"path":"Workshop/manifests.toml","kind":"file","text":"suite = true\ndistributor = 'local'"},
+ {"path":"Workshop/application.yml","kind":"file","text":"entries: [main, secondary]"},
+ {"path":"Workshop/Main.exe","kind":"file","product":{"origin":"pe","name":"Example Suite","publisher":"Neutral Publisher","version":"4.0"}},
+ {"path":"Workshop/Repair.exe","kind":"file","signals":["maintenance_entry"]},
+ {"path":"Workshop/Support.exe","kind":"file"},
+ {"path":"Workshop/skipUtility.exe","kind":"file"},
+ {"path":"Workshop/kits","kind":"directory"},
+ {"path":"Workshop/kits/first.gguf","kind":"file"},
+ {"path":"Workshop/Nested","kind":"directory","signals":["git_repo"]},
+ {"path":"Workshop/Nested/Other.exe","kind":"file"},
+ {"path":"Workshop/build","kind":"directory"},{"path":"Workshop/build/wrong.exe","kind":"file"},
+ {"path":"Elsewhere","kind":"directory"},{"path":"Elsewhere/Other.exe","kind":"file"}]}

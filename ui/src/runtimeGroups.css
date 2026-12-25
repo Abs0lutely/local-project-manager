@@ -1,0 +1,12 @@
+/* Scoped group-editor legibility; no global UI behavior change. */
+.group-editor select {font:inherit;color:#163d4a;background:#fff;border:1px solid #b3c4c8;border-radius:8px;padding:.55rem .7rem;min-width:0;max-width:100%}
+.group-editor label {margin:.45rem 0}
+.group-editor .actions {align-items:center;margin:.7rem 0}
+.group-editor .actions span {color:#52717c;font-size:.85rem}
+.group-step {min-width:0;border:1px solid #d5e5e3;background:#f6faf9;border-radius:12px;margin:1rem 0;padding:1rem;overflow-wrap:anywhere}
+.group-step legend {font-weight:600;color:#175e67;padding:0 .4rem;max-width:100%}
+.group-step .group-check {display:flex;flex-direction:row;align-items:flex-start;gap:.65rem}
+.group-step .group-check input {width:auto;flex:none;accent-color:#175e67;margin-top:.2rem}
+.group-topology {padding:.8rem 1rem;border:1px solid #c4ddd7;background:#f0f8f5;border-radius:12px;margin:1rem 0}
+.group-topology p {overflow-wrap:anywhere;padding:.5rem 0;margin:.3rem 0;border-bottom:1px solid #d9e9e5}
+@media(max-width:720px){.group-step{padding:.65rem}.group-editor .actions{gap:.4rem}.group-editor button{padding:.55rem .7rem}}

@@ -1,0 +1,36 @@
+[package]
+name = "lpm-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+pandian-m1-library-query={path="../lpm-library-query"}
+pandian-m1-session-evidence={package="pandian-m1-evidence-v5",path="../lpm-session-evidence"}
+pandian-m1-scopes={path="../lpm-scopes"}
+pandian-review-commit={path="../lpm-review-commit"}
+pandian-discovery-panel-read={path="../lpm-discovery-read"}
+pandian-native-catalog-bridge={path="../lpm-discovery-read/catalog"}
+pandian-recognize-m1-dev={path="../lpm-rules"}
+pandian-scanner={path="../lpm-scanner"}
+rusqlite = { version = "0.32", features = ["bundled","backup"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+regex = "1"
+sha2 = "0.10"
+getrandom = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
+
+[features]
+fixture-lab = ["dep:tempfile"]
+
+[dependencies.tempfile]
+version = "3"
+optional = true
+
+[target.'cfg(windows)'.dependencies]
+lpm-os-win={path='../lpm-os-win'}
+
+[target.'cfg(unix)'.dependencies]
+libc="0.2"

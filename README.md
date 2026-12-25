@@ -1,88 +1,59 @@
-# 盘点 · Local Project Manager
+# 盘点 · 原生重构开发分支
 
-把散落在 Windows 不同盘符的软件、Git 仓库和开发项目收进一份本地台账。桌面界面和 CLI 共用同一个 SQLite 数据库。
+「盘点」是一个优先服务 Windows 的本地软件和项目管理器。它在选定的目录中发现线索，让人核对主程序、组件、工作树和共享依赖；同目录不等于同一软件。完成扫描并不等于登记资产。比如一个目录里有多个程序，结构证据可以触发“请选择”的问题，但不证明哪个一定是主程序。
 
-## Windows 快速开始
+**这是可审查的开发源码，不是 RC2、不是稳定版，没有替换主线。** 旧 RC2 和这个 Rust / SQLite / Tauri 分支有各自的代码和测试历史。这里的 V124R2 是内部算法检查点，不是安装包版本；manifest、部分包名和窗口标记仍保留先前版本编号，以免改变既有协议。
 
-1. 在 [GitHub Releases](https://github.com/Abs0lutely/local-project-manager/releases) 下载 Windows x64 压缩包并解压。
-2. 双击 **LocalProjectManager.exe**，点击「扫描位置」。可以添加指定目录，也可以一次加入本机盘符，每个位置可单独设置扫描深度。
-3. 点击「扫描全部」，根据识别线索勾选要登记的候选。用分类、搜索框和盘符筛选台账。列表支持底部滚动条、左右箭头和 Shift + 滚轮。选中条目后，可打开目录、启动软件、编辑备注或查看本机用途说明。
-4. 同目录下的 **lpm.exe** 是命令行入口。在 PowerShell 里可以用 **.\lpm.exe --help**。
+## 从哪里读
 
-扫描结合磁盘、Windows 安装记录和快捷方式，按软件、项目或整合包显示候选。可展开组内的安装位置、入口、子项目和识别依据。依赖、插件和虚拟环境会尽量归到所属条目，当前 PATH 使用的已识别副本有单独标注。深度为 0 时只检查所选目录这一层。用途或归属不明确的候选默认留待确认。
+| 目录 | 用途 |
+|---|---|
+| `crates/lpm-scanner`、`crates/lpm-session-evidence`、`crates/lpm-os-win` | 有范围和预算的扫描，区分文件身份与名称线索，读取已授权的 Windows 来源 |
+| `crates/lpm-rules`、`crates/lpm-core` | 分类规则、候选和登记流程、预览/确认/撤销、运行与备份相关逻辑 |
+| `crates/lpm-library-query`、`crates/lpm-discovery-read`、`migrations/` | 项目库和发现中心的查询、SQLite 结构迁移 |
+| `crates/lpm-cli`、`crates/lpm-desktop`、`ui/` | 命令行、Tauri 原生桥及 React/TypeScript 界面 |
+| `qa/`、`validation/`、`packaging/` | 测试驱动、历史 Windows 资格工具、带保护的实验安装配方；不含安装程序或真实台账 |
 
-已有台账可用「整理旧台账」预览归组、合并位置及移出建议。确认后可以撤销最近一次整理，也可在「恢复移出记录」恢复单条记录。整合包默认折叠，子项目可搜索和置顶。
+### 构建和安全试跑
 
-日常可以只扫软件、源码，或归档与模型资源。确认扫描后，下次在相同范围和目标下复扫，会显示新发现、程序或入口变更、可能移动、失效路径和离线盘。整合包的各个安装位置可以设置首选或备用。ZIP、7z 等归档只读取文件名和路径。
+使用 Rust stable（冻结源码限定验证使用 1.100.1），Node.js 22.12 或更新的受支持版本；桌面构建另需 Windows C++ Build Tools/WebView2 等 [Tauri v2 前置依赖](https://v2.tauri.app/start/prerequisites/)。以下在仓库根目录执行：
 
-「更新用途索引」读取台账内的本机 README 和 Windows EXE 产品信息，可搜索「压字幕」「音频分离」等用途。条目详情可以查看资料来源、Git 分支和最近提交，也能为一个项目保存多个命名的工作入口。
+```sh
+cargo build --locked -p lpm-cli
+cargo test --locked -p lpm-core -p lpm-cli
+npm --prefix ui ci
+npm --prefix ui run build
+cargo run --locked -p lpm-desktop --features desktop
+```
 
-同一路径会去重，重复扫描保留标签、备注、收藏和启动设置。移动文件夹或更改盘符后，可在「编辑」里修正路径。「查看用途」读取本机 README 和 Windows EXE 的产品信息。「待清理」是一个可筛选的标记，「移出台账」只操作数据库。
+首轮仅使用新的空白测试台账，勿将开发版直接用于唯一的生产数据库。在 Windows 上，命令行程序是 `target/debug/lpm.exe`。不需要桌面的贡献者可只构建 CLI 并运行合成测试。此分支没有附带第三方运行时二进制，也不会自动装浏览器。
 
-## CLI 示例
+### 当前检查点的一个可复现测试
 
-在解压目录启动 PowerShell。源码安装后也可以直接使用 **lpm**。
+Linux 下先构建 CLI，再运行以下命令，末尾的路径必须尚不存在；驱动仅创建自己的合成目录、PE 结构和 SQLite 测试库，不执行扫描到的程序：
 
-~~~
-.\lpm.exe roots add 'D:\软件' --depth 4
-.\lpm.exe roots add 'E:\开源项目'
-.\lpm.exe scan
-.\lpm.exe list --location E: --kind git
-.\lpm.exe list '博客' --favorites
-.\lpm.exe list --missing
-.\lpm.exe show 3
-.\lpm.exe status 3
-.\lpm.exe open 3
-.\lpm.exe edit 3 --tags '工作,前端' --favorite
-.\lpm.exe edit 3 --path 'F:\开源项目\my-app'
-.\lpm.exe run 3
-.\lpm.exe list --json
-~~~
+```sh
+python3 qa/check-v124r2-manual-boundary.py target/debug/lpm test-output
+```
 
-为项目配置启动命令的例子。
+包括目录证据不足、仅有程序自述、两个名字指向同一物理文件、扫描后文件变化、精确文件的预览/确认/撤销和 16 个长文件名。末尾如报告 **SKIP**，仅表示没有传入经验证的旧 V124 R1 CLI，未执行跨版本预览失效断言；使用 `--previous-cli PATH` 可启用。其他历史脚本部分依赖单独的冻结测试语料、旧 CLI 或浏览器夹具，不随此分支提供，不能把它们统称为可一键复跑的 CI。
 
-~~~
-.\lpm.exe edit 3 --program cmd.exe --arg=/c --arg=npm --arg=run --arg=dev
-.\lpm.exe run 3 --wait
-~~~
+## 本次公开化副本的检查
 
-GUI 中对应的「启动程序」是 **cmd.exe**，参数依次填 **/c**、**npm**、**run**、**dev**，每行一个。启动命令以条目所在目录作为工作目录。Git 状态需要已安装并可从 PATH 找到的 Git。
+逐项核过 628 个冻源成员；校验公开树 Cargo 的工作区元数据、所有本地 crate 路径及 Rust 编译期资源路径，解析 Python、TOML、JSON。使用冻结依赖，对公开 UI 源码重新运行了 TypeScript 检查和 Vite 生产构建。合成 PE 字节与冻源相同；用原冻结 Linux CLI 和新的公开测试适配器在一个空测试库完成一次扫描，自动登记为 0。
 
-单次扫描用 **lpm scan \<目录\> [更多目录]**。用 **lpm roots add** 保存常用位置，随后直接运行 **lpm scan** 重新扫描。CLI 默认登记线索明确的候选。加 **--json** 可查看待确认的路径和线索，加 **--include-uncertain** 可一并登记。
+**公开树并未重新全量编译 Rust 或进行 Windows、浏览器和安装器实测**。资格目录、测试资源的表示和图标已变更，原 Windows 资格二进制不能冒充由本提交逐字构建。
 
-使用 **lpm scan --preview --json** 查看分组候选及识别依据。**lpm list --grouped --json** 输出带安装位置和入口的分组列表。默认列表和按编号操作沿用原有格式。
+## 已知结果和空白
 
-可以给扫描加 **--profile apps**、**--profile projects** 或 **--profile archives**，并用 **--changes** 查看复扫差异。软件预设最多遍历三层，归档预设最多五层，其他预设按所选深度遍历。**lpm status ID --details --json** 输出本地 Git 详情。
+下列是**原冻结源码**的历史结果，不是公开树在各平台重新通过的证明：
 
-## 空间、备份与迁移
+- Linux 的当前人工归属边界测试记录 58 项；独立检查原 46 个布局全部通过，额外冻结的 24 个布局全部通过。仅说明这些案例成立，不能推断真实电脑上分类总是正确。
+- 历史通用回归有 40 个布局、460 条断言：450 通过，10 条与 R02 归属和关系相关的旧失败仍在。不要把“无新增失败”写成全绿。
+- Windows x64 CLI 资格程序曾交叉构建；V124R2 没有同版真实 Windows 27 根回归结果。真实桌面窗口、安装/卸载、同版 Setup 及分支 CI 均未验收。这次是源码提交，没有安装包、Release 或标签。
+- 完整验收签署仍为需求 0/68、验收案例 0/31、里程碑 0/8。旧版真机测试不能转记给本版。
+- 接下来先补 Windows 同版对照，检查哪些应询问、哪些不应询问，以及是否误登记；再走实际 GUI 的预览、确认、撤销和安装/迁移闭环。替换主线应另行评审，而不是本分支的默认下一步。
 
-条目详情中的「空间与清理预览」会显示文件逻辑大小、模型和环境文件，以及需要核对的共享路径和可能的个人数据。关闭预览窗口会停止后台统计。预览可帮助你在系统设置中核对已安装的软件。
+## 快照与再分发
 
-「备份与迁移」可新建完整 SQLite 备份、预览恢复和批量更新目录路径。备份包含隐藏记录、分组、扫描位置和工作入口。恢复会替换当前台账。文件移到新位置后，可先预览路径迁移，再确认更新台账。两项操作在写入前都会新建恢复点。
-
-~~~powershell
-.\.venv\Scripts\lpm.exe cleanup 3
-.\.venv\Scripts\lpm.exe backup 'D:\Backups\inventory.sqlite3'
-.\.venv\Scripts\lpm.exe restore 'D:\Backups\inventory.sqlite3'
-.\.venv\Scripts\lpm.exe relocate 'D:\old-projects' 'E:\projects'
-~~~
-
-`restore` 和 `relocate` 默认预览。核对结果后，使用原参数并加 `--apply <确认码>`。台账、备份内容或目标状态变化后，重新生成预览。加 `--json` 可查看适合脚本读取的结果。
-
-## 数据与备份
-
-Windows 数据库默认位于 **%LOCALAPPDATA%\LocalProjectManager\catalog.sqlite3**。**lpm data-dir** 可以显示实际目录，**LOCAL_PROJECT_MANAGER_DATA** 环境变量可以指定其他数据目录。可以从桌面界面或 CLI 创建完整备份。也可以在程序退出后复制 SQLite 台账。图形界面的「导出台账」和 **lpm list --json** 都能生成可读的记录清单。扫描、搜索和台账存储在本机完成。
-
-## 从源码运行
-
-Windows 11 开发安装、测试和打包步骤见 [本地开发教程](docs/WINDOWS-11.md)。模块结构和当前进度见 [项目交接](HANDOVER.md)。
-
-需要 Python 3.10 或更新版本。桌面界面使用已安装的 Edge 或 Chrome 在独立窗口中打开，也可以使用系统默认浏览器。界面和数据服务都运行在本机，离线可用。
-
-~~~
-python -m local_project_manager --help
-python -m local_project_manager gui
-python -m unittest discover -s tests -v
-~~~
-
-也可执行 **python -m pip install .**，安装 **lpm** 和 **lpm-gui** 两个入口。项目使用 MIT 许可证。
+原冻结源码包 SHA-256：`8d7da984acd5870b2d1d415d6c4f87aa03c667bf3deb76a82b6e25e2b4b27cbe`。公开树不包含原需求包、使用者的目录与数据库、原始日志、真实测试清单、旧版安装包或已经停用的源码副本。变动说明见 [公开化说明](PUBLIC-SOURCE.md)；逐文件哈希见 [清单](SOURCE-MANIFEST.json)。项目沿用仓库现有 [MIT 许可证](LICENSE)；连接的外部依赖保留各自许可，详见锁文件和 [依赖许可文本](licenses/npm)。

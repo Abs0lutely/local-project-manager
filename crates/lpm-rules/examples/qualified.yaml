@@ -1,0 +1,33 @@
+schema_version: "1.0"
+min_app_version: "0.1.0"
+pack_id: "local.compound"
+version: "1.0.0"
+name: "受控的本地观测"
+rules:
+  - id: "compound-three-independent-signals"
+    priority_tier: pack
+    target_kind: package
+    target_delivery: repack
+    confidence: 0.87
+    when:
+      all:
+        - toml_has_keys:
+            file: manifests.toml
+            keys: [suite, distributor]
+        - yaml_has_keys:
+            file: application.yml
+            keys: [entries]
+        - exe_product_info_matches:
+            name: Example Suite
+            publisher: Neutral Publisher
+    extract:
+      entrypoints:
+        - glob: ["**/*.exe"]
+          exclude_names: ["skip*.exe"]
+          role_rules:
+            - if_name_matches: ["*support*"]
+              role: secondary
+            - default_role: primary
+      shared_resources:
+        - glob: ["kits/**/*"]
+          resource_type: model

@@ -1,0 +1,12 @@
+[package]
+name="pandian-m1-evidence-v5"
+version="0.1.0"
+edition="2021"
+publish=false
+[dependencies]
+pandian-recognize-m1-dev={path="../lpm-rules"}
+serde_json="=1.0.157"
+pandian-m1-win-providers={path="providers"}
+pandian-start-menu={path="start-menu"}
+[lib]
+name="pandian_m1_session_evidence"

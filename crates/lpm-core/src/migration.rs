@@ -1,0 +1,406 @@
+//! Forward-only native schema upgrade. No implicit writes from reads.
+use super::*;
+use rusqlite::{backup::{Backup,StepResult},ErrorCode};
+use std::{io::Write,path::PathBuf,time::Instant};
+
+pub(super) const CURRENT:i64=9;
+pub(super) const DDL2:&str=include_str!("../../../migrations/002.sql");
+pub(super) const DDL3:&str=include_str!("../../../migrations/003.sql");
+pub(super) const DDL4:&str=include_str!("../../../migrations/004.sql");
+pub(super) const DDL5:&str=include_str!("../../../migrations/005.sql");
+pub(super) const DDL6:&str=include_str!("../../../migrations/006.sql");
+pub(super) const DDL7:&str=include_str!("../../../migrations/007.sql");
+pub(super) const DDL8:&str=include_str!("../../../migrations/008.sql");
+pub(super) const DDL9:&str=include_str!("../../../migrations/009.sql");
+
+fn db_error(e:rusqlite::Error)->CoreError{
+    match e.sqlite_error_code(){
+        Some(ErrorCode::DatabaseBusy|ErrorCode::DatabaseLocked|ErrorCode::ReadOnly|
+             ErrorCode::PermissionDenied|ErrorCode::DiskFull|ErrorCode::SystemIoFailure|ErrorCode::CannotOpen)=>
+            err("ERR_IO_PERMISSION","台账被占用、磁盘空间不足或不可读写；未完成迁移。"),
+        _=>err("ERR_DB_INCOMPATIBLE","台账结构或迁移事务无法验证。"),
+    }
+}
+fn io_error(_:std::io::Error)->CoreError{err("ERR_IO_PERMISSION","无法安全生成或封存迁移前备份。")}
+fn schema_error(text:&str)->CoreError{err("ERR_DB_INCOMPATIBLE",text)}
+pub(super) fn version(c:&Connection)->R<i64>{
+    let v:i64=c.pragma_query_value(None,"user_version",|r|r.get(0)).map_err(db_error)?;
+    if v>CURRENT{return Err(schema_error("此台账版本高于当前程序；请升级软件，严禁降级或写入。"))}
+    if !(1..=CURRENT).contains(&v){return Err(schema_error("未知或未初始化的台账版本；不会补建或修改。"))}
+    Ok(v)
+}
+pub(super) fn validate_header(c:&Connection)->R<i64>{
+    let v=version(c)?;
+    let mut q=c.prepare("SELECT version,name,applied_at FROM schema_migrations ORDER BY version").map_err(db_error)?;
+    let rows=q.query_map([],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?)))
+        .map_err(db_error)?.collect::<rusqlite::Result<Vec<_>>>().map_err(db_error)?;
+    let expected=vec![(1,"initial"),(2,"active_asset_search_index"),(3,"physical_resource_identity"),(4,"archive_package_health"),(5,"deployment_size_observations"),(6,"entry_runtime_intent"),(7,"user_output_backup_token"),(8,"asset_merge_token"),(9,"deployment_split_token")].into_iter().take(v as usize).collect::<Vec<_>>();
+    if rows.len()!=expected.len() || rows.iter().zip(expected).any(|(a,b)|a.0!=b.0||a.1!=b.1||a.2.trim().is_empty()){
+        return Err(schema_error("迁移版本日志与库版本不一致；不会补写。"));
+    }
+    if v>=2 {
+        let index:Option<String>=c.query_row("SELECT sql FROM sqlite_schema WHERE type='index' AND name='idx_assets_active_display_name'",[],|r|r.get(0)).optional().map_err(db_error)?;
+        if index.as_deref()!=Some("CREATE INDEX idx_assets_active_display_name ON assets(display_name,id) WHERE archive_status='active'"){
+            return Err(schema_error("目标版查询索引缺失或不符；不会修补受损库。"));
+        }
+    }
+    if v>=3 {
+        let comparison=expected_schema(3)?;
+        for table in ["resource_file_identities","resource_file_aliases"] {
+            let expected=comparison.iter().find(|r|r.0=="table"&&r.1==table).ok_or_else(||schema_error("缺少资源迁移定义"))?;
+            let found:Option<String>=c.query_row("SELECT sql FROM sqlite_schema WHERE type='table' AND name=?",[table],|r|r.get(0)).optional().map_err(db_error)?;
+            if found.as_ref()!=Some(&expected.3){return Err(schema_error("资源身份表缺失或不符；不会修补受损库。"))}
+        }
+    }
+    if v>=4 {
+        let comparison=expected_schema(4)?;
+        let expected=comparison.iter().find(|r|r.0=="table"&&r.1=="archive_package_details").ok_or_else(||schema_error("缺少归档迁移定义"))?;
+        let found:Option<String>=c.query_row("SELECT sql FROM sqlite_schema WHERE type='table' AND name='archive_package_details'",[],|r|r.get(0)).optional().map_err(db_error)?;
+        if found.as_ref()!=Some(&expected.3){return Err(schema_error("归档状态表缺失或不符；不会修补受损库。"))}
+    }
+    if v>=5{
+        let comparison=expected_schema(5)?;
+        for table in ["deployment_size_observations","deployment_size_members"]{
+          let expected=comparison.iter().find(|r|r.0=="table"&&r.1==table).ok_or_else(||schema_error("缺少体积测量迁移定义"))?;
+          let found:Option<String>=c.query_row("SELECT sql FROM sqlite_schema WHERE type='table' AND name=?",[table],|r|r.get(0)).optional().map_err(db_error)?;
+          if found.as_ref()!=Some(&expected.3){return Err(schema_error("体积测量表缺失或不符；不会修补受损库。"))}
+        }
+    }
+    if v>=6{
+        let comparison=expected_schema(6)?;
+        for name in ["entry_runtime_intent","retain_runtime_binding_before_fk_null","retain_runtime_binding_on_insert","retain_runtime_binding_on_assign"] {
+            let expected=comparison.iter().find(|r|r.1==name).ok_or_else(||schema_error("缺少运行绑定定义"))?;
+            let found:Option<String>=c.query_row("SELECT sql FROM sqlite_schema WHERE name=?",[name],|r|r.get(0)).optional().map_err(db_error)?;
+            if found.as_ref()!=Some(&expected.3){return Err(schema_error("运行绑定表或保护触发器不符；不会修补受损库。"))}
+        }
+    }
+    if v>=7{let expected=expected_schema(v)?.into_iter().find(|r|r.0=="table"&&r.1=="confirm_tokens").ok_or_else(||schema_error("缺少确认令牌定义"))?;let actual:Option<String>=c.query_row("SELECT sql FROM sqlite_schema WHERE name='confirm_tokens' AND type='table'",[],|r|r.get(0)).optional().map_err(db_error)?;if actual.as_ref()!=Some(&expected.3){return Err(schema_error("确认令牌结构不符；不修补"))}}
+    revision(c)?;
+    Ok(v)
+}
+fn revision(c:&Connection)->R<i64>{
+    let rev:i64=c.query_row("SELECT global_revision FROM catalog_meta WHERE id=1",[],|r|r.get(0)).map_err(db_error)?;
+    if rev<1{return Err(schema_error("台账元数据无效"))}
+    Ok(rev)
+}
+fn verify_integrity(c:&Connection)->R<()>{
+    let check:String=c.pragma_query_value(None,"quick_check",|r|r.get(0)).map_err(db_error)?;
+    if check!="ok"{return Err(schema_error("台账完整性检查未通过。"))}
+    let mut q=c.prepare("PRAGMA foreign_key_check").map_err(db_error)?;
+    if q.exists([]).map_err(db_error)?{return Err(schema_error("台账存在无效外键；升级已阻止。"))}
+    Ok(())
+}
+type Schema=Vec<(String,String,String,String)>;
+fn schema(c:&Connection)->R<Schema>{
+    let mut q=c.prepare("SELECT type,name,tbl_name,coalesce(sql,'') FROM sqlite_schema ORDER BY type,name").map_err(db_error)?;
+    let out=q.query_map([],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).map_err(db_error)?
+        .collect::<rusqlite::Result<Schema>>().map_err(db_error)?;
+    Ok(out)
+}
+fn expected_schema(v:i64)->R<Schema>{expected_schema_with_picker(v,false)}
+fn expected_schema_with_picker(v:i64,picker:bool)->R<Schema>{
+    let mut c=Connection::open_in_memory().map_err(db_error)?;
+    c.execute_batch(DDL).map_err(db_error)?;
+    if v>=2{c.execute_batch(DDL2).map_err(db_error)?}
+    if v>=3{c.execute_batch(DDL3).map_err(db_error)?}
+    if v>=4{c.execute_batch(DDL4).map_err(db_error)?}
+    if v>=5{c.execute_batch(DDL5).map_err(db_error)?}
+    if v>=6{c.execute_batch(DDL6).map_err(db_error)?}
+    if v>=7{c.execute_batch(DDL7).map_err(db_error)?}
+    if v>=8{c.execute_batch(DDL8).map_err(db_error)?}
+    if v>=9{c.execute_batch(DDL9).map_err(db_error)?}
+    if picker{pandian_m1_scopes::install_schema(&mut c).map_err(|_|schema_error("扫描范围辅助表定义无法核验"))?;}
+    schema(&c)
+}
+pub(super) fn fresh_id()->R<String>{
+    let mut b=[0u8;16];getrandom::getrandom(&mut b).map_err(|_|err("ERR_IO_PERMISSION","系统随机数不可用"))?;
+    Ok(b.iter().map(|n|format!("{n:02x}")).collect())
+}
+fn live_guard(path:&Path)->R<fs::File>{
+    if link_like(path){return Err(err("ERR_IO_PERMISSION","拒绝链接台账。"))}
+    let mut options=fs::OpenOptions::new();
+    // Hold the existing file, not its content. Windows allows SQLite write/read
+    // sharing but denies delete sharing while this handle is alive.
+    options.read(true);
+    #[cfg(windows)]{
+        use std::os::windows::fs::OpenOptionsExt;
+        options.access_mode(0x80).share_mode(3).custom_flags(0x00200000);
+    }
+    #[cfg(unix)]{
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW|libc::O_NONBLOCK);
+    }
+    let f=options.open(path).map_err(io_error)?;
+    let md=f.metadata().map_err(io_error)?;
+    if !md.is_file(){return Err(err("ERR_IO_PERMISSION","台账不是普通文件。"))}
+    #[cfg(unix)]{
+        use std::os::unix::fs::MetadataExt;
+        if md.nlink()!=1{return Err(err("ERR_IO_PERMISSION","拒绝通过硬链接迁移台账。"))}
+    }
+    #[cfg(windows)]{
+        let identity=lpm_os_win::open_identity(&f).map_err(|_|err("ERR_IO_PERMISSION","台账物理身份不可验证。"))?;
+        if identity.hard_link_count!=1||identity.is_reparse_point||identity.is_directory{return Err(err("ERR_IO_PERMISSION","拒绝迁移硬链接或重解析台账。"))}
+    }
+    Ok(f)
+}
+fn physical(f:&fs::File)->R<(Value,Value)>{
+    let stamp=recovery::file_stamp(f)?;
+    Ok((stamp["volume"].clone(),stamp["id"].clone()))
+}
+fn verify_path(dir:&Path,guard:&fs::File)->R<()>{
+    valid_dir(dir)?;
+    if physical(guard)?!=physical(&live_guard(&dir.join(DB))?)?{
+        return Err(err("ERR_STALE_REVISION","台账物理路径在迁移期间改变。"))
+    }
+    for name in ["catalog.sqlite3-wal","catalog.sqlite3-shm","catalog.sqlite3-journal"]{
+        if link_like(&dir.join(name)){return Err(err("ERR_IO_PERMISSION","拒绝链接台账日志。"))}
+    }
+    Ok(())
+}
+struct Snapshot{relative:String,file:PathBuf,bytes:u64,sha256:String,identity:Value}
+fn reverify(s:&Snapshot)->R<()> {
+    let (bytes,digest,_)=recovery::digest_bound(&s.file,None,Some(&s.identity))?;
+    if bytes!=s.bytes||digest!=s.sha256{return Err(err("ERR_STALE_REVISION","已封存的迁移快照在升级过程中改变。"))}
+    Ok(())
+}
+fn backup(dir:&Path,source:&Connection,source_version:i64,expected_revision:i64,expected:&Schema,id:&str)->R<Snapshot>{
+    let root=dir.join("backups");
+    if link_like(&root){return Err(err("ERR_IO_PERMISSION","迁移备份目录不能为链接。"))}
+    if !root.exists(){fs::create_dir(&root).map_err(io_error)?;}
+    if !root.is_dir(){return Err(err("ERR_IO_PERMISSION","迁移备份目录不可用。"))}
+    let attempt= root.join(format!("migration-{id}"));
+    fs::create_dir(&attempt).map_err(io_error)?; // exclusive new location
+    valid_dir(&attempt)?;
+    let file=attempt.join(DB);
+    fs::OpenOptions::new().create_new(true).write(true).open(&file).map_err(io_error)?;
+    let mut dst=Connection::open_with_flags(&file,OpenFlags::SQLITE_OPEN_READ_WRITE|OpenFlags::SQLITE_OPEN_NOFOLLOW).map_err(db_error)?;
+    configure(&dst)?;
+    dst.pragma_update(None,"synchronous","FULL").map_err(db_error)?;
+    {
+        let b=Backup::new(source,&mut dst).map_err(db_error)?;
+        let start=Instant::now();
+        loop{
+            if start.elapsed()>Duration::from_secs(120){return Err(err("ERR_IO_PERMISSION","迁移前备份超过安全等待时限。"))}
+            match b.step(256).map_err(db_error)?{
+                StepResult::Done=>break,
+                StepResult::More=>{},
+                _=>std::thread::sleep(Duration::from_millis(20)),
+            }
+        }
+    }
+    // Make the snapshot self-contained; never rely on a companion WAL.
+    let mode:String=dst.pragma_update_and_check(None,"journal_mode","DELETE",|r|r.get(0)).map_err(db_error)?;
+    if !mode.eq_ignore_ascii_case("delete"){return Err(schema_error("迁移快照未封存为独立文件。"))}
+    verify_integrity(&dst)?;
+    if validate_header(&dst)?!=source_version||revision(&dst)?!=expected_revision||schema(&dst)?!=*expected{
+        return Err(schema_error("迁移前快照与锁定源库不一致。"));
+    }
+    drop(dst);
+    for s in ["catalog.sqlite3-wal","catalog.sqlite3-shm","catalog.sqlite3-journal"]{
+        if fs::symlink_metadata(attempt.join(s)).is_ok(){return Err(schema_error("迁移备份存在未封存日志。"))}
+    }
+    fs::OpenOptions::new().write(true).open(&file).map_err(io_error)?.sync_all().map_err(io_error)?;
+    let (bytes,sha256,identity)=recovery::digest_bound(&file,None,None)?;
+    let relative=format!("backups/migration-{id}/{DB}");
+    // Receipt exists ONLY after an independently verified, synced backup.
+    let mut receipt=fs::OpenOptions::new().create_new(true).write(true).open(attempt.join("verified-backup.json")).map_err(io_error)?;
+    receipt.write_all(json!({"migration_id":id,"state":"verified_pre_migration","from":source_version,"to":CURRENT,
+        "revision":expected_revision,"bytes":bytes,"sha256":sha256,"identity":identity,
+        "catalog":DB,"standalone":true,"not_a_success_receipt":true}).to_string().as_bytes()).map_err(io_error)?;
+    receipt.sync_all().map_err(io_error)?;
+    #[cfg(unix)]{
+        fs::File::open(&attempt).map_err(io_error)?.sync_all().map_err(io_error)?;
+        fs::File::open(&root).map_err(io_error)?.sync_all().map_err(io_error)?;
+        fs::File::open(dir).map_err(io_error)?.sync_all().map_err(io_error)?;
+    }
+    Ok(Snapshot{relative,file,bytes,sha256,identity})
+}
+
+/// Error messages carry a bounded attempt ID, never raw paths or source content.
+fn attempted(e:CoreError,id:&str)->CoreError{
+    err(e.code,&format!("{} 迁移编号：{id}；升级未成功确认，请先检查 health，不要继续写入或自动恢复。若备份目录有 verified-backup.json，可独立核验该备份；否则不要使用残留文件。",e.message))
+}
+fn migrate_impl(dir:&Path,after_ddl:impl FnOnce(&rusqlite::Transaction<'_>)->R<()>)->R<Value>{
+    migrate_bound_impl(dir,None,after_ddl)
+}
+fn migrate_bound_impl(dir:&Path,bound:Option<&StartupMigrationPlan>,after_ddl:impl FnOnce(&rusqlite::Transaction<'_>)->R<()>)->R<Value>{
+    // Refuse unknown/future/corrupt version before opening a writable handle.
+    let read=raw_connection(dir,false)?;
+    let v=validate_header(&read)?;
+    if let Some(p)=bound {
+        if p.from!=v||p.to!=CURRENT||p.revision!=revision(&read)?{return Err(startup_stale())}
+    }
+    if v==CURRENT{return Ok(json!({"schema_version":CURRENT,"migrated":false}))}
+    drop(read);
+    let guard=live_guard(&dir.join(DB))?;
+    verify_path(dir,&guard)?;
+    if let Some(p)=bound {if physical(&guard)?!=p.identity{return Err(startup_stale())}}
+    let mut c=raw_connection(dir,true)?;
+    c.pragma_update(None,"synchronous","FULL").map_err(db_error)?;
+    let tx=c.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_error)?;
+    let v=validate_header(&tx)?;
+    let old_revision=revision(&tx)?;
+    if let Some(p)=bound{if p.from!=v||p.to!=CURRENT||p.revision!=old_revision||physical(&guard)?!=p.identity{return Err(startup_stale())}}
+    if v==CURRENT {return Ok(json!({"schema_version":CURRENT,"migrated":false}))}
+    if old_revision==i64::MAX{return Err(schema_error("台账修订号越界；拒绝升级。"))}
+    verify_integrity(&tx)?;
+    let source_schema=schema(&tx)?;
+    // The app lazily persists two known scope-picker tables, outside versioned
+    // DDL. A valid existing picker must survive the upgrade, not be treated as
+    // arbitrary extra schema. Partial/modified tables still fail exact equality.
+    let picker=source_schema.iter().any(|r|r.0=="table"&&["scope_picker_meta","scope_picker_root"].contains(&r.1.as_str()));
+    let expected=expected_schema_with_picker(v,picker)?;
+    if source_schema!=expected{return Err(schema_error("台账原版结构与已知发行版不符；拒绝迁移。"))}
+    verify_path(dir,&guard)?;
+    let id=fresh_id()?;
+    // BEGIN IMMEDIATE reserves the writer; this separate read transaction
+    // sees the committed WAL view and cannot race with cooperating SQLite writes.
+    let source=raw_connection(dir,false).map_err(|e|attempted(e,&id))?;
+    source.execute_batch("BEGIN").map_err(|e|attempted(db_error(e),&id))?;
+    let out=(||->R<Value>{
+        if validate_header(&source)?!=v||revision(&source)?!=old_revision||schema(&source)?!=expected{
+            return Err(schema_error("迁移前读取视图和写锁源不一致。"))
+        }
+        let snapshot=backup(dir,&source,v,old_revision,&expected,&id)?;
+        drop(source); // finish reader before upgrading, including rollback-journal catalogs
+        verify_path(dir,&guard)?;
+        if v==1{tx.execute_batch(DDL2).map_err(db_error)?;}
+        if v<3{tx.execute_batch(DDL3).map_err(db_error)?;}
+        if v<4{tx.execute_batch(DDL4).map_err(db_error)?;}
+        if v<5{tx.execute_batch(DDL5).map_err(db_error)?;}
+        if v<6{tx.execute_batch(DDL6).map_err(db_error)?;}
+        if v<7{tx.execute_batch(DDL7).map_err(db_error)?;}
+        if v<8{tx.execute_batch(DDL8).map_err(db_error)?;}
+        tx.execute_batch(DDL9).map_err(db_error)?;
+        after_ddl(&tx)?;
+        if tx.execute("UPDATE catalog_meta SET global_revision=global_revision+1,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=1 AND global_revision=?",[old_revision]).map_err(db_error)?!=1{
+            return Err(schema_error("迁移修订号异常。"))
+        }
+        let detail=json!({"from":v,"to":CURRENT,"previous_revision":old_revision,"backup_relative_path":snapshot.relative,
+            "sha256":snapshot.sha256,"bytes":snapshot.bytes});
+        tx.execute("INSERT INTO operation_journal(id,operation_type,step_index,status,detail_json,created_at,updated_at)
+            VALUES(?,'schema_upgrade',1,'completed',?,datetime('now'),datetime('now'))",params![id,detail.to_string()]).map_err(db_error)?;
+        if validate_header(&tx)?!=CURRENT||schema(&tx)?!=expected_schema_with_picker(CURRENT,picker)?{
+            return Err(schema_error("升级后结构校验失败。"))
+        }
+        verify_integrity(&tx)?;
+        verify_path(dir,&guard)?;
+        reverify(&snapshot)?;
+        Ok(json!({"schema_version":CURRENT,"migrated":true,"migration_id":id,"backup":detail,"global_revision":old_revision+1}))
+    })();
+    match out {
+        Ok(value)=>{tx.commit().map_err(|e|attempted(db_error(e),&id))?;Ok(value)},
+        Err(e)=>match tx.rollback(){
+            Ok(())=>Err(attempted(e,&id)),
+            Err(_)=>Err(attempted(err("ERR_IO_PERMISSION","迁移失败且无法确认事务回滚，请停止使用当前台账。"),&id)),
+        }
+    }
+}
+pub fn upgrade(dir:&Path)->R<Value>{migrate_impl(dir,|_|Ok(()))}
+
+/// Read-only exact desktop migration proposal. Existing automatic compatibility
+/// stays available to core callers and CLI; the desktop shell can wait for
+/// explicit human consent before requesting the existing verified upgrade.
+#[derive(Debug,Clone)]
+pub struct StartupMigrationPlan{pub from:i64,pub to:i64,pub revision:i64,identity:(Value,Value)}
+fn startup_stale()->CoreError{err("ERR_STALE_REVISION","台账版本、修订号或物理身份已改变；请重新打开软件并核对迁移。")}
+pub fn startup_migration_plan(dir:&Path)->R<Option<StartupMigrationPlan>>{
+    if !dir.exists(){return Ok(None)}
+    valid_dir(dir)?;
+    if link_like(&dir.join(DB)){return Err(err("ERR_IO_PERMISSION","拒绝链接台账。"))}
+    if !dir.join(DB).exists(){return Ok(None)}
+    let guard=live_guard(&dir.join(DB))?;
+    verify_path(dir,&guard)?;
+    let c=raw_connection(dir,false)?;
+    let from=validate_header(&c)?;
+    let rev=revision(&c)?;
+    verify_path(dir,&guard)?;
+    if from==CURRENT{return Ok(None)}
+    Ok(Some(StartupMigrationPlan{from,to:CURRENT,revision:rev,identity:physical(&guard)?}))
+}
+pub fn apply_startup_migration(dir:&Path,plan:&StartupMigrationPlan)->R<Value>{
+    migrate_bound_impl(dir,Some(plan),|_|Ok(()))
+}
+
+/// Desktop startup only: existing native database can upgrade automatically.
+/// Empty/unavailable directory never creates a database. Future schema errors
+/// propagate before the first window, not via an application write operation.
+pub fn prepare_catalog_on_startup(dir:&Path)->R<Option<Value>>{
+    if !dir.exists(){return Ok(None)}
+    valid_dir(dir)?;
+    if link_like(&dir.join(DB)){return Err(err("ERR_IO_PERMISSION","拒绝链接台账。"))}
+    if !dir.join(DB).exists(){return Ok(None)}
+    let c=raw_connection(dir,false)?;
+    let v=validate_header(&c)?;
+    drop(c);
+    if v<CURRENT {upgrade(dir).map(Some)} else {Ok(None)}
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]
+    fn desktop_v3_proposal_decline_stale_and_confirm(){
+        let d=tempfile::tempdir().unwrap();let path=d.path().join(DB);
+        let mut c=Connection::open(&path).unwrap();c.execute_batch(DDL).unwrap();c.execute_batch(DDL2).unwrap();c.execute_batch(DDL3).unwrap();pandian_m1_scopes::install_schema(&mut c).unwrap();c.execute("INSERT INTO scope_picker_meta VALUES(1,7,2)",[]).unwrap();c.execute("INSERT INTO scope_picker_root VALUES(0,'scope-1','C:/Existing',8,'win-c','fid',NULL)",[]).unwrap();
+        c.execute("INSERT INTO app_settings VALUES('fixture','{\"preexisting\":true}','t')",[]).unwrap();drop(c);
+        let original=fs::read(&path).unwrap();
+        let plan=startup_migration_plan(d.path()).unwrap().unwrap();
+        assert_eq!((plan.from,plan.to,plan.revision),(3,CURRENT,1));
+        // Read-only proposal, callback declining would not call apply.
+        assert_eq!(fs::read(&path).unwrap(),original);assert!(!d.path().join("backups").exists());
+        let c=Connection::open(&path).unwrap();c.execute("UPDATE catalog_meta SET global_revision=2 WHERE id=1",[]).unwrap();drop(c);
+        assert_eq!(apply_startup_migration(d.path(),&plan).unwrap_err().code,"ERR_STALE_REVISION");assert!(!d.path().join("backups").exists());
+        let confirmed=startup_migration_plan(d.path()).unwrap().unwrap();
+        let v=apply_startup_migration(d.path(),&confirmed).unwrap();assert_eq!(v["migrated"],true);assert_eq!(v["global_revision"],3);
+        let backup=d.path().join(v["backup"]["backup_relative_path"].as_str().unwrap());
+        let receipt:Value=serde_json::from_slice(&fs::read(backup.parent().unwrap().join("verified-backup.json")).unwrap()).unwrap();
+        assert_eq!(receipt["sha256"],v["backup"]["sha256"]);
+        let old=Connection::open_with_flags(&backup,OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();assert_eq!(validate_header(&old).unwrap(),3);assert_eq!(revision(&old).unwrap(),2);
+        let live=raw_connection(d.path(),false).unwrap();assert_eq!(validate_header(&live).unwrap(),CURRENT);assert_eq!(live.query_row("SELECT revision FROM scope_picker_meta",[],|r|r.get::<_,i64>(0)).unwrap(),7);assert_eq!(old.query_row("SELECT revision FROM scope_picker_meta",[],|r|r.get::<_,i64>(0)).unwrap(),7);
+        assert_eq!(live.query_row("SELECT value_json FROM app_settings WHERE key='fixture'",[],|r|r.get::<_,String>(0)).unwrap(),"{\"preexisting\":true}");
+        assert!(startup_migration_plan(d.path()).unwrap().is_none());
+        assert_eq!(fs::read_dir(d.path().join("backups")).unwrap().count(),1);
+    }
+    #[test]
+    fn desktop_proposal_replaced_identity_refused(){
+        let d=tempfile::tempdir().unwrap();let path=d.path().join(DB);
+        let c=Connection::open(&path).unwrap();c.execute_batch(DDL).unwrap();drop(c);
+        let proposal=startup_migration_plan(d.path()).unwrap().unwrap();
+        fs::rename(&path,d.path().join("original.sqlite")).unwrap();fs::copy(d.path().join("original.sqlite"),&path).unwrap();
+        assert_eq!(apply_startup_migration(d.path(),&proposal).unwrap_err().code,"ERR_STALE_REVISION");
+        assert!(!d.path().join("backups").exists());
+        let empty=tempfile::tempdir().unwrap();assert!(startup_migration_plan(empty.path()).unwrap().is_none());
+    }
+
+    #[test]
+    fn fault_after_ddl_rolls_back(){
+        let d=tempfile::tempdir().unwrap();
+        let c=Connection::open(d.path().join(DB)).unwrap();c.execute_batch(DDL).unwrap();
+        c.execute("INSERT INTO app_settings VALUES('fixture','{}','t')",[]).unwrap();drop(c);
+        let e=migrate_impl(d.path(),|_|Err(err("ERR_DB_INCOMPATIBLE","synthetic post-DDL fault"))).unwrap_err();
+        assert!(e.message.contains("synthetic post-DDL fault")&&e.message.contains("迁移编号"));
+        let c=raw_connection(d.path(),false).unwrap();assert_eq!(validate_header(&c).unwrap(),1);
+        assert_eq!(revision(&c).unwrap(),1);
+        assert_eq!(c.query_row("SELECT count(*) FROM schema_migrations",[],|r|r.get::<_,i64>(0)).unwrap(),1);
+        assert_eq!(c.query_row("SELECT count(*) FROM operation_journal",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+        assert_eq!(c.query_row("SELECT count(*) FROM sqlite_schema WHERE name='idx_assets_active_display_name'",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+        assert_eq!(c.query_row("SELECT value_json FROM app_settings WHERE key='fixture'",[],|r|r.get::<_,String>(0)).unwrap(),"{}");
+        let attempt=fs::read_dir(d.path().join("backups")).unwrap().next().unwrap().unwrap().path();
+        assert!(attempt.join("verified-backup.json").is_file());
+        let saved=Connection::open_with_flags(attempt.join(DB),OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        assert_eq!(validate_header(&saved).unwrap(),1);
+    }
+    #[test]
+    fn backup_changed_after_ddl_aborts_before_commit(){
+        let d=tempfile::tempdir().unwrap();
+        let c=Connection::open(d.path().join(DB)).unwrap();c.execute_batch(DDL).unwrap();drop(c);
+        let e=migrate_impl(d.path(),|_|{
+            let attempt=fs::read_dir(d.path().join("backups")).unwrap().next().unwrap().unwrap().path();
+            let path=attempt.join(DB);fs::write(path,b"synthetic replaced backup").unwrap();Ok(())
+        }).unwrap_err();
+        assert_eq!(e.code,"ERR_STALE_REVISION");assert!(e.message.contains("迁移编号"));
+        let c=raw_connection(d.path(),false).unwrap();
+        assert_eq!(validate_header(&c).unwrap(),1);assert_eq!(revision(&c).unwrap(),1);
+    }
+
+}

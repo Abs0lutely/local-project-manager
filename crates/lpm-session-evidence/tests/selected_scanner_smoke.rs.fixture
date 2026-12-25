@@ -1,0 +1,27 @@
+use pandian_m1_session_evidence::{collect_session,ScannedRoot,Includes};
+use std::collections::BTreeSet;
+use std::path::Path;
+fn main(){
+    let argv=std::env::args_os().skip(1).collect::<Vec<_>>();
+    let first=Path::new(&argv[0]);let second=Path::new(&argv[1]);
+    let observe=|root:&Path|{
+        let identity=pandian_scanner::observe_item_identity(root).expect("physical scanner identity");
+        let volume=identity["volume_id"].as_str().unwrap().to_owned();
+        let snapshot=pandian_scanner::planned_snapshot(root,&volume,&identity,4,BTreeSet::new(),&[],|_|false).unwrap();
+        assert_eq!(snapshot["run"]["status"],"completed");
+        (volume,snapshot)
+    };
+    let (vol1,snap1)=observe(first);let (vol2,snap2)=observe(second);
+    let r=collect_session(&[
+        ScannedRoot{root_id:"one",root:first,expected_volume:&vol1,snapshot:&snap1},
+        ScannedRoot{root_id:"two",root:second,expected_volume:&vol2,snapshot:&snap2},
+    ],Includes::default()).unwrap();
+    assert_eq!(r.roots.len(),2);
+    for x in r.roots{
+        assert!(x.filesystem_complete);
+        assert_eq!(x.sources["windows_installation"],"not_selected");
+        assert!(x.recognition["candidates"].as_array().unwrap().iter().any(|x|x["kind"]=="project"));
+        assert!(x.normal_entries.is_empty());
+    }
+    println!("PASS formal planned_snapshot → session sources off → actual engine, same two physical selected roots, no launch approvals");
+}

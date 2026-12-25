@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "m0-main",
+  "description": "Local M0 webview; only application-owned native commands, no opener/filesystem/plugin access.",
+  "windows": ["main"],
+  "permissions": ["core:event:allow-listen","core:event:allow-unlisten"]
+}

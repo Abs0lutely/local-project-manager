@@ -1,0 +1,8 @@
+[workspace]
+members = ["crates/lpm-core","crates/lpm-cli","crates/lpm-os-win","crates/lpm-rules","crates/lpm-scanner","crates/lpm-discovery-read","crates/lpm-review-commit","crates/lpm-scopes","crates/lpm-session-evidence","crates/lpm-library-query","crates/lpm-mcp","crates/lpm-desktop"]
+default-members = ["crates/lpm-core","crates/lpm-cli","crates/lpm-os-win","crates/lpm-rules"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0-m1.1"
+edition = "2021"

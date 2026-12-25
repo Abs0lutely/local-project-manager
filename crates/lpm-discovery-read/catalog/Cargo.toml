@@ -1,0 +1,12 @@
+[package]
+name="pandian-native-catalog-bridge"
+version="0.1.0"
+edition="2021"
+publish=false
+[dependencies]
+pandian-history-lab={path="history"}
+rusqlite={version="0.32",features=["bundled"]}
+serde_json="1"
+sha2="0.10"
+[dev-dependencies]
+tempfile="3"

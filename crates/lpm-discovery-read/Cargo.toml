@@ -1,0 +1,17 @@
+[package]
+name = "pandian-discovery-panel-read"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+serde = {version="1.0",features=["derive"]}
+serde_json = "1.0"
+rusqlite = {version="0.32",features=["bundled"]}
+sha2 = "0.10"
+pandian-native-catalog-bridge={path="catalog"}
+
+[dev-dependencies]
+tempfile = "3"
+[target.'cfg(windows)'.dependencies]
+windows-sys={version="=0.61.2",features=["Win32_Storage_FileSystem"]}

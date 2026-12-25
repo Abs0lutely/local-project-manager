@@ -1,0 +1,15 @@
+[package]
+name = "lpm-cli"
+version = "0.1.0-m1.1"
+edition = "2021"
+
+[[bin]]
+name = "lpm"
+path = "src/main.rs"
+
+[dependencies]
+lpm-core = { path = "../lpm-core" }
+serde_json = "1"
+
+[dev-dependencies]
+rusqlite = { version = "0.32", features = ["bundled"] }

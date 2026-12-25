@@ -1,0 +1,4 @@
+[package]
+name="lpm-mcp"
+version.workspace=true
+edition.workspace=true

@@ -1,0 +1,358 @@
+{
+  "schema_version": "1.0",
+  "min_app_version": "0.1.0",
+  "pack_id": "builtin.safe-static",
+  "version": "0.1.0",
+  "rules": [
+    {
+      "id": "installed.evidence",
+      "priority_tier": "builtin",
+      "target_kind": "app",
+      "target_delivery": "installed",
+      "primary_purpose": "application",
+      "confidence": 0.92,
+      "when": {
+        "signal": "installed"
+      }
+    },
+    {
+      "id": "portable.declared",
+      "priority_tier": "builtin",
+      "target_kind": "app",
+      "target_delivery": "portable",
+      "primary_purpose": "application",
+      "confidence": 0.92,
+      "when": {
+        "signal": "portable_official"
+      }
+    },
+    {
+      "id": "distribution.third-party",
+      "priority_tier": "builtin",
+      "target_kind": "package",
+      "target_delivery": "repack",
+      "primary_purpose": "application",
+      "confidence": 0.93,
+      "when": {
+        "all": [
+          {
+            "signal": "third_party_distribution"
+          },
+          {
+            "any": [
+              {
+                "signal": "service_entry"
+              },
+              {
+                "file_matches_glob": [
+                  "*.bat",
+                  "*.cmd",
+                  "*.exe",
+                  "*.sh"
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "self-deployed.declared",
+      "priority_tier": "builtin",
+      "target_kind": "project",
+      "target_delivery": "self_deployed",
+      "primary_purpose": "development",
+      "confidence": 0.92,
+      "when": {
+        "signal": "self_deployed"
+      }
+    },
+    {
+      "id": "cli.independent",
+      "priority_tier": "builtin",
+      "target_kind": "cli_tool",
+      "target_delivery": "unknown",
+      "primary_purpose": "command_line",
+      "confidence": 0.91,
+      "when": {
+        "signal": "independent_cli"
+      }
+    },
+    {
+      "id": "script.user",
+      "priority_tier": "builtin",
+      "target_kind": "script",
+      "target_delivery": "unknown",
+      "primary_purpose": "unknown",
+      "confidence": 0.96,
+      "when": {
+        "signal": "user_registered"
+      }
+    },
+    {
+      "id": "archive.known-complete",
+      "priority_tier": "builtin",
+      "target_kind": "archive",
+      "target_delivery": "unknown",
+      "primary_purpose": "archival",
+      "confidence": 0.9,
+      "when": {
+        "signal": "archive_complete"
+      }
+    },
+    {
+      "id": "archive.partial",
+      "priority_tier": "builtin",
+      "target_kind": "archive",
+      "target_delivery": "unknown",
+      "primary_purpose": "archival",
+      "confidence": 0.69,
+      "when": {
+        "signal": "archive_partial"
+      }
+    },
+    {
+      "id": "project.manifest-and-entry",
+      "priority_tier": "builtin",
+      "target_kind": "project",
+      "target_delivery": "unknown",
+      "primary_purpose": "development",
+      "confidence": 0.87,
+      "when": {
+        "all": [
+          {
+            "any": [
+              {
+                "file_exists_any": [
+                  "pyproject.toml",
+                  "package.json",
+                  "Cargo.toml",
+                  "go.mod",
+                  "CMakeLists.txt"
+                ]
+              },
+              {
+                "file_matches_glob": [
+                  "*.csproj",
+                  "*.sln",
+                  "*.slnx"
+                ]
+              }
+            ]
+          },
+          {
+            "any": [
+              {
+                "signal": "service_entry"
+              },
+              {
+                "signal": "node_service"
+              },
+              {
+                "signal": "python_service"
+              },
+              {
+                "file_exists_any": [
+                  "main.py",
+                  "app.py",
+                  "server.py",
+                  "index.js",
+                  "server.js",
+                  "main.js",
+                  "main.ts",
+                  "main.go",
+                  "src/main.rs",
+                  "Program.cs"
+                ]
+              }
+            ]
+          },
+          {
+            "not": {
+              "any": [
+                {
+                  "signal": "self_deployed"
+                },
+                {
+                  "signal": "third_party_distribution"
+                },
+                {
+                  "signal": "installed"
+                },
+                {
+                  "signal": "portable_official"
+                },
+                {
+                  "signal": "independent_cli"
+                },
+                {
+                  "signal": "chapter"
+                },
+                {
+                  "signal": "static_component"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "project.repository-with-entry",
+      "priority_tier": "builtin",
+      "target_kind": "project",
+      "target_delivery": "unknown",
+      "primary_purpose": "development",
+      "confidence": 0.85,
+      "when": {
+        "all": [
+          {
+            "signal": "git_repo"
+          },
+          {
+            "any": [
+              {
+                "signal": "service_entry"
+              },
+              {
+                "file_exists_any": [
+                  "main.py",
+                  "app.py",
+                  "server.py",
+                  "index.js",
+                  "main.go",
+                  "src/main.rs"
+                ]
+              }
+            ]
+          },
+          {
+            "not": {
+              "any": [
+                {
+                  "signal": "self_deployed"
+                },
+                {
+                  "signal": "third_party_distribution"
+                },
+                {
+                  "signal": "installed"
+                },
+                {
+                  "signal": "portable_official"
+                },
+                {
+                  "signal": "independent_cli"
+                },
+                {
+                  "signal": "chapter"
+                },
+                {
+                  "signal": "static_component"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "workspace.sentinel",
+      "priority_tier": "builtin",
+      "target_kind": "project",
+      "target_delivery": "unknown",
+      "primary_purpose": "development",
+      "confidence": 0.86,
+      "when": {
+        "all": [
+          {
+            "any": [
+              {
+                "signal": "csharp_solution"
+              },
+              {
+                "signal": "go_workspace"
+              }
+            ]
+          },
+          {
+            "not": {
+              "any": [
+                {
+                  "signal": "self_deployed"
+                },
+                {
+                  "signal": "third_party_distribution"
+                },
+                {
+                  "signal": "installed"
+                },
+                {
+                  "signal": "portable_official"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "project.manifest-review",
+      "priority_tier": "builtin",
+      "target_kind": "unknown",
+      "target_delivery": "unknown",
+      "primary_purpose": "unknown",
+      "confidence": 0.52,
+      "when": {
+        "all": [
+          {
+            "file_exists_any": [
+              "pyproject.toml",
+              "package.json",
+              "Cargo.toml",
+              "go.mod",
+              "CMakeLists.txt"
+            ]
+          },
+          {
+            "not": {
+              "any": [
+                {
+                  "signal": "static_component"
+                },
+                {
+                  "signal": "chapter"
+                },
+                {
+                  "signal": "environment"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "chapter.provider",
+      "priority_tier": "builtin",
+      "target_kind": "project",
+      "target_delivery": "unknown",
+      "primary_purpose": "learning",
+      "confidence": 0.54,
+      "when": {
+        "signal": "chapter"
+      }
+    },
+    {
+      "id": "launcher.insufficient-source",
+      "priority_tier": "builtin",
+      "target_kind": "unknown",
+      "target_delivery": "unknown",
+      "primary_purpose": "unknown",
+      "confidence": 0.58,
+      "when": {
+        "signal": "plausible_launcher_without_source"
+      }
+    }
+  ]
+}

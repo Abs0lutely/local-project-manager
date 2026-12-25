@@ -1,0 +1,11 @@
+[package]
+name="pandian-review-commit"
+version="0.1.0"
+edition="2021"
+publish=false
+[dependencies]
+pandian-native-catalog-bridge={path="../lpm-discovery-read/catalog"}
+rusqlite={version="0.32",features=["bundled"]}
+serde_json="1"
+sha2="0.10"
+getrandom="0.2"

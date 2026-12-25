@@ -1,0 +1,8 @@
+[package]
+name="pandian-start-menu"
+version="0.1.0-v5"
+edition="2021"
+publish=false
+[target.'cfg(windows)'.dependencies]
+lpm-os-win={package="pandian-m0-readonly-slice",path="../providers/vendor/m0-readonly"}
+windows-sys={version="=0.61.2",features=["Win32_Foundation","Win32_UI_Shell","Win32_System_Com"]}

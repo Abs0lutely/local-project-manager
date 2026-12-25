@@ -1,0 +1,10 @@
+[package]
+name="pandian-m1-win-providers"
+version="0.1.0-v5"
+edition="2021"
+publish=false
+[dependencies]
+[target.'cfg(windows)'.dependencies]
+sha2="=0.10.9"
+lpm_os_win={package="pandian-m0-readonly-slice",path="vendor/m0-readonly"}
+windows-sys={version="=0.61.2",features=["Win32_Storage_FileSystem","Win32_Foundation","Win32_System_Registry"]}
