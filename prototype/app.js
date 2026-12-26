@@ -1,6 +1,6 @@
 "use strict";
 
-// S1c: illustrative feedback and stopping only; no device enumeration or catalog.
+// S1d: five synthetic items in an in-memory example catalog; no native scan or persistence.
 const start = document.getElementById("start");
 const stop = document.getElementById("stop");
 const feedback = document.getElementById("feedback");
@@ -8,11 +8,30 @@ const details = document.getElementById("scan-details");
 const drive = document.getElementById("scan-drive");
 const found = document.getElementById("scan-found");
 const phase = document.getElementById("scan-phase");
+const ledgerStatus = document.getElementById("ledger-status");
+
+// Example identifiers are fixed within this prototype, not real file identities.
+const examples = Object.freeze([
+  Object.freeze({ id: "example-01", name: "示例编辑器" }),
+  Object.freeze({ id: "example-02", name: "示例绘图软件" }),
+  Object.freeze({ id: "example-03", name: "示例开发项目" }),
+  Object.freeze({ id: "example-04", name: "示例资料集合" }),
+  Object.freeze({ id: "example-05", name: "示例整合包" })
+]);
+const exampleLedger = new Map();
+
+function registerCompletedExamples() {
+  const before = exampleLedger.size;
+  for (const item of examples) exampleLedger.set(item.id, item);
+  ledgerStatus.textContent = "内存示例台账：已登记 " + exampleLedger.size + " 个项目（关闭或刷新不保存）。";
+  return exampleLedger.size - before;
+}
+
 
 const stages = [
   { drive: "C:（示例）", found: 0, phase: "查找文件夹" },
   { drive: "D:（示例）", found: 2, phase: "查找文件夹" },
-  { drive: "D:（示例）", found: 5, phase: "整理和识别项目" }
+  { drive: "D:（示例）", found: examples.length, phase: "整理和识别项目" }
 ];
 let running = false;
 let timer = null;
@@ -35,8 +54,9 @@ function finish() {
 function next(index, run) {
   if (!running || run !== generation) return;
   if (index === stages.length) {
-    showStage({ drive: "无（模拟已结束）", found: 5, phase: "模拟完成" });
-    feedback.textContent = "模拟盘点已结束。未读取本机文件，未登记任何项目。";
+    showStage({ drive: "无（模拟已结束）", found: examples.length, phase: "模拟完成" });
+    const added = registerCompletedExamples();
+    feedback.textContent = "模拟盘点已结束，已自动登记示例项目。本轮新增 " + added + " 个；未读取本机文件，未写入真实台账。";
     finish();
     return;
   }
@@ -66,6 +86,6 @@ stop.addEventListener("click", () => {
   timer = null;
   drive.textContent = "无（模拟已停止）";
   phase.textContent = "模拟已停止";
-  feedback.textContent = "已停止本次模拟盘点。未读取本机文件，未登记任何项目。";
+  feedback.textContent = "已停止本次模拟盘点。本轮未登记项目；之前的示例台账不变。未读取本机文件。";
   finish();
 });

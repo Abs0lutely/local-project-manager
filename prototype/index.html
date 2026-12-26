@@ -17,7 +17,7 @@
       <div>
         <p class="eyebrow">首页</p>
         <h1 id="home-title">找出电脑里的软件和项目</h1>
-        <p class="description">从这里开始盘点。此原型演示开始按钮和模拟进度，不读取电脑上的文件或保存项目。</p>
+        <p class="description">从这里开始盘点。此原型只使用示例数据，在内存演示盘点和登记，不读取本机文件或保存真实项目。</p>
         <button id="start" class="primary" type="button">开始盘点</button>
         <button id="stop" class="scan-stop" type="button" hidden>停止扫描</button>
         <p id="feedback" class="feedback" role="status" aria-live="polite">尚未开始。</p>
@@ -26,6 +26,7 @@
           <dt>模拟发现项目数</dt><dd id="scan-found">0</dd>
           <dt>当前阶段</dt><dd id="scan-phase">尚未开始</dd>
         </dl>
+        <p id="ledger-status" class="feedback" aria-live="polite">内存示例台账：已登记 0 个项目（关闭或刷新不保存）。</p>
       </div>
       <div class="home-art" aria-hidden="true">
         <svg viewBox="0 0 180 140" focusable="false">
