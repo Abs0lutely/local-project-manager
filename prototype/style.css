@@ -68,3 +68,9 @@ h1 { font-size: 35px; max-width: 520px; font-weight: 650; line-height: 1.25; mar
 .scan-details[hidden] { display: none; }
 .scan-details dt { color: var(--muted); }
 .scan-details dd { margin: 0; font-weight: 550; }
+
+/* Stop is an alternate action exclusively during the running simulation. */
+.scan-stop { font: inherit; min-height: 45px; margin-inline-start: 8px; padding: 9px 16px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); cursor: pointer; }
+.scan-stop:hover { background: var(--accent2); }
+.scan-stop:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
+.scan-stop[hidden] { display: none; }
