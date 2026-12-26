@@ -53,13 +53,15 @@ function renderLibrary() {
   }
 }
 
-openLibrary.addEventListener("click", () => {
+function showLibrary() {
   if (running || resultDialog.open) return;
   renderLibrary();
   home.hidden = true;
   library.hidden = false;
   libraryTitle.focus();
-});
+}
+
+openLibrary.addEventListener("click", showLibrary);
 
 returnHome.addEventListener("click", () => {
   library.hidden = true;
@@ -80,17 +82,21 @@ function showCompletion(added) {
   resultTotal.textContent = String(exampleLedger.size);
   if (!resultDialog.open) {
     openLibrary.disabled = true;
+    resultDialog.returnValue = "";
     resultDialog.showModal();
     resultConfirm.focus();
   }
 }
 
-resultConfirm.addEventListener("click", () => resultDialog.close());
+resultConfirm.addEventListener("click", () => resultDialog.close("open-library"));
 resultDialog.addEventListener("close", () => {
-  if (!running && !resultDialog.open) {
-    openLibrary.disabled = false;
-    start.focus();
+  if (running || resultDialog.open) return;
+  openLibrary.disabled = false;
+  if (resultDialog.returnValue === "open-library") {
+    showLibrary();
+    return;
   }
+  start.focus();
 });
 
 
