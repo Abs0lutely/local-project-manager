@@ -20,6 +20,7 @@ const libraryRows = document.getElementById("library-rows");
 const projectDetail = document.getElementById("project-detail");
 const projectDetailTitle = document.getElementById("project-detail-title");
 const projectDetailName = document.getElementById("project-detail-name");
+const projectDetailValues = document.querySelectorAll("#project-detail-fields [data-field]");
 const returnToLibrary = document.getElementById("return-library");
 const categoryFilter = document.getElementById("library-category");
 const defaultCategory = document.getElementById("library-category-default");
@@ -52,6 +53,15 @@ const classifiedCategories = new Set(
 );
 let selectedExampleId = null;
 
+function projectFields(item) {
+  return {
+    category: classifiedCategories.has(item.category) ? item.category : "未分类",
+    version: item.version ?? "未确认",
+    location: item.location ?? "未确认",
+    size: item.size ?? "待统计"
+  };
+}
+
 function renderLibrary() {
   libraryRows.replaceChildren();
   const selectedCategory = categoryFilter.value;
@@ -62,9 +72,10 @@ function renderLibrary() {
     if (query && !item.name.toLowerCase().includes(query)) continue;
     if (selectedDrive !== "all" && exampleDrives.get(item.id) !== selectedDrive) continue;
 
-    const isClassified = classifiedCategories.has(item.category);
-    const category = isClassified ? item.category : "未分类";
-    const matches = selectedCategory === "classified" ? isClassified : selectedCategory === "all" || selectedCategory === category;
+    const fields = projectFields(item);
+    const matches = selectedCategory === "classified"
+      ? fields.category !== "未分类"
+      : selectedCategory === "all" || selectedCategory === fields.category;
     if (!matches) continue;
 
     const row = libraryRows.insertRow();
@@ -82,7 +93,7 @@ function renderLibrary() {
     icon.setAttribute("aria-hidden", "true");
     selectButton.append(icon, item.name);
     row.insertCell().append(selectButton);
-    for (const text of [category, item.version ?? "未确认", item.location ?? "未确认", item.size ?? "待统计"]) {
+    for (const text of Object.values(fields)) {
       row.insertCell().textContent = text;
     }
   }
@@ -124,6 +135,10 @@ libraryRows.addEventListener("dblclick", event => {
 
   selectLibraryRow(row);
   projectDetailName.textContent = item.name;
+  const fields = projectFields(item);
+  for (const value of projectDetailValues) {
+    value.textContent = fields[value.dataset.field];
+  }
   library.hidden = true;
   projectDetail.hidden = false;
   projectDetailTitle.focus();
