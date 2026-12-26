@@ -18,7 +18,11 @@ const library = document.getElementById("library");
 const libraryTitle = document.getElementById("library-title");
 const libraryRows = document.getElementById("library-rows");
 const categoryFilter = document.getElementById("library-category");
+const defaultCategory = document.getElementById("library-category-default");
+const searchCategory = document.getElementById("library-category-search-all");
 const driveFilter = document.getElementById("library-drive");
+const nameSearch = document.getElementById("library-search");
+const searchStatus = document.getElementById("library-search-status");
 const openLibrary = document.getElementById("open-library");
 const returnHome = document.getElementById("return-home");
 
@@ -47,7 +51,9 @@ function renderLibrary() {
   libraryRows.replaceChildren();
   const selectedCategory = categoryFilter.value;
   const selectedDrive = driveFilter.value;
+  const query = nameSearch.value.trim().toLowerCase();
   for (const item of exampleLedger.values()) {
+    if (query && !item.name.toLowerCase().includes(query)) continue;
     if (selectedDrive !== "all" && exampleDrives.get(item.id) !== selectedDrive) continue;
 
     const isClassified = classifiedCategories.has(item.category);
@@ -73,13 +79,29 @@ function renderLibrary() {
     if (exampleLedger.size === 0) {
       empty.textContent = "还没有示例项目。";
     } else {
-      empty.textContent = selectedDrive === "all" ? "此分类暂无示例项目。" : "当前筛选条件下暂无示例项目。";
+      empty.textContent = selectedDrive === "all" && !query ? "此分类暂无示例项目。" : "当前筛选条件下暂无示例项目。";
     }
   }
 }
 
-categoryFilter.addEventListener("change", renderLibrary);
+function renderSearchStatus() {
+  searchStatus.textContent = searchCategory.selected ? "名称搜索已切换到「全部分类」。" : "";
+}
+
+categoryFilter.addEventListener("change", () => {
+  renderSearchStatus();
+  renderLibrary();
+});
 driveFilter.addEventListener("change", renderLibrary);
+nameSearch.addEventListener("input", () => {
+  if (nameSearch.value.trim()) {
+    if (defaultCategory.selected) searchCategory.selected = true;
+  } else if (searchCategory.selected) {
+    defaultCategory.selected = true;
+  }
+  renderSearchStatus();
+  renderLibrary();
+});
 
 function showLibrary() {
   if (running || resultDialog.open) return;

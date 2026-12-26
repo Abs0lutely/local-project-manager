@@ -50,7 +50,10 @@
       <div class="library-filter">
         <label for="library-category">分类</label>
         <select id="library-category">
-          <option value="classified" selected>已分类主项</option>
+          <!-- Keep automatic choices distinct from the same labels chosen by the user. -->
+          <option id="library-category-default" value="classified" hidden selected>已分类主项</option>
+          <option id="library-category-search-all" value="all" hidden>全部分类</option>
+          <option value="classified">已分类主项</option>
           <option value="all">全部分类</option>
           <option data-category>独立软件</option>
           <option data-category>开发项目</option>
@@ -70,7 +73,12 @@
           <option value="E">E:</option>
         </select>
       </div>
+      <div class="library-filter">
+        <label for="library-search">名称搜索</label>
+        <input id="library-search" type="search" autocomplete="off" spellcheck="false" aria-describedby="library-search-status">
+      </div>
     </div>
+    <p id="library-search-status" class="library-search-status" role="status"></p>
     <div class="library-scroll" role="region" aria-label="示例项目列表" tabindex="0">
       <table class="library-table" aria-label="示例项目">
         <thead>

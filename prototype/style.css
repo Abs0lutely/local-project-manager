@@ -98,12 +98,15 @@ h1 { font-size: 35px; max-width: 520px; font-weight: 650; line-height: 1.25; mar
 .library-description { margin: 12px 0 18px; color: var(--muted); }
 .library-filters { display: flex; flex-wrap: wrap; gap: 8px 18px; margin-bottom: 12px; }
 .library-filter { display: flex; align-items: center; gap: 10px; }
-.library-filter select {
+.library-filter :is(select, input) {
   font: inherit; min-height: 40px; padding: 6px 10px;
   border: 1px solid var(--line); border-radius: 8px;
   background: var(--surface); color: var(--ink);
 }
-.library-filter select:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
+.library-filter :is(select, input):focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
+.library-filter input { width: 160px; }
+.library-search-status { margin: 0; color: var(--muted); }
+.library-search-status:not(:empty) { margin-bottom: 12px; }
 .library-scroll { overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; }
 .library-table { width: 100%; min-width: 35rem; border-collapse: collapse; background: var(--surface); }
 .library-table thead { background: var(--accent2); }
