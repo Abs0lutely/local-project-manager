@@ -96,7 +96,8 @@ h1 { font-size: 35px; max-width: 520px; font-weight: 650; line-height: 1.25; mar
 .library-nav:focus-visible, .library-scroll:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
 .library-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
 .library-description { margin: 12px 0 18px; color: var(--muted); }
-.library-filter { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+.library-filters { display: flex; flex-wrap: wrap; gap: 8px 18px; margin-bottom: 12px; }
+.library-filter { display: flex; align-items: center; gap: 10px; }
 .library-filter select {
   font: inherit; min-height: 40px; padding: 6px 10px;
   border: 1px solid var(--line); border-radius: 8px;
