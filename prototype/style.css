@@ -61,3 +61,10 @@ h1 { font-size: 35px; max-width: 520px; font-weight: 650; line-height: 1.25; mar
 @media (prefers-reduced-transparency: reduce), (forced-colors: active) {
   .topbar { backdrop-filter: none; background: var(--surface); }
 }
+
+/* The additional S1b feedback, below the existing primary action. */
+.primary:disabled { cursor: default; opacity: .72; }
+.scan-details { margin: 8px 0 0; display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; max-width: 515px; color: var(--ink); }
+.scan-details[hidden] { display: none; }
+.scan-details dt { color: var(--muted); }
+.scan-details dd { margin: 0; font-weight: 550; }

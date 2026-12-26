@@ -17,9 +17,14 @@
       <div>
         <p class="eyebrow">首页</p>
         <h1 id="home-title">找出电脑里的软件和项目</h1>
-        <p class="description">从这里开始盘点。此原型只演示首次打开和开始按钮，不读取电脑上的文件或保存项目。</p>
+        <p class="description">从这里开始盘点。此原型演示开始按钮和模拟进度，不读取电脑上的文件或保存项目。</p>
         <button id="start" class="primary" type="button">开始盘点</button>
         <p id="feedback" class="feedback" role="status" aria-live="polite">尚未开始。</p>
+        <dl id="scan-details" class="scan-details" aria-label="模拟盘点详情" hidden>
+          <dt>当前示例盘符</dt><dd id="scan-drive">—</dd>
+          <dt>模拟发现项目数</dt><dd id="scan-found">0</dd>
+          <dt>当前阶段</dt><dd id="scan-phase">尚未开始</dd>
+        </dl>
       </div>
       <div class="home-art" aria-hidden="true">
         <svg viewBox="0 0 180 140" focusable="false">
