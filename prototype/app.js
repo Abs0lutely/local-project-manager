@@ -1,6 +1,5 @@
 "use strict";
 
-// S1e: completion dialog after the synthetic in-memory registration; no native scan.
 const start = document.getElementById("start");
 const stop = document.getElementById("stop");
 const feedback = document.getElementById("feedback");
@@ -14,17 +13,59 @@ const resultFound = document.getElementById("result-found");
 const resultAdded = document.getElementById("result-added");
 const resultTotal = document.getElementById("result-total");
 const resultConfirm = document.getElementById("result-confirm");
-
+const home = document.getElementById("home");
+const library = document.getElementById("library");
+const libraryTitle = document.getElementById("library-title");
+const libraryRows = document.getElementById("library-rows");
+const openLibrary = document.getElementById("open-library");
+const returnHome = document.getElementById("return-home");
 
 // Example identifiers are fixed within this prototype, not real file identities.
 const examples = Object.freeze([
-  Object.freeze({ id: "example-01", name: "示例编辑器" }),
-  Object.freeze({ id: "example-02", name: "示例绘图软件" }),
-  Object.freeze({ id: "example-03", name: "示例开发项目" }),
-  Object.freeze({ id: "example-04", name: "示例资料集合" }),
-  Object.freeze({ id: "example-05", name: "示例整合包" })
+  Object.freeze({ id: "example-01", name: "示例编辑器", category: "独立软件", version: "1.2.0", location: "示例位置 · 工具区", size: "24 MB" }),
+  Object.freeze({ id: "example-02", name: "示例绘图软件", category: "独立软件", version: "2.4.1", location: "示例位置 · 创作区", size: "86 MB" }),
+  Object.freeze({ id: "example-03", name: "示例开发项目", category: "开发项目", version: null, location: "示例位置 · 项目区", size: null }),
+  Object.freeze({ id: "example-04", name: "示例资料集合", category: "资料与资源", version: null, location: "示例位置 · 资料区", size: "128 MB" }),
+  Object.freeze({ id: "example-05", name: "示例整合包", category: "整合包", version: "3.0.0", location: "示例位置 · 整合区", size: null })
 ]);
 const exampleLedger = new Map();
+
+function renderLibrary() {
+  libraryRows.replaceChildren();
+  if (exampleLedger.size === 0) {
+    const empty = libraryRows.insertRow().insertCell();
+    empty.colSpan = 5;
+    empty.className = "library-empty";
+    empty.textContent = "还没有示例项目。";
+    return;
+  }
+
+  for (const item of exampleLedger.values()) {
+    const row = libraryRows.insertRow();
+    row.dataset.exampleId = item.id;
+    const icon = document.createElement("span");
+    icon.className = "library-item-icon";
+    icon.setAttribute("aria-hidden", "true");
+    row.insertCell().append(icon, item.name);
+    for (const text of [item.category, item.version ?? "未确认", item.location ?? "未确认", item.size ?? "待统计"]) {
+      row.insertCell().textContent = text;
+    }
+  }
+}
+
+openLibrary.addEventListener("click", () => {
+  if (running || resultDialog.open) return;
+  renderLibrary();
+  home.hidden = true;
+  library.hidden = false;
+  libraryTitle.focus();
+});
+
+returnHome.addEventListener("click", () => {
+  library.hidden = true;
+  home.hidden = false;
+  openLibrary.focus();
+});
 
 function registerCompletedExamples() {
   const before = exampleLedger.size;
@@ -38,6 +79,7 @@ function showCompletion(added) {
   resultAdded.textContent = String(added);
   resultTotal.textContent = String(exampleLedger.size);
   if (!resultDialog.open) {
+    openLibrary.disabled = true;
     resultDialog.showModal();
     resultConfirm.focus();
   }
@@ -45,7 +87,10 @@ function showCompletion(added) {
 
 resultConfirm.addEventListener("click", () => resultDialog.close());
 resultDialog.addEventListener("close", () => {
-  if (!running && !resultDialog.open) start.focus();
+  if (!running && !resultDialog.open) {
+    openLibrary.disabled = false;
+    start.focus();
+  }
 });
 
 
@@ -95,6 +140,7 @@ start.addEventListener("click", () => {
   running = true;
   const run = ++generation;
   start.disabled = true;
+  openLibrary.disabled = true;
   stop.hidden = false;
   details.hidden = false;
   feedback.textContent = "正在模拟盘点。以下为示例数据，不是本机扫描结果。";
@@ -110,4 +156,5 @@ stop.addEventListener("click", () => {
   phase.textContent = "模拟已停止";
   feedback.textContent = "已停止本次模拟盘点。本轮未登记项目；之前的示例台账不变。未读取本机文件。";
   finish();
+  openLibrary.disabled = false;
 });

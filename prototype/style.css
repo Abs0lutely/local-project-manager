@@ -21,7 +21,7 @@ body { margin: 0; background: var(--bg); color: var(--ink); font-size: 14px; lin
   background: var(--accent2); color: var(--ink); font-size: 12px; font-weight: 600;
   border-radius: 5px; padding: 4px 8px; text-align: center;
 }
-.home { max-width: 980px; margin: 42px auto 0; padding: 0 27px; }
+.home, .library { max-width: 980px; margin: 42px auto 0; padding: 0 27px; }
 .home-hero {
   display: grid; grid-template-columns: minmax(0, 1fr) 240px; gap: 24px;
   align-items: center; padding: 32px 0 39px; border-bottom: 1px solid var(--line);
@@ -52,7 +52,7 @@ h1 { font-size: 35px; max-width: 520px; font-weight: 650; line-height: 1.25; mar
   }
 }
 @media (max-width: 700px) {
-  .home { margin-top: 16px; padding: 0 20px; }
+  .home, .library { margin-top: 16px; padding: 0 20px; }
   .home-hero { display: block; padding: 26px 0; }
   h1 { font-size: 28px; }
   .home-art { display: none; }
@@ -84,3 +84,25 @@ h1 { font-size: 35px; max-width: 520px; font-weight: 650; line-height: 1.25; mar
 .completion-counts dd { margin: 0; font-weight: 600; }
 #completion-note { color: var(--muted); font-size: 13px; }
 .completion-dialog .primary { display: block; margin: 20px 0 0 auto; }
+
+.library-nav {
+  font: inherit; min-height: 45px; padding: 9px 16px;
+  border: 1px solid var(--line); border-radius: 8px;
+  background: var(--surface); color: var(--ink); cursor: pointer;
+}
+#open-library { margin-inline-start: 8px; }
+.library-nav:not(:disabled):hover { background: var(--accent2); }
+.library-nav:disabled { cursor: default; opacity: .72; }
+.library-nav:focus-visible, .library-scroll:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
+.library-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+.library-description { margin: 12px 0 18px; color: var(--muted); }
+.library-scroll { overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; }
+.library-table { width: 100%; min-width: 35rem; border-collapse: collapse; background: var(--surface); }
+.library-table thead { background: var(--accent2); }
+.library-table th, .library-table td { padding: 12px 16px; text-align: start; white-space: nowrap; }
+.library-table tbody tr { border-top: 1px solid var(--line); }
+.library-table .library-empty { padding: 24px 16px; color: var(--muted); }
+.library-item-icon {
+  display: inline-block; width: 13px; height: 15px; margin-inline-end: 8px;
+  border: 1px solid var(--accent); border-radius: 3px; vertical-align: -2px; background: var(--accent2);
+}

@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
-  <title>盘点 · 首页交互原型</title>
+  <title>盘点 · 交互原型</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -12,7 +12,7 @@
     <div class="brand"><span class="mark" aria-hidden="true">盘</span><strong>盘点</strong></div>
     <span class="prototype-tag">交互原型 · 示例数据</span>
   </header>
-  <main class="home" aria-labelledby="home-title">
+  <main class="home" id="home" aria-labelledby="home-title">
     <section class="home-hero">
       <div>
         <p class="eyebrow">首页</p>
@@ -20,6 +20,7 @@
         <p class="description">从这里开始盘点。此原型只使用示例数据，在内存演示盘点和登记，不读取本机文件或保存真实项目。</p>
         <button id="start" class="primary" type="button">开始盘点</button>
         <button id="stop" class="scan-stop" type="button" hidden>停止扫描</button>
+        <button id="open-library" class="library-nav" type="button">打开项目库</button>
         <p id="feedback" class="feedback" role="status" aria-live="polite">尚未开始。</p>
         <dl id="scan-details" class="scan-details" aria-label="模拟盘点详情" hidden>
           <dt>当前示例盘符</dt><dd id="scan-drive">—</dd>
@@ -38,6 +39,27 @@
         </svg>
       </div>
     </section>
+  </main>
+  <main class="library" id="library" aria-labelledby="library-title" hidden>
+    <div class="library-heading">
+      <h1 id="library-title" tabindex="-1">项目库</h1>
+      <button id="return-home" class="library-nav" type="button">返回首页</button>
+    </div>
+    <p class="library-description">示例台账，仅供浏览。位置为示例标签。</p>
+    <div class="library-scroll" role="region" aria-label="示例项目列表" tabindex="0">
+      <table class="library-table" aria-label="示例项目">
+        <thead>
+          <tr>
+            <th scope="col">名称</th>
+            <th scope="col">类别</th>
+            <th scope="col">版本</th>
+            <th scope="col">位置</th>
+            <th scope="col">大小</th>
+          </tr>
+        </thead>
+        <tbody id="library-rows"></tbody>
+      </table>
+    </div>
   </main>
   <dialog id="completion-dialog" class="completion-dialog" aria-labelledby="completion-title" aria-describedby="completion-note">
     <h2 id="completion-title">模拟盘点完成</h2>
