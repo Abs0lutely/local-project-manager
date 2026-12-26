@@ -46,6 +46,20 @@
       <button id="return-home" class="library-nav" type="button">返回首页</button>
     </div>
     <p class="library-description">示例台账，仅供浏览。位置为示例标签。</p>
+    <div class="library-filter">
+      <label for="library-category">分类</label>
+      <select id="library-category">
+        <option value="classified" selected>已分类主项</option>
+        <option value="all">全部分类</option>
+        <option data-category>独立软件</option>
+        <option data-category>开发项目</option>
+        <option data-category>整合包</option>
+        <option data-category>AI 模型</option>
+        <option data-category>资料与资源</option>
+        <option data-category>安装包及归档</option>
+        <option>未分类</option>
+      </select>
+    </div>
     <div class="library-scroll" role="region" aria-label="示例项目列表" tabindex="0">
       <table class="library-table" aria-label="示例项目">
         <thead>

@@ -17,6 +17,7 @@ const home = document.getElementById("home");
 const library = document.getElementById("library");
 const libraryTitle = document.getElementById("library-title");
 const libraryRows = document.getElementById("library-rows");
+const categoryFilter = document.getElementById("library-category");
 const openLibrary = document.getElementById("open-library");
 const returnHome = document.getElementById("return-home");
 
@@ -29,29 +30,39 @@ const examples = Object.freeze([
   Object.freeze({ id: "example-05", name: "示例整合包", category: "整合包", version: "3.0.0", location: "示例位置 · 整合区", size: null })
 ]);
 const exampleLedger = new Map();
+const classifiedCategories = new Set(
+  Array.from(categoryFilter.querySelectorAll("[data-category]"), option => option.value)
+);
 
 function renderLibrary() {
   libraryRows.replaceChildren();
-  if (exampleLedger.size === 0) {
-    const empty = libraryRows.insertRow().insertCell();
-    empty.colSpan = 5;
-    empty.className = "library-empty";
-    empty.textContent = "还没有示例项目。";
-    return;
-  }
-
+  const selection = categoryFilter.value;
   for (const item of exampleLedger.values()) {
+    const isClassified = classifiedCategories.has(item.category);
+    const category = isClassified ? item.category : "未分类";
+    const matches = selection === "classified" ? isClassified : selection === "all" || selection === category;
+    if (!matches) continue;
+
     const row = libraryRows.insertRow();
     row.dataset.exampleId = item.id;
     const icon = document.createElement("span");
     icon.className = "library-item-icon";
     icon.setAttribute("aria-hidden", "true");
     row.insertCell().append(icon, item.name);
-    for (const text of [item.category, item.version ?? "未确认", item.location ?? "未确认", item.size ?? "待统计"]) {
+    for (const text of [category, item.version ?? "未确认", item.location ?? "未确认", item.size ?? "待统计"]) {
       row.insertCell().textContent = text;
     }
   }
+
+  if (!libraryRows.rows.length) {
+    const empty = libraryRows.insertRow().insertCell();
+    empty.colSpan = 5;
+    empty.className = "library-empty";
+    empty.textContent = exampleLedger.size === 0 ? "还没有示例项目。" : "此分类暂无示例项目。";
+  }
 }
+
+categoryFilter.addEventListener("change", renderLibrary);
 
 function showLibrary() {
   if (running || resultDialog.open) return;
