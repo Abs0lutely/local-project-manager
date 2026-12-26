@@ -46,12 +46,14 @@ const exampleDrives = new Map([
 const classifiedCategories = new Set(
   Array.from(categoryFilter.querySelectorAll("[data-category]"), option => option.value)
 );
+let selectedExampleId = null;
 
 function renderLibrary() {
   libraryRows.replaceChildren();
   const selectedCategory = categoryFilter.value;
   const selectedDrive = driveFilter.value;
   const query = nameSearch.value.trim().toLowerCase();
+  let selectedRowVisible = false;
   for (const item of exampleLedger.values()) {
     if (query && !item.name.toLowerCase().includes(query)) continue;
     if (selectedDrive !== "all" && exampleDrives.get(item.id) !== selectedDrive) continue;
@@ -63,14 +65,24 @@ function renderLibrary() {
 
     const row = libraryRows.insertRow();
     row.dataset.exampleId = item.id;
+    const isSelected = item.id === selectedExampleId;
+    if (isSelected) selectedRowVisible = true;
+
+    const selectButton = document.createElement("button");
+    selectButton.type = "button";
+    selectButton.className = "library-row-select";
+    selectButton.setAttribute("aria-label", "选择" + item.name);
+    selectButton.setAttribute("aria-pressed", String(isSelected));
     const icon = document.createElement("span");
     icon.className = "library-item-icon";
     icon.setAttribute("aria-hidden", "true");
-    row.insertCell().append(icon, item.name);
+    selectButton.append(icon, item.name);
+    row.insertCell().append(selectButton);
     for (const text of [category, item.version ?? "未确认", item.location ?? "未确认", item.size ?? "待统计"]) {
       row.insertCell().textContent = text;
     }
   }
+  if (!selectedRowVisible) selectedExampleId = null;
 
   if (!libraryRows.rows.length) {
     const empty = libraryRows.insertRow().insertCell();
@@ -83,6 +95,19 @@ function renderLibrary() {
     }
   }
 }
+
+libraryRows.addEventListener("click", event => {
+  const row = event.target.closest("tr[data-example-id]");
+  if (!row) return;
+  const button = row.querySelector(".library-row-select");
+  button.focus({preventScroll: true});
+  if (row.dataset.exampleId === selectedExampleId) return;
+
+  const previous = libraryRows.querySelector('.library-row-select[aria-pressed="true"]');
+  previous?.setAttribute("aria-pressed", "false");
+  button.setAttribute("aria-pressed", "true");
+  selectedExampleId = row.dataset.exampleId;
+});
 
 function renderSearchStatus() {
   searchStatus.textContent = searchCategory.selected ? "名称搜索已切换到「全部分类」。" : "";
