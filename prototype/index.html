@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>盘点 · 首页交互原型</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="mark" aria-hidden="true">盘</span><strong>盘点</strong></div>
+    <span class="prototype-tag">交互原型 · 示例数据</span>
+  </header>
+  <main class="home" aria-labelledby="home-title">
+    <section class="home-hero">
+      <div>
+        <p class="eyebrow">首页</p>
+        <h1 id="home-title">找出电脑里的软件和项目</h1>
+        <p class="description">从这里开始盘点。此原型只演示首次打开和开始按钮，不读取电脑上的文件或保存项目。</p>
+        <button id="start" class="primary" type="button">开始盘点</button>
+        <p id="feedback" class="feedback" role="status" aria-live="polite">尚未开始。</p>
+      </div>
+      <div class="home-art" aria-hidden="true">
+        <svg viewBox="0 0 180 140" focusable="false">
+          <rect class="paper-back" x="34" y="17" width="112" height="94" rx="12"/>
+          <path class="folder" d="M14 43a9 9 0 0 1 9-9h40l12 12h71a10 10 0 0 1 10 10v58a10 10 0 0 1-10 10H24a10 10 0 0 1-10-10Z"/>
+          <path class="folder-lines" d="M36 76h65M36 92h43"/>
+          <circle class="lens" cx="131" cy="101" r="18"/>
+          <path class="lens-handle" d="m144 114 14 14"/>
+        </svg>
+      </div>
+    </section>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>
