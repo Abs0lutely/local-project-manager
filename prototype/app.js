@@ -17,6 +17,8 @@ const home = document.getElementById("home");
 const library = document.getElementById("library");
 const libraryTitle = document.getElementById("library-title");
 const libraryRows = document.getElementById("library-rows");
+const forwardButton = document.getElementById("library-forward");
+const forwardHint = document.getElementById("library-forward-hint");
 const projectDetail = document.getElementById("project-detail");
 const projectDetailTitle = document.getElementById("project-detail-title");
 const projectDetailName = document.getElementById("project-detail-name");
@@ -52,6 +54,7 @@ const classifiedCategories = new Set(
   Array.from(categoryFilter.querySelectorAll("[data-category]"), option => option.value)
 );
 let selectedExampleId = null;
+let forwardExampleId = null;
 
 function projectFields(item) {
   return {
@@ -109,6 +112,23 @@ function renderLibrary() {
       empty.textContent = selectedDrive === "all" && !query ? "此分类暂无示例项目。" : "当前筛选条件下暂无示例项目。";
     }
   }
+  syncForwardButton();
+}
+
+function syncForwardButton() {
+  const target = exampleLedger.has(forwardExampleId)
+    ? Array.from(libraryRows.rows).find(row => row.dataset.exampleId === forwardExampleId)
+    : null;
+  if (!target) forwardExampleId = null;
+
+  forwardButton.disabled = !target;
+  forwardHint.hidden = Boolean(target);
+  if (target) {
+    forwardButton.removeAttribute("aria-describedby");
+  } else {
+    forwardButton.setAttribute("aria-describedby", forwardHint.id);
+  }
+  return target;
 }
 
 function selectLibraryRow(row) {
@@ -127,9 +147,7 @@ libraryRows.addEventListener("click", event => {
   if (row) selectLibraryRow(row);
 });
 
-libraryRows.addEventListener("dblclick", event => {
-  const row = event.target.closest("tr[data-example-id]");
-  if (!row || library.hidden) return;
+function showProjectDetail(row) {
   const item = exampleLedger.get(row.dataset.exampleId);
   if (!item) return;
 
@@ -142,11 +160,24 @@ libraryRows.addEventListener("dblclick", event => {
   library.hidden = true;
   projectDetail.hidden = false;
   projectDetailTitle.focus();
+}
+
+libraryRows.addEventListener("dblclick", event => {
+  const row = event.target.closest("tr[data-example-id]");
+  if (row && !library.hidden) showProjectDetail(row);
+});
+
+forwardButton.addEventListener("click", () => {
+  if (library.hidden) return;
+  const target = syncForwardButton();
+  if (target) showProjectDetail(target);
 });
 
 returnToLibrary.addEventListener("click", () => {
   projectDetail.hidden = true;
   library.hidden = false;
+  forwardExampleId = selectedExampleId;
+  syncForwardButton();
   const selected = libraryRows.querySelector('.library-row-select[aria-pressed="true"]');
   (selected ?? libraryTitle).focus();
 });

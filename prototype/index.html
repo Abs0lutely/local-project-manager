@@ -43,9 +43,14 @@
   <main class="library" id="library" aria-labelledby="library-title" hidden>
     <div class="library-heading">
       <h1 id="library-title" tabindex="-1">项目库</h1>
-      <button id="return-home" class="library-nav" type="button">返回首页</button>
+      <div class="library-actions">
+        <button id="library-forward" class="library-nav" type="button" disabled aria-describedby="library-forward-hint">前进</button>
+        <button id="return-home" class="library-nav" type="button">返回首页</button>
+      </div>
     </div>
-    <p class="library-description">示例台账，仅供浏览。位置为示例标签。双击项目行查看详情。</p>
+    <p class="library-description">示例台账，仅供浏览。位置为示例标签。双击项目行查看详情。
+      <span id="library-forward-hint" class="library-forward-hint">暂无可前进的详情</span>
+    </p>
     <div class="library-filters">
       <div class="library-filter">
         <label for="library-category">分类</label>

@@ -95,6 +95,8 @@ h1 { font-size: 35px; max-width: 520px; font-weight: 650; line-height: 1.25; mar
 .library-nav:disabled { cursor: default; opacity: .72; }
 .library-nav:focus-visible, .library-scroll:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
 .library-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+.library-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.library-forward-hint { color: var(--muted); font-size: 13px; }
 .project-detail-name { margin: 20px 0 0; font-size: 21px; overflow-wrap: anywhere; }
 .project-detail-fields {
   display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 10px 24px;
