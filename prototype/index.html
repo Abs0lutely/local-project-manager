@@ -39,6 +39,17 @@
       </div>
     </section>
   </main>
+  <dialog id="completion-dialog" class="completion-dialog" aria-labelledby="completion-title" aria-describedby="completion-note">
+    <h2 id="completion-title">模拟盘点完成</h2>
+    <p>示例项目已自动登记到内存台账。</p>
+    <dl class="completion-counts">
+      <dt>本次示例发现</dt><dd id="result-found">0</dd>
+      <dt>本轮新增</dt><dd id="result-added">0</dd>
+      <dt>当前已登记</dt><dd id="result-total">0</dd>
+    </dl>
+    <p id="completion-note">这只是交互示例：未读取本机文件、未写入真实台账，重新打开不保留。</p>
+    <button id="result-confirm" class="primary" type="button" autofocus>确定</button>
+  </dialog>
   <script src="app.js"></script>
 </body>
 </html>

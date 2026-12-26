@@ -1,6 +1,6 @@
 "use strict";
 
-// S1d: five synthetic items in an in-memory example catalog; no native scan or persistence.
+// S1e: completion dialog after the synthetic in-memory registration; no native scan.
 const start = document.getElementById("start");
 const stop = document.getElementById("stop");
 const feedback = document.getElementById("feedback");
@@ -9,6 +9,12 @@ const drive = document.getElementById("scan-drive");
 const found = document.getElementById("scan-found");
 const phase = document.getElementById("scan-phase");
 const ledgerStatus = document.getElementById("ledger-status");
+const resultDialog = document.getElementById("completion-dialog");
+const resultFound = document.getElementById("result-found");
+const resultAdded = document.getElementById("result-added");
+const resultTotal = document.getElementById("result-total");
+const resultConfirm = document.getElementById("result-confirm");
+
 
 // Example identifiers are fixed within this prototype, not real file identities.
 const examples = Object.freeze([
@@ -26,6 +32,21 @@ function registerCompletedExamples() {
   ledgerStatus.textContent = "内存示例台账：已登记 " + exampleLedger.size + " 个项目（关闭或刷新不保存）。";
   return exampleLedger.size - before;
 }
+
+function showCompletion(added) {
+  resultFound.textContent = String(examples.length);
+  resultAdded.textContent = String(added);
+  resultTotal.textContent = String(exampleLedger.size);
+  if (!resultDialog.open) {
+    resultDialog.showModal();
+    resultConfirm.focus();
+  }
+}
+
+resultConfirm.addEventListener("click", () => resultDialog.close());
+resultDialog.addEventListener("close", () => {
+  if (!running && !resultDialog.open) start.focus();
+});
 
 
 const stages = [
@@ -58,6 +79,7 @@ function next(index, run) {
     const added = registerCompletedExamples();
     feedback.textContent = "模拟盘点已结束，已自动登记示例项目。本轮新增 " + added + " 个；未读取本机文件，未写入真实台账。";
     finish();
+    showCompletion(added);
     return;
   }
   showStage(stages[index]);
@@ -69,7 +91,7 @@ function next(index, run) {
 }
 
 start.addEventListener("click", () => {
-  if (running) return;
+  if (running || resultDialog.open) return;
   running = true;
   const run = ++generation;
   start.disabled = true;
