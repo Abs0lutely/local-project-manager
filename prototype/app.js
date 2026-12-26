@@ -17,6 +17,10 @@ const home = document.getElementById("home");
 const library = document.getElementById("library");
 const libraryTitle = document.getElementById("library-title");
 const libraryRows = document.getElementById("library-rows");
+const projectDetail = document.getElementById("project-detail");
+const projectDetailTitle = document.getElementById("project-detail-title");
+const projectDetailName = document.getElementById("project-detail-name");
+const returnToLibrary = document.getElementById("return-library");
 const categoryFilter = document.getElementById("library-category");
 const defaultCategory = document.getElementById("library-category-default");
 const searchCategory = document.getElementById("library-category-search-all");
@@ -96,9 +100,7 @@ function renderLibrary() {
   }
 }
 
-libraryRows.addEventListener("click", event => {
-  const row = event.target.closest("tr[data-example-id]");
-  if (!row) return;
+function selectLibraryRow(row) {
   const button = row.querySelector(".library-row-select");
   button.focus({preventScroll: true});
   if (row.dataset.exampleId === selectedExampleId) return;
@@ -107,6 +109,31 @@ libraryRows.addEventListener("click", event => {
   previous?.setAttribute("aria-pressed", "false");
   button.setAttribute("aria-pressed", "true");
   selectedExampleId = row.dataset.exampleId;
+}
+
+libraryRows.addEventListener("click", event => {
+  const row = event.target.closest("tr[data-example-id]");
+  if (row) selectLibraryRow(row);
+});
+
+libraryRows.addEventListener("dblclick", event => {
+  const row = event.target.closest("tr[data-example-id]");
+  if (!row || library.hidden) return;
+  const item = exampleLedger.get(row.dataset.exampleId);
+  if (!item) return;
+
+  selectLibraryRow(row);
+  projectDetailName.textContent = item.name;
+  library.hidden = true;
+  projectDetail.hidden = false;
+  projectDetailTitle.focus();
+});
+
+returnToLibrary.addEventListener("click", () => {
+  projectDetail.hidden = true;
+  library.hidden = false;
+  const selected = libraryRows.querySelector('.library-row-select[aria-pressed="true"]');
+  (selected ?? libraryTitle).focus();
 });
 
 function renderSearchStatus() {

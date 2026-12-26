@@ -21,7 +21,7 @@ body { margin: 0; background: var(--bg); color: var(--ink); font-size: 14px; lin
   background: var(--accent2); color: var(--ink); font-size: 12px; font-weight: 600;
   border-radius: 5px; padding: 4px 8px; text-align: center;
 }
-.home, .library { max-width: 980px; margin: 42px auto 0; padding: 0 27px; }
+.home, .library, .project-detail { max-width: 980px; margin: 42px auto 0; padding: 0 27px; }
 .home-hero {
   display: grid; grid-template-columns: minmax(0, 1fr) 240px; gap: 24px;
   align-items: center; padding: 32px 0 39px; border-bottom: 1px solid var(--line);
@@ -52,7 +52,7 @@ h1 { font-size: 35px; max-width: 520px; font-weight: 650; line-height: 1.25; mar
   }
 }
 @media (max-width: 700px) {
-  .home, .library { margin-top: 16px; padding: 0 20px; }
+  .home, .library, .project-detail { margin-top: 16px; padding: 0 20px; }
   .home-hero { display: block; padding: 26px 0; }
   h1 { font-size: 28px; }
   .home-art { display: none; }
@@ -95,6 +95,7 @@ h1 { font-size: 35px; max-width: 520px; font-weight: 650; line-height: 1.25; mar
 .library-nav:disabled { cursor: default; opacity: .72; }
 .library-nav:focus-visible, .library-scroll:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
 .library-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+.project-detail-name { margin: 20px 0 0; font-size: 21px; overflow-wrap: anywhere; }
 .library-description { margin: 12px 0 18px; color: var(--muted); }
 .library-filters { display: flex; flex-wrap: wrap; gap: 8px 18px; margin-bottom: 12px; }
 .library-filter { display: flex; align-items: center; gap: 10px; }
