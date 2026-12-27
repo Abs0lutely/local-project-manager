@@ -87,6 +87,10 @@ function validPreview(value: unknown): value is Preview {
 }
 
 const button = document.querySelector<HTMLButtonElement>("#read-volumes")!;
+const batchButton = document.querySelector<HTMLButtonElement>("#scan-default")!;
+const batchPanel = document.querySelector<HTMLElement>("#batch-preview")!;
+const batchStatus = document.querySelector<HTMLParagraphElement>("#batch-status")!;
+const batchResults = document.querySelector<HTMLUListElement>("#batch-results")!;
 const status = document.querySelector<HTMLParagraphElement>("#status")!;
 const suggestion = document.querySelector<HTMLParagraphElement>("#suggestion")!;
 const list = document.querySelector<HTMLUListElement>("#volumes")!;
@@ -114,6 +118,7 @@ const projectCoverageList = document.querySelector<HTMLUListElement>("#project-c
 const native = isTauri();
 if (!native) {
   button.disabled = true;
+  batchButton.disabled = true;
   status.textContent = "需要原生 Windows 预览入口。普通浏览器不能读取本机盘符。";
 }
 let nextId = 0;
@@ -123,6 +128,19 @@ const ioError = "无法获取本机盘符列表，请重试。";
 const nativeError = "无法读取本机盘符，请重试。";
 
 class PreviewFailure extends Error {}
+function setBusy(value: boolean): void {
+  busy = value;
+  button.disabled = value;
+  batchButton.disabled = value;
+  for (const control of document.querySelectorAll<HTMLButtonElement>("#volumes .preview-projects, #batch-results button")) {
+    control.disabled = value;
+  }
+}
+
+function canPreviewProjects(row: Row): boolean {
+  return row.available && row.kind === "fixed" && row.volume_id !== null && /^win-[0-9a-f]{8}$/.test(row.volume_id);
+}
+
 async function readNative(id: number): Promise<Preview> {
   const response: unknown = await invoke("rpc", {
     request: { jsonrpc: "2.0", id, method: "scope.preview_volumes", params: {} },
@@ -194,11 +212,12 @@ function display(value: Preview): void {
     field(group, "可用容量", amount(row.free_bytes));
     field(group, "建议", row.suggested_selected ? "浅查 3 层" : "不作为默认范围");
     item.append(heading, group);
-    if (row.available && row.kind === "fixed" && row.volume_id !== null && /^win-[0-9a-f]{8}$/.test(row.volume_id)) {
+    if (canPreviewProjects(row)) {
       const scan = document.createElement("button");
       scan.type = "button";
       scan.className = "preview-projects";
       scan.textContent = "预览项目";
+      scan.disabled = busy;
       scan.setAttribute("aria-label", "预览项目 " + row.path);
       scan.addEventListener("click", () => { void previewProjects(row, scan); });
       item.append(scan);
@@ -208,29 +227,42 @@ function display(value: Preview): void {
   list.hidden = false;
 }
 
-button.addEventListener("click", async () => {
+async function readVolumes(scanDefault: boolean): Promise<void> {
   if (!native || busy) return;
-  busy = true;
-  button.disabled = true;
+  setBusy(true);
   panel.setAttribute("aria-busy", "true");
   button.textContent = "正在读取…";
   status.textContent = "正在读取本机盘符信息…";
   clearProjects();
+  batchPanel.hidden = !scanDefault;
+  batchStatus.textContent = scanDefault ? "正在读取本机盘符信息…" : "";
+  batchResults.replaceChildren();
+  batchResults.setAttribute("aria-busy", String(scanDefault));
   list.replaceChildren();
   list.hidden = true;
   suggestion.hidden = true;
   try {
-    display(await readNative(++nextId));
-  } catch (error) {
-    // Do not surface untrusted native exception text or malformed payloads.
-    status.textContent = error instanceof PreviewFailure ? error.message : nativeError;
-  } finally {
-    busy = false;
+    let preview: Preview;
+    try {
+      preview = await readNative(++nextId);
+    } catch (error) {
+      status.textContent = error instanceof PreviewFailure ? error.message : nativeError;
+      if (scanDefault) batchStatus.textContent = "读取盘符失败，尚未开始扫描。";
+      return;
+    }
+    display(preview);
     panel.setAttribute("aria-busy", "false");
     button.textContent = "重新读取本机盘符（只读）";
-    button.disabled = false;
+    if (scanDefault) await scanDefaultVolumes(preview);
+  } finally {
+    panel.setAttribute("aria-busy", "false");
+    batchResults.setAttribute("aria-busy", "false");
+    button.textContent = "重新读取本机盘符（只读）";
+    setBusy(false);
   }
-});
+}
+button.addEventListener("click", () => { void readVolumes(false); });
+batchButton.addEventListener("click", () => { void readVolumes(true); });
 
 const coverageReasons = {
   configured_depth: "已到浅查深度", dependency_boundary: "依赖目录未进入", system_boundary: "系统目录未进入",
@@ -460,6 +492,7 @@ async function readProjects(id: number, row: Row): Promise<ProjectReport> {
   return response.result;
 }
 function clearProjects(): void {
+  batchResults.querySelector('[aria-current="true"]')?.removeAttribute("aria-current");
   projectPanel.hidden=true;
   projectReport.hidden=true;
   projectCoverage.hidden=true;
@@ -669,23 +702,88 @@ function displayProjects(report: ProjectReport): void {
   projectReport.hidden=false;
 }
 async function previewProjects(row: Row, clicked: HTMLButtonElement): Promise<void> {
-  if (!native || busy || !row.available || row.kind!=="fixed") return;
-  busy=true;
+  if (!native || busy || !canPreviewProjects(row)) return;
+  setBusy(true);
   clearProjects();
   projectPanel.hidden=false;
   projectPanel.setAttribute("aria-busy","true");
-  button.disabled=true;
-  const scans=Array.from(list.querySelectorAll<HTMLButtonElement>(".preview-projects"));
-  for (const scan of scans) scan.disabled=true;
   clicked.textContent="正在预览…";
   projectStatus.textContent=`正在浅查 ${row.path} 的目录和文件名称，请稍候…`;
   try { displayProjects(await readProjects(++nextId,row)); }
   catch(error) { projectStatus.textContent=error instanceof PreviewFailure ? error.message : "预览失败，请重试。"; }
   finally {
-    busy=false;button.disabled=false;
-    for (const scan of scans) scan.disabled=false;
+    setBusy(false);
     clicked.textContent="预览项目";
     projectPanel.setAttribute("aria-busy","false");
   }
   projectPanel.scrollIntoView({block:"nearest"});
+}
+
+function showBatchReport(report: ProjectReport, trigger: HTMLButtonElement): void {
+  clearProjects();
+  trigger.setAttribute("aria-current", "true");
+  projectPanel.hidden = false;
+  displayProjects(report);
+}
+
+async function scanDefaultVolumes(preview: Preview): Promise<void> {
+  const targets = preview.volumes.filter(row => row.suggested_selected);
+  if (targets.length === 0) {
+    batchStatus.textContent = preview.supported
+      ? "没有可扫描的可用固定盘。"
+      : "当前平台不支持原生 Windows 盘符扫描。";
+    return;
+  }
+
+  let attempted = 0;
+  let complete = 0;
+  let partial = 0;
+  let failed = 0;
+  let skipped = 0;
+  let first: { report: ProjectReport; trigger: HTMLButtonElement } | undefined;
+  for (const row of targets) {
+    const item = document.createElement("li");
+    batchResults.append(item);
+    if (!canPreviewProjects(row)) {
+      skipped++;
+      item.textContent = `${row.path} · 未扫描，卷身份无法核对。`;
+      continue;
+    }
+    attempted++;
+    item.textContent = `${row.path} · 正在浅查`;
+    batchStatus.textContent = `正在浅查 ${row.path}。已尝试 ${attempted}/${targets.length}，已结束 ${attempted - 1}，读取完整 ${complete}。`;
+    let report: ProjectReport;
+    try {
+      // Keep R7's offered snapshot; each awaited call does its own fresh identity check.
+      report = await readProjects(++nextId, row);
+    } catch (error) {
+      failed++;
+      const reason = error instanceof PreviewFailure ? error.message : "无法预览该盘，尚未生成候选。";
+      item.textContent = `${row.path} · 失败。${reason}`;
+      continue;
+    }
+    if (report.inventory.scope_complete) complete++;
+    else partial++;
+    item.textContent = report.inventory.scope_complete
+      ? `${row.path} · 本次范围读取完整`
+      : `${row.path} · 有 ${report.inventory.gaps} 项读取缺口`;
+    const trigger = document.createElement("button");
+    trigger.type = "button";
+    trigger.className = "disclosure-toggle";
+    trigger.textContent = `查看 ${row.path} 结果`;
+    trigger.disabled = busy;
+    trigger.addEventListener("click", () => {
+      if (busy) return;
+      showBatchReport(report, trigger);
+      projectPanel.scrollIntoView({block:"nearest"});
+    });
+    item.append(trigger);
+    first ??= {report, trigger};
+  }
+
+  const summary = !first ? "本次没有可用扫描报告。"
+    : complete === targets.length ? "扫描完成，所有目标盘符均在本次范围内读取完整。"
+    : "扫描结束，部分目标盘符未完整读取。";
+  batchStatus.textContent = `${summary}已尝试 ${attempted}/${targets.length}，读取完整 ${complete}，有缺口 ${partial}，失败 ${failed}${skipped ? `，未扫描 ${skipped}` : ""}。`;
+  if (first) showBatchReport(first.report, first.trigger);
 }

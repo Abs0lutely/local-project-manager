@@ -34,12 +34,19 @@ h1 { font-size: clamp(22px, 4vw, 32px); line-height: 1.2; margin: 5px 0 10px; }
 p { margin: 0 0 12px; overflow-wrap: anywhere; }
 .eyebrow, header p:last-child, #suggestion { color: var(--muted); }
 .eyebrow { font-size: .85rem; }
-.actions { margin: 22px 0 14px; }
+.actions { margin: 22px 0 14px; display: flex; flex-wrap: wrap; gap: 8px; }
 button { font: inherit; border: 1px solid transparent; border-radius: 9px; padding: 10px 15px; max-width: 100%; background: var(--accent); color: var(--on-accent); cursor: pointer; overflow-wrap: anywhere; }
 button:disabled { cursor: default; background: var(--surface); border-color: var(--line); color: var(--muted); }
 button:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
 .feedback { border: 1px solid var(--line); border-radius: 12px; background: var(--surface); padding: clamp(12px, 3vw, 20px); }
 #status { font-weight: 600; }
+#batch-preview { margin-bottom: 16px; }
+#batch-heading { margin: 0 0 8px; font-size: 1.15rem; }
+#batch-status { font-weight: 650; }
+#batch-results { list-style: none; padding: 0; margin: 0; }
+#batch-results li { padding: 7px 0; overflow-wrap: anywhere; }
+#batch-results button { margin-inline-start: 8px; }
+#batch-results button[aria-current="true"] { background: var(--accent); color: var(--on-accent); }
 #suggestion { font-size: .9rem; }
 #volumes { padding: 0; margin: 0; list-style: none; }
 #volumes > li { padding: 13px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }

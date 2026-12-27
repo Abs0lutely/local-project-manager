@@ -10,11 +10,17 @@
       <header>
         <p class="eyebrow">盘点 · 原生接口资格页</p>
         <h1>本机盘符预览</h1>
-        <p>先只读获取盘符信息。仅在你点选一个可用固定盘的“预览项目”后浅查目录名称，不保存范围、不修改项目库。</p>
+        <p>一键扫描会依次浅查可用固定盘的目录和文件名称。也可以只读取盘符，再单独预览。所有结果仅保留在当前页面。</p>
       </header>
       <div class="actions">
+        <button type="button" id="scan-default">一键扫描</button>
         <button type="button" id="read-volumes">读取本机盘符（只读）</button>
       </div>
+      <section class="feedback" id="batch-preview" aria-labelledby="batch-heading" hidden>
+        <h2 id="batch-heading">一键扫描结果</h2>
+        <p id="batch-status" role="status"></p>
+        <ul id="batch-results" aria-label="逐盘扫描结果"></ul>
+      </section>
       <section class="feedback" aria-busy="false" id="preview" aria-label="盘符读取结果">
         <p id="status" role="status" aria-live="polite">尚未读取盘符。</p>
         <p id="suggestion" hidden>默认建议：仅可用固定磁盘，浅查 3 层（盘根为第 0 层）。这是建议，不是已保存的扫描范围。</p>
