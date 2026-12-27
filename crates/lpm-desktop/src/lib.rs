@@ -2,6 +2,7 @@
 //! There is no listener, HTTP transport, dynamic method dispatch or filesystem
 //! access selected by the renderer.
 pub mod navigation;
+pub mod volume_preview_host;
 
 use serde::Deserialize;
 use serde_json::{json, Value};

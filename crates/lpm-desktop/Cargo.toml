@@ -6,6 +6,7 @@ edition.workspace = true
 [features]
 default = []
 desktop = ["dep:tauri", "dep:tauri-build", "dep:tokio"]
+volume-preview-host = ["dep:tauri", "dep:tauri-build"]
 
 [dependencies]
 lpm-core = { path = "../lpm-core" }
@@ -24,6 +25,11 @@ tauri-build = { version = "2", optional = true }
 name = "lpm-desktop"
 path = "src/main.rs"
 required-features = ["desktop"]
+
+[[bin]]
+name = "lpm-volume-preview"
+path = "src/volume_preview_main.rs"
+required-features = ["volume-preview-host"]
 
 [dev-dependencies]
 tempfile = "3"

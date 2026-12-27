@@ -1,0 +1,28 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Pandian Volume Preview Qualification",
+  "version": "0.1.0",
+  "identifier": "io.pandian.volumepreview.qualification",
+  "build": {
+    "frontendDist": "../../../ui/dist"
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src ipc: http://ipc.localhost; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'",
+      "capabilities": [
+        {
+          "identifier": "volume-preview-window",
+          "description": "Only the isolated local preview window; no plugin capabilities.",
+          "windows": ["volume-preview"],
+          "permissions": []
+        }
+      ]
+    }
+  },
+  "bundle": {
+    "active": false,
+    "icon": ["../icons/icon.png", "../icons/icon.ico"]
+  }
+}
