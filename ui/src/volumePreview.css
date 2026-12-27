@@ -60,3 +60,12 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .project-results li { margin-block: 5px; }
 #project-status { font-weight: 650; }
 #project-summary, #project-deferred { color: var(--muted); }
+
+#project-candidates { list-style: none; padding: 0; }
+.project-group { border-top: 1px solid var(--line); padding: 10px 0; }
+.project-group summary { cursor: pointer; font-weight: 650; overflow-wrap: anywhere; }
+.project-group summary:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
+.project-group-members { padding-inline-start: 1.2rem; }
+.project-member { overflow-wrap: anywhere; margin-block: 12px; }
+.member-note { font-size: .9rem; color: var(--muted); margin: 3px 0; }
+.project-name-evidence { color: var(--muted); font-size: .9rem; }

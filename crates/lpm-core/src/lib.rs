@@ -19,6 +19,7 @@ mod registered_browse;
 mod scope_routes;
 mod volume_preview;
 pub mod shallow_projects;
+pub mod project_groups;
 mod shallow_project_preview;
 pub use shallow_project_preview::preview_shallow_projects;
 pub mod volume_project_preview;

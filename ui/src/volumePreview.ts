@@ -231,13 +231,23 @@ const coverageReasons = {
   unsupported_platform: "平台不支持", io: "读取失败",
 } as const;
 type Boundary = { relative_path: string; status: "planned_boundary" | "gap"; reason: keyof typeof coverageReasons };
-type CandidateRow = { relative_root: string; evidence: { relative_path: string }[]; direct_coverage: string; observed_gap_in_subtree: boolean };
+type NameEvidence = { relative_path: string; kind: string; size_bytes: number | null; matched_name: string };
+type CandidateRow = { relative_root: string; evidence: NameEvidence[]; direct_coverage: string; observed_gap_in_subtree: boolean;
+  nested_candidate_ancestor: string | null };
+type GroupMember = { relative_root: string; nearest_candidate_ancestor: string | null };
+type GroupRow = { relative_root: string; members: GroupMember[] };
+type ProjectGroups = {
+  state: "grouped" | "unavailable"; reason: null | "invalid_candidate_ancestry";
+  root_identity: Record<string, unknown>; group_count: number | null; observed_candidate_count: number;
+  nested_candidate_count: number | null; groups: GroupRow[];
+};
 type ProjectReport = {
   root_path: string;
   inventory: { configured_depth: number; root_identity: Record<string, unknown>; entries_enumerated: number;
     entry_records: number; directories_completed: number; planned_boundaries: number; gaps: number; scope_complete: boolean };
   coverage: Boundary[];
   projects: { root_identity: Record<string, unknown>; inventory_scope_complete: boolean; candidates: CandidateRow[]; deferred: unknown[] };
+  project_groups?: ProjectGroups;
 };
 const markerKinds = ["manifest_name", "engineering_file_name", "workspace_file_name", "entry_name", "unverified_git_directory", "possible_git_worktree_file"];
 const deferredReasons = ["no_project_name_combination", "dependency_or_environment_context", "planned_unentered_boundary", "root_not_observed_ordinary_directory", "inconsistent_marker_evidence"];
@@ -275,8 +285,51 @@ function boundary(value: unknown): value is Boundary {
   return object(value) && exact(value, ["relative_path", "status", "reason"]) && relativePath(value.relative_path)
     && ["planned_boundary", "gap"].includes(value.status as string) && member(coverageReasons, value.reason);
 }
+function pathParent(path: string): string {
+  const separator=path.lastIndexOf("/");
+  return separator<0 ? "." : path.slice(0,separator);
+}
+function validGroups(value: unknown, candidates: CandidateRow[], rootIdentity: Record<string, unknown>, row: Row): value is ProjectGroups {
+  if (!object(value) || !exact(value, ["state","reason","root_identity","group_count","observed_candidate_count","nested_candidate_count","groups"])
+      || !identity(value.root_identity,row) || value.root_identity.file_id!==rootIdentity.file_id
+      || value.observed_candidate_count!==candidates.length || !Array.isArray(value.groups)) return false;
+  if (value.state==="unavailable") {
+    return value.reason==="invalid_candidate_ancestry" && value.group_count===null && value.nested_candidate_count===null && value.groups.length===0;
+  }
+  if (value.state!=="grouped" || value.reason!==null || !count(value.group_count) || !count(value.nested_candidate_count)
+      || value.group_count!==value.groups.length || value.group_count+value.nested_candidate_count!==candidates.length) return false;
+  const byPath=new Map(candidates.map(c=>[c.relative_root,c]));
+  // Match the real nearest observed candidate using components, not string prefix.
+  for (const c of candidates) {
+    let at=c.relative_root, nearest: string|null=null;
+    while (at!==".") { at=pathParent(at);if(byPath.has(at)){nearest=at;break;} }
+    if (c.nested_candidate_ancestor!==nearest) return false;
+  }
+  const seen=new Set<string>();
+  for(const group of value.groups){
+    if(!object(group) || !exact(group,["relative_root","members"]) || !relativePath(group.relative_root)
+        || !Array.isArray(group.members) || group.members.length===0 || !byPath.has(group.relative_root)
+        || byPath.get(group.relative_root)!.nested_candidate_ancestor!==null) return false;
+    if (!object(group.members[0]) || group.members[0].relative_root!==group.relative_root) return false;
+    for (const m of group.members) {
+      if(!object(m) || !exact(m,["relative_root","nearest_candidate_ancestor"]) || !relativePath(m.relative_root)
+          || seen.has(m.relative_root) || !byPath.has(m.relative_root)) return false;
+      const observed=byPath.get(m.relative_root)!;
+      if(m.nearest_candidate_ancestor!==observed.nested_candidate_ancestor) return false;
+      let top=observed.relative_root;
+      while(byPath.get(top)!.nested_candidate_ancestor!==null) top=byPath.get(top)!.nested_candidate_ancestor!;
+      if(top!==group.relative_root) return false;
+      seen.add(m.relative_root);
+    }
+  }
+  return seen.size===candidates.length;
+}
+
 function validProjects(value: unknown, row: Row): value is ProjectReport {
-  if (!object(value) || !exact(value, ["root_path", "inventory", "coverage", "projects"]) || value.root_path !== row.path
+  if (!object(value)) return false;
+  const fields=["root_path","inventory","coverage","projects"];
+  const hasGroups=Object.hasOwn(value,"project_groups");
+  if (!exact(value,hasGroups?[...fields,"project_groups"]:fields) || value.root_path !== row.path
       || !object(value.inventory) || !object(value.projects) || !Array.isArray(value.coverage) || !value.coverage.every(boundary)) return false;
   const inv=value.inventory, projects=value.projects;
   if (!exact(inv, ["configured_depth", "root_identity", "entries_enumerated", "entry_records", "directories_completed",
@@ -290,7 +343,7 @@ function validProjects(value: unknown, row: Row): value is ProjectReport {
       || !Array.isArray(projects.candidates) || !projects.candidates.every(candidateRow) || !Array.isArray(projects.deferred)
       || !projects.deferred.every(deferredRow)) return false;
   const roots = projects.candidates.map(c=>c.relative_root);
-  return new Set(roots).size===roots.length;
+  return new Set(roots).size===roots.length && (!hasGroups || validGroups(value.project_groups,projects.candidates,inv.root_identity,row));
 }
 async function readProjects(id: number, row: Row): Promise<ProjectReport> {
   const response: unknown = await invoke("rpc", { request: { jsonrpc:"2.0", id, method:"scope.preview_volume_projects",
@@ -319,17 +372,61 @@ function clearProjects(): void {
 function appendText(target: HTMLUListElement, text: string): void {
   const item=document.createElement("li");item.textContent=text;target.append(item);
 }
+const markerLabels: Record<string,string> = {
+  manifest_name:"清单名称", engineering_file_name:"工程文件名称", workspace_file_name:"工作区名称",
+  entry_name:"入口文件名称（未验证）", unverified_git_directory:"Git 目录名称（未验证）",
+  possible_git_worktree_file:"Git 工作树文件名称（未验证）",
+};
+function rootLabel(path: string): string {return path==="." ? "盘根" : path;}
+function candidateDetail(target: HTMLUListElement,row: CandidateRow): void {
+  const member=document.createElement("li");member.className="project-member";
+  const name=document.createElement("strong");name.textContent=rootLabel(row.relative_root);
+  member.append(name);
+  const note=document.createElement("p");note.className="member-note";
+  const parent=row.nested_candidate_ancestor===null ? "顶层名称观察" : "最近观察候选祖先："+rootLabel(row.nested_candidate_ancestor);
+  const coverage=row.direct_coverage==="completed" ? "直接目录已读取" : "直接目录未完整读取";
+  note.textContent=`${parent}；${coverage}${row.observed_gap_in_subtree ? "；子树有读取缺口" : ""}；${row.evidence.length} 项名称线索。`;
+  member.append(note);
+  const markers=document.createElement("ul");markers.className="project-name-evidence";
+  for(const evidence of row.evidence){
+    appendText(markers,`${evidence.relative_path} · ${markerLabels[evidence.kind]}${evidence.size_bytes===null ? "" : " · "+amount(evidence.size_bytes)}`);
+  }
+  member.append(markers);target.append(member);
+}
+function displayGroups(report: ProjectReport): void {
+  const groupInfo=report.project_groups;
+  const candidates=report.projects.candidates;
+  if (candidates.length===0) {
+    appendText(projectCandidates,"本轮没有观察到符合名称条件的候选，不表示该盘没有项目。");
+    return;
+  }
+  if(!groupInfo || groupInfo.state!=="grouped"){
+    appendText(projectCandidates,"分组尚未核对；以下仅为原始名称观察，不是独立项目数量。");
+    for(const row of candidates) candidateDetail(projectCandidates,row);
+    return;
+  }
+  const byPath=new Map(candidates.map(row=>[row.relative_root,row]));
+  for(const group of groupInfo.groups){
+    const item=document.createElement("li");item.className="project-group";
+    const details=document.createElement("details");
+    const summary=document.createElement("summary");
+    summary.textContent=`${rootLabel(group.relative_root)} · ${group.members.length} 条观察（嵌套 ${group.members.length-1}）`;
+    const members=document.createElement("ul");members.className="project-group-members";
+    for(const member of group.members)candidateDetail(members,byPath.get(member.relative_root)!);
+    details.append(summary,members);item.append(details);projectCandidates.append(item);
+  }
+}
 function displayProjects(report: ProjectReport): void {
   const inv=report.inventory;
-  projectStatus.textContent=inv.scope_complete ? `${report.root_path} 浅层查找完成：${report.projects.candidates.length} 个名称候选。`
-    : `${report.root_path} 有部分位置未完整读取：已见 ${report.projects.candidates.length} 个名称候选。`;
+  const groupInfo=report.project_groups;
+  const grouped=groupInfo?.state==="grouped";
+  const countText=grouped
+    ? `${groupInfo.group_count} 个候选组 / 已观察 ${groupInfo.observed_candidate_count} 个候选（嵌套 ${groupInfo.nested_candidate_count}）。`
+    : `已观察 ${report.projects.candidates.length} 个名称候选（分组尚未核对）。`;
+  projectStatus.textContent=inv.scope_complete ? `${report.root_path} 浅层查找完成：${countText}`
+    : `${report.root_path} 有部分位置未完整读取：${countText}`;
   projectSummary.textContent=`范围：盘根为第 0 层，浅查 3 层目录及其直接文件。共完成读取 ${inv.directories_completed} 个目录；${inv.planned_boundaries} 项按计划未进入，${inv.gaps} 项读取缺口。不是全盘深查。`;
-  if (report.projects.candidates.length===0) appendText(projectCandidates,"本轮没有观察到符合名称条件的候选，不表示该盘没有项目。");
-  for (const row of report.projects.candidates) {
-    const label=row.relative_root==="." ? "盘根" : row.relative_root;
-    const incomplete=row.direct_coverage!=="completed" || row.observed_gap_in_subtree ? "；有读取缺口" : "";
-    appendText(projectCandidates,`${label}（${row.evidence.length} 项名称线索${incomplete}）`);
-  }
+  displayGroups(report);
   projectDeferred.textContent=`另有 ${report.projects.deferred.length} 组名称线索暂不足以列为项目候选。`;
   if (report.coverage.length>0) {
     projectCoverageTitle.textContent=`查看未进入范围及读取缺口（${report.coverage.length} 项）`;

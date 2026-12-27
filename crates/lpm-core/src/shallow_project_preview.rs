@@ -95,6 +95,8 @@ fn preview_inner(root: &Path, expected: Option<(&Value, &str)>) -> Result<Value,
             json!({"relative_path":relative_path, "status":status, "reason":reason})
         })
         .collect();
+    let project_groups = crate::project_groups::group_project_candidates(&projects)
+        .unwrap_or_else(|_| crate::project_groups::unavailable_groups(&projects));
     let projects = serde_json::to_value(projects)
         .map_err(|_| err("ERR_INTERNAL", "项目候选预览格式无效。"))?;
     Ok(json!({
@@ -110,7 +112,8 @@ fn preview_inner(root: &Path, expected: Option<(&Value, &str)>) -> Result<Value,
             "scope_complete":summary.scope_complete
         },
         "coverage":coverage,
-        "projects":projects
+        "projects":projects,
+        "project_groups":project_groups
     }))
 }
 
