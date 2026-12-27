@@ -1,5 +1,8 @@
 //! Bounded, read-only Windows Installer database evidence.
+mod read_cache;
+
 use crate::shallow_zip_format::FormatCheck;
+use read_cache::ReadCache;
 use std::{
     cell::Cell,
     io::{self, Read, Seek, SeekFrom},
@@ -59,14 +62,12 @@ impl<F: Seek> Seek for Bounded<'_, F> {
 
 pub(crate) fn check(file: &mut (impl Read + Seek), size: u64) -> FormatCheck {
     let meter = Meter::default();
-    match database(
-        Bounded {
-            inner: file,
-            meter: &meter,
-        },
-        size,
-        &meter,
-    ) {
+    let mut cached = ReadCache::new(file, &meter.bytes);
+    check_with_meter(&mut cached, size, &meter)
+}
+
+fn check_with_meter(file: &mut (impl Read + Seek), size: u64, meter: &Meter) -> FormatCheck {
+    match database(Bounded { inner: file, meter }, size, meter) {
         Ok(Some(true)) => FormatCheck::Verified(meter.bytes.get()),
         Ok(Some(false)) => FormatCheck::Rejected("non_msi_installer_database"),
         _ if meter.limited.get() => FormatCheck::Pending("msi_metadata_budget"),
@@ -294,3 +295,6 @@ fn valid_property(slot: usize, value: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod read_cache_tests;
