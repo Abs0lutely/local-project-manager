@@ -2,7 +2,7 @@ use serde_json::{json, Value};
 use std::{env, io::{self, Write}, path::PathBuf, process::ExitCode};
 const HELP: &str = "运行（仅Windows短时前台）：launch entries | launch review-preview JSON | launch review-apply JSON | launch start-preview JSON | launch start JSON | run ID --wait --confirm --revision N --digest SHA256 | ps | launch reconcile\n组合启动配置（不执行）：launch groups JSON | launch group-choices JSON | launch group-get JSON | launch group-plan JSON | launch group-preview JSON | launch group-apply JSON | run --group ID（明确拒启动）\nlpm [--json] [--data-dir PATH] search [QUERY] [--kind K] [--location VOL] [--tag T] [--page N] [--page-size N]\nlpm [--json] [--data-dir PATH] asset show ID\nlpm [--json] --data-dir PATH health\nlpm [--json] --data-dir PATH init\nlpm [--json] --data-dir PATH upgrade --confirm\n定位现有记录：asset locate ABS_LOCAL_PATH（只定位，不执行或扫描）\n发现：root add ABS [--depth N] | root list | discovery scan ROOT_ID --confirm | discovery query JSON\n逐根预算：discovery prepare ROOT [ROOT...] --confirm [--root-budgets JSON] [--batch-max-entries N] [--segmented [--revalidation-max-ms N]]\n分段：discovery pending-segments | discovery step TASK | discovery continue TASK | discovery scoped-preview TASK | discovery deepen TASK --confirm | discovery retry-local TASK --confirm\n分类锁：review pin-preview JSON | review pin-apply JSON | review undo JSON\n本轮跨页分类：review classify-preview JSON | review classify-apply JSON | review classify-undo JSON\n匿名同轮观察：discovery query JSON (discovery.observations)；精确本机核对：discovery observations-join（从 stdin 读 JSON）
 逐条排除依据：discovery query JSON (discovery.exclusions)；下次扫描排除：root exclusions ID | root set-exclusions JSON\n规则：rules list | rules import-preview FILE | rules import FILE --revision N --digest SHA256 --confirm（仅存禁用） | rules activation-preview JSON | rules set-enabled JSON | rules simulate --pack FILE --root-id ID [--root-id ID]\n个人草案（仅禁用）：rules personal-list | rules personal-preview JSON | rules personal-save JSON | rules personal-simulate JSON | rules personal-withdraw-preview JSON | rules personal-withdraw JSON\n个人待审建议：rules personal-advice-preview JSON | rules personal-advice-apply JSON | discovery query JSON (discovery.personal_advice)，仅普通单根，不自动归属\n空间：space analyze JSON | space run TASK | tasks get TASK | tasks cancel TASK | space active | space recover JSON（仅同物理台账失联任务标失败未知，不终止进程）
-其他命令：backup create --catalog | backup list | restore preview ID --isolated-trial | restore apply TOKEN | journal list | asset edit ID REV PATCH_JSON";
+只读盘符预览：scope preview-volumes（不创建台账或扫描）\n其他命令：backup create --catalog | backup list | restore preview ID --isolated-trial | restore apply TOKEN | journal list | asset edit ID REV PATCH_JSON";
 
 fn next(args:&[String], i:&mut usize, flag:&str)->Result<String,String>{
     *i+=1;
@@ -28,6 +28,7 @@ fn parse(args: &[String])->Result<(&'static str,Value),String>{
           }i+=1;}Ok(("launch.start_entrypoint",request))
         },
 
+        Some("scope") if args==["scope","preview-volumes"]=>Ok(("scope.preview_volumes",json!({}))),
         Some("scope") if args==["scope","view"]=>Ok(("scope.view",json!({}))),
         Some("scope") if args==["scope","plan"]=>Ok(("scope.plan",json!({}))),
         Some("scope") if args.len()==3&&args[1]=="save"=>Ok(("scope.save",serde_json::from_str(&args[2]).map_err(|_|"范围参数须为JSON")?)),

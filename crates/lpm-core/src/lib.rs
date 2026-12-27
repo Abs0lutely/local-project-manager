@@ -17,6 +17,8 @@ mod bulk_kind;
 mod library_locations;
 mod registered_browse;
 mod scope_routes;
+mod volume_preview;
+pub use volume_preview::preview_volumes;
 mod root_exclusions;
 mod manual_pin;
 mod environment_ledger;
@@ -95,6 +97,7 @@ impl ActorKind{fn as_str(self)->&'static str{match self{Self::Cli=>"cli",Self::G
 // Actor derives only from the in-process entry point; never trust renderer-supplied actor data.
 pub fn invoke(data:&Path,method:&str,p:Value)->R<Value>{invoke_from(data,method,p,ActorKind::Cli)}
 pub fn invoke_from(data:&Path,method:&str,p:Value,actor:ActorKind)->R<Value>{
+ if method=="scope.preview_volumes"{return preview_volumes(&p)}
  if method.starts_with("launch."){return runtime_gate::route(data,method,&p,actor)}
  if method=="rules.activation_preview"{return rule_config::preview(data,&p)}
  if method=="rules.set_enabled"{return rule_config::apply(data,&p)}

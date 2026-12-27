@@ -42,11 +42,40 @@ fn valid_id(v: &Value) -> bool {
     v.as_u64().is_some() || v.as_i64().is_some() || v.as_str().is_some_and(|s| !s.is_empty()&&s.len()<=128)
 }
 
+/// Only this exact method is routed before the host's catalogue claim.
+pub fn is_volume_preview_request(raw: &Value) -> bool {
+    raw.get("method").and_then(Value::as_str) == Some("scope.preview_volumes")
+}
+
+/// No catalogue path is accepted or available to this narrowly scoped bridge.
+pub fn dispatch_volume_preview(raw: Value) -> Value {
+    let id = raw.get("id").filter(|v| valid_id(v)).cloned().unwrap_or(Value::Null);
+    if !is_volume_preview_request(&raw) {
+        return fault(id, -32601, "ERR_VALIDATION", "未知只读预览方法。");
+    }
+    // Unlike legacy calls, this new contract requires an explicit empty object.
+    let params_valid = raw.get("params") == Some(&json!({}));
+    let req: Request = match serde_json::from_value::<Request>(raw) {
+        Ok(r) if r.jsonrpc == "2.0" && valid_id(&r.id) => r,
+        _ => return fault(id, -32600, "ERR_VALIDATION", "请求不是有效 JSON-RPC 信封。"),
+    };
+    if !params_valid {
+        return fault(req.id, -32602, "ERR_VALIDATION", "盘符预览不接受参数。");
+    }
+    match lpm_core::preview_volumes(&req.params) {
+        Ok(data) => json!({"jsonrpc":"2.0","id":req.id,"result":data}),
+        Err(err) => fault(req.id, rpc_code(err.code), err.code, &err.message),
+    }
+}
+
 pub fn dispatch(data_dir: &Path, raw: Value) -> Value {
     dispatch_with_preview(data_dir,raw,false)
 }
 /// preview creation is controlled by shell configuration, not renderer parameters.
 pub fn dispatch_with_preview(data_dir: &Path, raw: Value, own_preview: bool) -> Value {
+    if is_volume_preview_request(&raw) {
+        return dispatch_volume_preview(raw);
+    }
     let id=raw.get("id").filter(|v| valid_id(v)).cloned().unwrap_or(Value::Null);
     let req: Request=match serde_json::from_value(raw) {
         Ok(r)=>r,
@@ -731,3 +760,5 @@ mod v110_native_file_trials {
   }
  }
 }
+
+#[cfg(test)]mod volume_preview_tests;

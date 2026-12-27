@@ -76,6 +76,15 @@ fn startup_notice(message:&str) {
 
 #[tauri::command]
 async fn rpc(context:State<'_,DesktopContext>,request:Value)->Result<Value,String> {
+    // This narrowly matched metadata-only preview must not claim or open a catalogue,
+    // including when its envelope is malformed. All other RPCs retain the existing guard.
+    if lpm_desktop::is_volume_preview_request(&request) {
+        let id = request.get("id").cloned().unwrap_or(Value::Null);
+        return Ok(match tokio::task::spawn_blocking(move || lpm_desktop::dispatch_volume_preview(request)).await {
+            Ok(value) => value,
+            Err(_) => json!({"jsonrpc":"2.0","id":id,"error":{"code":-32603,"message":"本机核心任务异常终止。","data":{"internal_code":"ERR_INTERNAL"}}}),
+        });
+    }
     #[cfg(windows)]
     {
         // First-run preview may not have a directory at all. Only a strictly
