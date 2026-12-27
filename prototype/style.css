@@ -147,3 +147,10 @@ h1 { font-size: 35px; max-width: 520px; font-weight: 650; line-height: 1.25; mar
 #category-choice:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
 .category-preview { margin: 16px 0; padding: 12px 0; border-block: 1px solid var(--line); overflow-wrap: anywhere; }
 .category-dialog-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
+
+.batch-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; margin-bottom: 12px; color: var(--ink); }
+.batch-controls[hidden] { display: none; }
+.batch-controls label { display: inline-flex; align-items: center; cursor: pointer; }
+.batch-controls input, .batch-row-check { width: 18px; height: 18px; margin: 0 8px 0 0; accent-color: var(--accent); vertical-align: middle; cursor: pointer; }
+.batch-controls input:focus-visible, .batch-row-check:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
+.library-table tr:has(.batch-row-check:checked) { background: var(--accent2); }

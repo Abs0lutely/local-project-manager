@@ -40,6 +40,12 @@ const driveFilter = document.getElementById("library-drive");
 const nameSearch = document.getElementById("library-search");
 const searchStatus = document.getElementById("library-search-status");
 const resetFiltersButton = document.getElementById("library-reset-filters");
+const toggleBatch = document.getElementById("toggle-batch");
+const batchControls = document.getElementById("batch-controls");
+const batchAll = document.getElementById("batch-all");
+const batchCount = document.getElementById("batch-count");
+const batchClear = document.getElementById("batch-clear");
+const libraryRowHelp = document.getElementById("library-row-help");
 const openLibrary = document.getElementById("open-library");
 const returnHome = document.getElementById("return-home");
 
@@ -69,6 +75,8 @@ let detailExampleId = null;
 const categoryOverrides = new Map();
 const previousCategories = new Map();
 const ignoredProjects = new Set();
+let batchMode = false;
+const batchSelected = new Set();
 
 function originalCategory(item) {
   return classifiedCategories.has(item.category) ? item.category : "未分类";
@@ -117,16 +125,26 @@ function renderLibrary() {
     const isSelected = item.id === selectedExampleId;
     if (isSelected) selectedRowVisible = true;
 
-    const selectButton = document.createElement("button");
-    selectButton.type = "button";
-    selectButton.className = "library-row-select";
-    selectButton.setAttribute("aria-label", "选择" + item.name);
-    selectButton.setAttribute("aria-pressed", String(isSelected));
-    const icon = document.createElement("span");
-    icon.className = "library-item-icon";
-    icon.setAttribute("aria-hidden", "true");
-    selectButton.append(icon, item.name);
-    row.insertCell().append(selectButton);
+    const nameCell = row.insertCell();
+    if (batchMode) {
+      const checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.className = "batch-row-check";
+      checkbox.setAttribute("aria-label", "批量选择" + item.name);
+      checkbox.checked = batchSelected.has(item.id);
+      nameCell.append(checkbox, item.name);
+    } else {
+      const selectButton = document.createElement("button");
+      selectButton.type = "button";
+      selectButton.className = "library-row-select";
+      selectButton.setAttribute("aria-label", "选择" + item.name);
+      selectButton.setAttribute("aria-pressed", String(isSelected));
+      const icon = document.createElement("span");
+      icon.className = "library-item-icon";
+      icon.setAttribute("aria-hidden", "true");
+      selectButton.append(icon, item.name);
+      nameCell.append(selectButton);
+    }
     for (const text of Object.values(fields)) {
       row.insertCell().textContent = text;
     }
@@ -143,7 +161,62 @@ function renderLibrary() {
       empty.textContent = selectedDrive === "all" && !query ? "此分类暂无示例项目。" : "当前筛选条件下暂无示例项目。";
     }
   }
+  syncBatchSelection();
   syncForwardButton();
+}
+
+function syncBatchSelection() {
+  const rows = Array.from(libraryRows.querySelectorAll("tr[data-example-id]"));
+  const visible = new Set(rows.map(row => row.dataset.exampleId));
+  for (const id of batchSelected) {
+    if (!visible.has(id)) batchSelected.delete(id);
+  }
+  for (const row of rows) {
+    const checkbox = row.querySelector(".batch-row-check");
+    if (checkbox) checkbox.checked = batchSelected.has(row.dataset.exampleId);
+  }
+  const count = batchSelected.size;
+  batchAll.disabled = !batchMode || rows.length === 0;
+  batchAll.checked = rows.length > 0 && count === rows.length;
+  batchAll.indeterminate = count > 0 && count < rows.length;
+  batchClear.disabled = !batchMode || count === 0;
+  batchCount.textContent = "已选 " + count + " / " + rows.length + " 项";
+}
+
+function setBatchMode(enabled) {
+  batchMode = enabled;
+  batchSelected.clear();
+  batchControls.hidden = !enabled;
+  toggleBatch.textContent = enabled ? "退出批量选择" : "批量选择";
+  libraryRowHelp.textContent = enabled ? "点击行或勾选框选择项目，不打开详情。" : "双击项目行查看详情。";
+  toggleBatch.setAttribute("aria-expanded", String(enabled));
+  renderLibrary();
+}
+
+toggleBatch.addEventListener("click", () => {
+  if (!library.hidden) setBatchMode(!batchMode);
+});
+
+batchAll.addEventListener("change", () => {
+  if (!batchMode || library.hidden || batchAll.disabled) return;
+  batchSelected.clear();
+  if (batchAll.checked) {
+    for (const row of libraryRows.querySelectorAll("tr[data-example-id]")) batchSelected.add(row.dataset.exampleId);
+  }
+  syncBatchSelection();
+});
+
+batchClear.addEventListener("click", () => {
+  if (!batchMode || library.hidden || batchClear.disabled) return;
+  batchSelected.clear();
+  syncBatchSelection();
+  batchAll.focus();
+});
+
+function setBatchRow(row, checked) {
+  if (checked) batchSelected.add(row.dataset.exampleId);
+  else batchSelected.delete(row.dataset.exampleId);
+  syncBatchSelection();
 }
 
 function syncForwardButton() {
@@ -152,9 +225,10 @@ function syncForwardButton() {
     : null;
   if (!target) forwardExampleId = null;
 
-  forwardButton.disabled = !target;
-  forwardHint.hidden = Boolean(target);
-  if (target) {
+  forwardButton.disabled = batchMode || !target;
+  forwardHint.textContent = batchMode && target ? "退出批量选择后可前进" : "暂无可前进的详情";
+  forwardHint.hidden = Boolean(target) && !batchMode;
+  if (target && !batchMode) {
     forwardButton.removeAttribute("aria-describedby");
   } else {
     forwardButton.setAttribute("aria-describedby", forwardHint.id);
@@ -175,10 +249,29 @@ function selectLibraryRow(row) {
 
 libraryRows.addEventListener("click", event => {
   const row = event.target.closest("tr[data-example-id]");
-  if (row) selectLibraryRow(row);
+  if (!row || library.hidden) return;
+  if (batchMode) {
+    const checkbox = row.querySelector(".batch-row-check");
+    // A double click is one selection gesture; never navigate or toggle twice.
+    if (event.detail > 1) {
+      event.preventDefault();
+    } else if (event.target !== checkbox) {
+      checkbox.focus({preventScroll: true});
+      setBatchRow(row, !checkbox.checked);
+    }
+    return;
+  }
+  selectLibraryRow(row);
+});
+
+libraryRows.addEventListener("change", event => {
+  if (!batchMode || library.hidden || !event.target.matches(".batch-row-check")) return;
+  const row = event.target.closest("tr[data-example-id]");
+  if (row) setBatchRow(row, event.target.checked);
 });
 
 function showProjectDetail(row) {
+  if (batchMode) return;
   const item = exampleLedger.get(row.dataset.exampleId);
   if (!item) return;
 
@@ -282,7 +375,7 @@ libraryRows.addEventListener("dblclick", event => {
 });
 
 forwardButton.addEventListener("click", () => {
-  if (library.hidden) return;
+  if (library.hidden || batchMode) return;
   const target = syncForwardButton();
   if (target) showProjectDetail(target);
 });
@@ -336,6 +429,7 @@ function showLibrary() {
 openLibrary.addEventListener("click", showLibrary);
 
 returnHome.addEventListener("click", () => {
+  if (batchMode) setBatchMode(false);
   library.hidden = true;
   home.hidden = false;
   openLibrary.focus();

@@ -44,11 +44,12 @@
     <div class="library-heading">
       <h1 id="library-title" tabindex="-1">项目库</h1>
       <div class="library-actions">
+        <button id="toggle-batch" class="library-nav" type="button" aria-expanded="false" aria-controls="batch-controls">批量选择</button>
         <button id="library-forward" class="library-nav" type="button" disabled aria-describedby="library-forward-hint">前进</button>
         <button id="return-home" class="library-nav" type="button">返回首页</button>
       </div>
     </div>
-    <p class="library-description">示例台账，仅供浏览。位置为示例标签。双击项目行查看详情。
+    <p class="library-description">示例台账，仅供浏览。位置为示例标签。<span id="library-row-help">双击项目行查看详情。</span>
       <span id="library-forward-hint" class="library-forward-hint">暂无可前进的详情</span>
     </p>
     <div class="library-filters">
@@ -86,6 +87,11 @@
       <button id="library-reset-filters" class="library-nav" type="button">重置筛选</button>
     </div>
     <p id="library-search-status" class="library-search-status" role="status"></p>
+    <div id="batch-controls" class="batch-controls" hidden>
+      <label><input id="batch-all" type="checkbox" disabled> 全选当前结果</label>
+      <button id="batch-clear" class="library-nav" type="button" disabled>清选</button>
+      <span id="batch-count" role="status">已选 0 / 0 项</span>
+    </div>
     <div class="library-scroll" role="region" aria-label="示例项目列表" tabindex="0">
       <table class="library-table" aria-label="示例项目">
         <thead>
