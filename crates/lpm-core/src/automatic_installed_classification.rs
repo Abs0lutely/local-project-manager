@@ -20,6 +20,7 @@ pub(crate) struct PinnedInstallations<'a, L> {
     targets: BTreeMap<String, Vec<Target<'a, L>>>,
     counts: BTreeMap<&'static str, usize>,
     unverified_spellings: BTreeSet<String>,
+    budget_withheld: BTreeSet<String>,
     withheld: Option<&'static str>,
 }
 
@@ -34,6 +35,7 @@ pub(crate) fn pin<'a, L>(
         targets: BTreeMap::new(),
         counts: BTreeMap::new(),
         unverified_spellings: BTreeSet::new(),
+        budget_withheld: BTreeSet::new(),
         withheld: None,
     };
     if !snapshot.complete {
@@ -56,29 +58,60 @@ pub(crate) fn pin<'a, L>(
         }
         positions.entry(path).or_default().push(entry);
     }
-    // A disqualified-only position cannot promote any group. Keep its known
-    // spelling only when it may conflict with a position carrying positive evidence.
-    let eligible_spellings: BTreeSet<_> = positions
-        .iter()
-        .filter(|(_, entries)| entries.iter().any(|entry| entry.product.is_some()))
-        .map(|(path, _)| path.to_lowercase())
-        .collect();
-    positions.retain(|path, entries| {
-        if eligible_spellings.contains(&path.to_lowercase()) {
-            return true;
+    // Preserve every spelling and registration in each folded conflict group.
+    // Each exact spelling still consumes a lease and must resolve independently.
+    let mut groups = BTreeMap::<String, Vec<_>>::new();
+    for (path, registrations) in positions {
+        let folded_relative = path[root.path.len()..].replace('\\', "/").to_lowercase();
+        groups
+            .entry(folded_relative)
+            .or_default()
+            .push((path, registrations));
+    }
+    let (mut msi, mut traditional) = (Vec::new(), Vec::new());
+    for (folded, positions) in groups {
+        let mut products = positions
+            .iter()
+            .flat_map(|(_, entries)| entries)
+            .filter_map(|entry| entry.product.as_ref())
+            .peekable();
+        if products.peek().is_none() {
+            *this
+                .counts
+                .entry("registrations_at_ineligible_position")
+                .or_default() += positions
+                .iter()
+                .map(|(_, entries)| entries.len())
+                .sum::<usize>();
+        } else if products.any(|p| !snapshot.traditional_digests.contains(&p.key_digest)) {
+            msi.push(positions);
+        } else {
+            traditional.push((folded, positions));
         }
-        *this
-            .counts
-            .entry("registrations_at_ineligible_position")
-            .or_default() += entries.len();
-        false
-    });
-    if positions.len() > MAX_POSITIONS {
-        this.counts.insert("positions_over_budget", positions.len());
+    }
+    let msi_count: usize = msi.iter().map(Vec::len).sum();
+    if msi_count > MAX_POSITIONS {
+        let unattempted = msi_count
+            + traditional
+                .iter()
+                .map(|(_, entries)| entries.len())
+                .sum::<usize>();
+        this.counts.insert("positions_over_budget", unattempted);
         this.withheld = Some("position_budget");
         return this;
     }
-    for (requested, registrations) in positions {
+    let mut remaining = MAX_POSITIONS - msi_count;
+    let mut selected: Vec<_> = msi.into_iter().flatten().collect();
+    for (folded, positions) in traditional {
+        if positions.len() > remaining {
+            *this.counts.entry("positions_over_budget").or_default() += positions.len();
+            this.budget_withheld.insert(folded);
+        } else {
+            remaining -= positions.len();
+            selected.extend(positions);
+        }
+    }
+    for (requested, registrations) in selected {
         let Some((chain, handle)) = lease(&requested) else {
             this.unverified_spellings.insert(requested.to_lowercase());
             *this.counts.entry("position_unavailable").or_default() += 1;
@@ -164,6 +197,9 @@ impl<L> PinnedInstallations<'_, L> {
                 if let Some(reason) = self.withheld {
                     return Err(reason);
                 }
+                if self.budget_withheld.contains(&path.to_lowercase()) {
+                    return Err("position_budget");
+                }
                 let targets = self.targets.get(path).ok_or("no_exact_position")?;
                 if targets.iter().any(|target| {
                     self.unverified_spellings
@@ -223,9 +259,20 @@ impl<L> PinnedInstallations<'_, L> {
                         .ok_or("registration_conflict")?;
                     digests.insert(p.key_digest.as_str());
                 }
+                let sources: Vec<_> = digests
+                    .iter()
+                    .map(|digest| {
+                        let source = if self.snapshot.traditional_digests.contains(*digest) {
+                            "traditional_uninstall_registration"
+                        } else {
+                            "msi_guid"
+                        };
+                        json!({"key_digest":digest,"kind":source})
+                    })
+                    .collect();
                 Ok(
                     json!({"display_name":first.display_name,"publisher":first.publisher,"version":first.version,
-                    "registration_digests":digests,"directory_identity":directory}),
+                    "registration_digests":digests,"registration_sources":sources,"directory_identity":directory}),
                 )
             })();
             let (category, reason, proof) = match checked {
@@ -256,3 +303,6 @@ impl<L> PinnedInstallations<'_, L> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod traditional_tests;

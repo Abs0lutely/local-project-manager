@@ -4,7 +4,7 @@ use super::ProbeError;
 use super::*;
 #[cfg(any(windows, test))]
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Eq, PartialEq)]
 pub struct ProductRegistration {
@@ -28,6 +28,8 @@ pub struct InstallationSnapshot {
     /// A field was unreadable or malformed in this observed key. An unknown
     /// location cannot identify a conflict at a particular directory.
     pub field_errors: usize,
+    /// Positive traditional sources, indexed only by the normalized slot/key digest.
+    pub traditional_digests: BTreeSet<String>,
 }
 
 pub fn read_installation_registry() -> Result<InstallationSnapshot, ProbeError> {
@@ -46,7 +48,13 @@ fn guid(name: &[u16]) -> bool {
     name.len() == 38
         && name[0] == u16::from(b'{')
         && name[37] == u16::from(b'}')
-        && name[1..37]
+        && guid_body(&name[1..37])
+}
+
+#[cfg(any(windows, test))]
+fn guid_body(name: &[u16]) -> bool {
+    name.len() == 36
+        && name
             .iter()
             .enumerate()
             .all(|(i, w)| match u8::try_from(*w) {
@@ -54,6 +62,21 @@ fn guid(name: &[u16]) -> bool {
                 Ok(b) => b.is_ascii_hexdigit(),
                 _ => false,
             })
+}
+
+#[cfg(any(windows, test))]
+fn traditional_key(name: &[u16]) -> bool {
+    !name.is_empty()
+        && name.len() <= 255
+        && name.iter().any(|word| *word != u16::from(b' '))
+        && name.iter().all(|word| {
+            matches!(u8::try_from(*word), Ok(b' '..=b'~'))
+                && *word != u16::from(b'/')
+                && *word != u16::from(b'\\')
+        })
+        && !matches!(name, [46] | [46, 46])
+        && !guid(name)
+        && !guid_body(name)
 }
 
 #[cfg(any(windows, test))]
@@ -71,8 +94,8 @@ fn key_digest((hive, view): (RegistryHive, RegistryView), name: &[u16]) -> Strin
         },
     ]);
     for word in name {
-        // Accepted keys are ASCII GUIDs; the registry is case-insensitive.
-        let canonical = if (u16::from(b'A')..=u16::from(b'F')).contains(word) {
+        // The registry is case-insensitive. GUIDs contain only A–F.
+        let canonical = if (u16::from(b'A')..=u16::from(b'Z')).contains(word) {
             *word + 32
         } else {
             *word
@@ -123,6 +146,7 @@ fn collect_installations<P: RegistryProvider>(
     let mut views = BTreeMap::new();
     let mut counts = BTreeMap::new();
     let mut observations = Vec::new();
+    let mut traditional_digests = BTreeSet::new();
     visit(
         provider,
         limit,
@@ -163,6 +187,8 @@ fn collect_installations<P: RegistryProvider>(
             );
             let parent = field(provider, key, Field::ParentKeyName, text, &mut invalid);
             let release = field(provider, key, Field::ReleaseType, text, &mut invalid);
+            let traditional = msi != Some(true) && traditional_key(name);
+            let msi_guid = msi == Some(true) && guid(name);
             let reason = if errors {
                 "registration_read_error"
             } else if component == Some(true)
@@ -177,8 +203,7 @@ fn collect_installations<P: RegistryProvider>(
                 "position_missing"
             } else if location.as_ref().is_some_and(|path| path.len() > 4096) {
                 "position_too_long"
-            } else if msi != Some(true)
-                || !guid(name)
+            } else if !(traditional || msi_guid)
                 || display.is_none()
                 || publisher.is_none()
                 || version.is_none()
@@ -191,11 +216,21 @@ fn collect_installations<P: RegistryProvider>(
             if let Some(location) = location.filter(|p| p.len() <= 4096) {
                 let product = if reason == "eligible_metadata" {
                     display.zip(publisher).zip(version).map(
-                        |((display_name, publisher), version)| ProductRegistration {
-                            key_digest: key_digest(slot, name),
-                            display_name,
-                            publisher,
-                            version,
+                        |((display_name, publisher), version)| {
+                            let key_digest = key_digest(slot, name);
+                            let source = if traditional {
+                                traditional_digests.insert(key_digest.clone());
+                                "eligible_traditional_uninstall_registration"
+                            } else {
+                                "eligible_msi_guid"
+                            };
+                            *counts.entry(source).or_insert(0) += 1;
+                            ProductRegistration {
+                                key_digest,
+                                display_name,
+                                publisher,
+                                version,
+                            }
                         },
                     )
                 } else {
@@ -219,9 +254,14 @@ fn collect_installations<P: RegistryProvider>(
         counts,
         complete,
         field_errors,
+        traditional_digests,
     }
 }
 
 #[cfg(test)]
 #[path = "registry_installation_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "registry_traditional_tests.rs"]
+mod traditional_tests;

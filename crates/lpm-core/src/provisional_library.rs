@@ -18,14 +18,24 @@ pub(crate) const INSTALLED_VERIFIED: &str = "verified_install_registration_and_d
 
 fn verified_installation_proof(proof: &Value, root: &Value) -> bool {
     let directory = &proof["directory_identity"];
+    let Some(digests) = proof["registration_digests"].as_array() else { return false };
     directory["volume_id"] == root["volume_id"]
         && required_text(directory, "file_id").is_ok()
         && directory["file_id"] != root["file_id"]
         && required_text(directory, "volume_instance").is_ok()
         && ["display_name", "publisher", "version"].iter().all(|field|
             required_text(proof, field).is_ok_and(|value| value.len() <= 256 && !value.chars().any(char::is_control)))
-        && proof["registration_digests"].as_array().is_some_and(|ids| !ids.is_empty() && ids.iter().all(|id|
-            id.as_str().is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f')))))
+        && !digests.is_empty()
+        && digests.iter().all(|id|
+            id.as_str().is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))))
+        && proof.get("registration_sources").is_none_or(|v| {
+            v.as_array().is_some_and(|sources| {
+                sources.len() == digests.len() && sources.iter().zip(digests).all(|(source, digest)| {
+                    source["key_digest"] == *digest
+                        && matches!(source["kind"].as_str(), Some("msi_guid" | "traditional_uninstall_registration"))
+                })
+            })
+        })
 }
 
 fn invalid_report() -> crate::CoreError {
@@ -472,3 +482,6 @@ mod qualification_tests;
 
 #[cfg(all(test,target_os="linux"))]
 mod installed_tests;
+
+#[cfg(all(test, target_os = "linux"))]
+mod traditional_installation_tests;
