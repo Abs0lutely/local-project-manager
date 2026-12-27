@@ -1,0 +1,6 @@
+# R9：浅层普通可执行文件名称组（非产品识别）
+- 使用 `lpm_core::shallow_software::SoftwareCandidateCollector::new()`，将同一个R4单根的所有 `InventoryEvent` 交给 `observe`，最后 `finish(&InventorySummary)`。直接复用既有R5名称collector及其stream验证，不修改旧R4/R5/R9a、调用链、CLI、界面或旧规则。每根单独collector；输出根identity和原策略scope状态，无法表示或不完整stream拒绝。该纯投影不打开文件、PE、注册表或数据库，不执行程序。
+- 保留同一已观察普通直接父目录内全部普通 `.exe/.bat/.cmd/.sh/.ps1` 名称与可用大小（扩展名忽略大小写），同父仅一个名称观察组，至少一个非空、未命中辅助/维护名称hint的exe才可能进入候选。辅助hint来自既有session-evidence维护和App Paths basename的名称条件及既有root_review维护/辅助名提示（含install/helper/redist），不是真实角色判定；脚本单独、辅助/空stem-only保deferred。其它类型（链接、目录冒充exe、特殊、未知）不提供正文件证据。重复冲突记录不声称可执行角色。不同父、不同根身份的同名不合并。
+- 同根或任何祖先的R5真实观察manifest、工程/工作区或未验Git路径为项目上下文，包含R5 deferred的descriptor/Git名称；不把entry-only当项目证据。真实普通 `pyvenv.cfg`、`conda-meta/history` 名称与已知依赖/缓存、资源内asar.unpacked精确祖先名保留为上下文路径，候选暂deferred；不读取它们的内容。显式选为根的目录名不在R4相对流内，不能猜该名字。build/dist/target、bin/runtime/resources等泛称不单凭名字排除。未进入边界不猜内含项目，直接coverage及子树gap照实；不认缺观察为否定。
+- `SoftwareCandidateReport` 按根给出 `candidates` 和 `deferred`（同一行结构，reason为空才是候选），含原 `evidence`、非辅助exe名数量、上下文路径、direct_coverage及observed_gap_in_subtree；nearest_candidate_ancestor仅最近观察候选的路径提示。多个exe可属于一个或多个产品，不等同真实独立软件数、自动合并、main入口、归属、portable/installed/repack类型或安装版本。独立软件/主入口/所有权三字段恒false，installed_state恒not_evaluated（未关联R8登记），不继承旧识别规则分数、不把exe或卸载命令当启动目标。
+- 本切片只给下一阶段提供名称证据，不写台账、不决定审批或自动归属；实际Windows文件、PE、安装来源融合、实体关系/自动登记及主页面仍待后续验证。
