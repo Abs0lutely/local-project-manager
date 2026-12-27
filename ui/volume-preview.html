@@ -28,10 +28,10 @@
           <p>候选组仅按已观察候选的目录层级展示，展开可看每条原始名称证据；不代表已合并、独立项目、真实归属或可启动入口，不会自动登记。</p>
           <ul id="project-candidates" aria-label="项目候选组与原始观察"></ul>
           <p id="project-deferred"></p>
-          <details id="project-coverage" hidden>
-            <summary id="project-coverage-title"></summary>
-            <ul id="project-coverage-list"></ul>
-          </details>
+          <div id="project-coverage" hidden>
+            <button type="button" id="project-coverage-title" class="disclosure-toggle" aria-expanded="false" aria-controls="project-coverage-list"></button>
+            <ul id="project-coverage-list" hidden></ul>
+          </div>
         </div>
       </section>
     </main>

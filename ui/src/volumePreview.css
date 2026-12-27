@@ -63,8 +63,19 @@ dd { margin: 0; overflow-wrap: anywhere; }
 
 #project-candidates { list-style: none; padding: 0; }
 .project-group { border-top: 1px solid var(--line); padding: 10px 0; }
-.project-group summary { cursor: pointer; font-weight: 650; overflow-wrap: anywhere; }
-.project-group summary:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
+.project-group-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; }
+.project-group-label { flex: 1 1 220px; min-width: 0; font-weight: 650; overflow-wrap: anywhere; }
+.disclosure-toggle {
+  background: var(--surface); color: var(--accent); border-color: var(--accent);
+  border-radius: 8px; padding: 6px 11px; font-size: .9rem; font-weight: 600;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+.disclosure-toggle:hover, .disclosure-toggle[aria-expanded="true"] {
+  background: color-mix(in srgb, var(--surface) 88%, var(--accent) 12%);
+}
+.disclosure-toggle:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
+#project-coverage { border-top: 1px solid var(--line); padding-top: 10px; }
+@media (prefers-reduced-motion: reduce) { .disclosure-toggle { transition: none; } }
 .project-group-members { padding-inline-start: 1.2rem; }
 .project-member { overflow-wrap: anywhere; margin-block: 12px; }
 .member-note { font-size: .9rem; color: var(--muted); margin: 3px 0; }

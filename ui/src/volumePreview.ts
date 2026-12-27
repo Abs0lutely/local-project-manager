@@ -97,8 +97,8 @@ const projectReport = document.querySelector<HTMLElement>("#project-report")!;
 const projectSummary = document.querySelector<HTMLParagraphElement>("#project-summary")!;
 const projectCandidates = document.querySelector<HTMLUListElement>("#project-candidates")!;
 const projectDeferred = document.querySelector<HTMLParagraphElement>("#project-deferred")!;
-const projectCoverage = document.querySelector<HTMLDetailsElement>("#project-coverage")!;
-const projectCoverageTitle = document.querySelector<HTMLElement>("#project-coverage-title")!;
+const projectCoverage = document.querySelector<HTMLDivElement>("#project-coverage")!;
+const projectCoverageTitle = document.querySelector<HTMLButtonElement>("#project-coverage-title")!;
 const projectCoverageList = document.querySelector<HTMLUListElement>("#project-coverage-list")!;
 
 const native = isTauri();
@@ -364,7 +364,7 @@ function clearProjects(): void {
   projectPanel.hidden=true;
   projectReport.hidden=true;
   projectCoverage.hidden=true;
-  projectCoverage.open=false;
+  setDisclosure(projectCoverageTitle,projectCoverageList,false,"查看扫描范围","未进入范围及读取缺口");
   projectCandidates.replaceChildren();
   projectCoverageList.replaceChildren();
   projectStatus.textContent="";
@@ -393,6 +393,22 @@ function candidateDetail(target: HTMLUListElement,row: CandidateRow): void {
   }
   member.append(markers);target.append(member);
 }
+// Native buttons provide one click for mouse, Enter and Space. Toggling
+// already observed evidence never requests a fresh scan or moves focus.
+function setDisclosure(trigger: HTMLButtonElement, content: HTMLElement, open: boolean, closedLabel: string, context: string): void {
+  const label=open ? "收起" : closedLabel;
+  trigger.textContent=label;
+  trigger.setAttribute("aria-label",label+"，"+context);
+  trigger.setAttribute("aria-expanded",String(open));
+  content.hidden=!open;
+}
+function toggleDisclosure(trigger: HTMLButtonElement, content: HTMLElement, closedLabel: string, context: string): void {
+  setDisclosure(trigger,content,trigger.getAttribute("aria-expanded")!=="true",closedLabel,context);
+}
+function coverageLabel(): string { return `查看 ${projectCoverageList.children.length} 项范围说明`; }
+projectCoverageTitle.addEventListener("click",()=>{
+  toggleDisclosure(projectCoverageTitle,projectCoverageList,coverageLabel(),"未进入范围及读取缺口");
+});
 function displayGroups(report: ProjectReport): void {
   const groupInfo=report.project_groups;
   const candidates=report.projects.candidates;
@@ -406,14 +422,21 @@ function displayGroups(report: ProjectReport): void {
     return;
   }
   const byPath=new Map(candidates.map(row=>[row.relative_root,row]));
-  for(const group of groupInfo.groups){
+  for(const [index,group] of groupInfo.groups.entries()){
     const item=document.createElement("li");item.className="project-group";
-    const details=document.createElement("details");
-    const summary=document.createElement("summary");
-    summary.textContent=`${rootLabel(group.relative_root)} · ${group.members.length} 条观察（嵌套 ${group.members.length-1}）`;
-    const members=document.createElement("ul");members.className="project-group-members";
+    const heading=document.createElement("div");heading.className="project-group-heading";
+    const label=document.createElement("strong");label.className="project-group-label";
+    label.textContent=`${rootLabel(group.relative_root)} · ${group.members.length} 条观察（嵌套 ${group.members.length-1}）`;
+    const trigger=document.createElement("button");trigger.type="button";trigger.className="disclosure-toggle";
+    const members=document.createElement("ul");members.className="project-group-members";members.id=`project-group-members-${index+1}`;
+    trigger.setAttribute("aria-controls",members.id);
+    const nested=group.members.length-1;
+    const closedLabel=nested>0 ? `查看 ${nested} 项关联内容` : "查看识别依据";
+    const context=rootLabel(group.relative_root);
+    setDisclosure(trigger,members,false,closedLabel,context);
+    trigger.addEventListener("click",()=>toggleDisclosure(trigger,members,closedLabel,context));
     for(const member of group.members)candidateDetail(members,byPath.get(member.relative_root)!);
-    details.append(summary,members);item.append(details);projectCandidates.append(item);
+    heading.append(label,trigger);item.append(heading,members);projectCandidates.append(item);
   }
 }
 function displayProjects(report: ProjectReport): void {
@@ -429,9 +452,9 @@ function displayProjects(report: ProjectReport): void {
   displayGroups(report);
   projectDeferred.textContent=`另有 ${report.projects.deferred.length} 组名称线索暂不足以列为项目候选。`;
   if (report.coverage.length>0) {
-    projectCoverageTitle.textContent=`查看未进入范围及读取缺口（${report.coverage.length} 项）`;
     for (const row of report.coverage) appendText(projectCoverageList,
       `${row.relative_path==="." ? "盘根" : row.relative_path}：${row.status==="gap" ? "读取缺口" : "计划边界"} · ${coverageReasons[row.reason]}`);
+    setDisclosure(projectCoverageTitle,projectCoverageList,false,coverageLabel(),"未进入范围及读取缺口");
     projectCoverage.hidden=false;
   }
   projectReport.hidden=false;
