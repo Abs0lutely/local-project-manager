@@ -91,6 +91,7 @@
       <label><input id="batch-all" type="checkbox" disabled> 全选当前结果</label>
       <button id="batch-clear" class="library-nav" type="button" disabled>清选</button>
       <span id="batch-count" role="status">已选 0 / 0 项</span>
+      <button id="batch-correct" class="library-nav" type="button" disabled>批量更正分类</button>
     </div>
     <div class="library-scroll" role="region" aria-label="示例项目列表" tabindex="0">
       <table class="library-table" aria-label="示例项目">
@@ -140,6 +141,22 @@
     <div class="category-dialog-actions">
       <button id="category-cancel" class="library-nav" type="button">取消</button>
       <button id="category-confirm" class="primary" type="button" disabled>确认更正</button>
+    </div>
+  </dialog>
+  <dialog id="batch-category-dialog" class="category-dialog" aria-labelledby="batch-category-title" aria-describedby="batch-category-note">
+    <div class="library-heading">
+      <h2 id="batch-category-title">批量更正分类</h2>
+      <button id="batch-category-close" class="library-nav" type="button">关闭</button>
+    </div>
+    <p id="batch-category-note">仅更正本次会话中选中且分类不同的示例项目，不修改真实文件。每个项目仍可单独撤销。</p>
+    <label for="batch-category-choice">新分类</label>
+    <select id="batch-category-choice" class="batch-category-choice">
+      <option value="" disabled selected>请选择新分类</option>
+    </select>
+    <p id="batch-category-preview" class="category-preview" role="status"></p>
+    <div class="category-dialog-actions">
+      <button id="batch-category-cancel" class="library-nav" type="button">取消</button>
+      <button id="batch-category-confirm" class="primary" type="button" disabled>确认批量更正</button>
     </div>
   </dialog>
   <dialog id="completion-dialog" class="completion-dialog" aria-labelledby="completion-title" aria-describedby="completion-note">

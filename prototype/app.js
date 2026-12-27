@@ -45,6 +45,11 @@ const batchControls = document.getElementById("batch-controls");
 const batchAll = document.getElementById("batch-all");
 const batchCount = document.getElementById("batch-count");
 const batchClear = document.getElementById("batch-clear");
+const batchCorrect = document.getElementById("batch-correct");
+const batchCategoryDialog = document.getElementById("batch-category-dialog");
+const batchCategoryChoice = document.getElementById("batch-category-choice");
+const batchCategoryPreview = document.getElementById("batch-category-preview");
+const batchCategoryConfirm = document.getElementById("batch-category-confirm");
 const libraryRowHelp = document.getElementById("library-row-help");
 const openLibrary = document.getElementById("open-library");
 const returnHome = document.getElementById("return-home");
@@ -91,6 +96,7 @@ for (const category of [...classifiedCategories, "未分类"]) {
   option.value = category;
   option.textContent = category;
   categoryChoice.append(option);
+  batchCategoryChoice.append(option.cloneNode(true));
 }
 
 function projectFields(item) {
@@ -180,6 +186,7 @@ function syncBatchSelection() {
   batchAll.checked = rows.length > 0 && count === rows.length;
   batchAll.indeterminate = count > 0 && count < rows.length;
   batchClear.disabled = !batchMode || count === 0;
+  batchCorrect.disabled = !batchMode || count === 0;
   batchCount.textContent = "已选 " + count + " / " + rows.length + " 项";
 }
 
@@ -211,6 +218,55 @@ batchClear.addEventListener("click", () => {
   batchSelected.clear();
   syncBatchSelection();
   batchAll.focus();
+});
+
+function batchCorrectionItems() {
+  return Array.from(libraryRows.querySelectorAll("tr[data-example-id]"))
+    .map(row => row.dataset.exampleId)
+    .filter(id => batchSelected.has(id) && exampleLedger.has(id))
+    .map(id => exampleLedger.get(id));
+}
+
+function updateBatchCategoryPreview() {
+  const items = batchCorrectionItems();
+  const next = batchCategoryChoice.value;
+  const valid = validCategory(next);
+  const changed = valid ? items.filter(item => projectFields(item).category !== next) : [];
+  batchCategoryPreview.textContent = "已选 " + items.length + " 项；待更正 " +
+    (valid ? changed.length : "—") + " 项；已是目标 " + (valid ? items.length - changed.length : "—") + " 项。";
+  batchCategoryConfirm.disabled = !valid || changed.length === 0;
+  return changed;
+}
+
+batchCorrect.addEventListener("click", () => {
+  if (!batchMode || library.hidden || batchCorrect.disabled || batchCategoryDialog.open) return;
+  batchCategoryChoice.value = "";
+  updateBatchCategoryPreview();
+  batchCategoryDialog.showModal();
+  batchCategoryChoice.focus();
+});
+
+batchCategoryChoice.addEventListener("change", updateBatchCategoryPreview);
+document.getElementById("batch-category-cancel").addEventListener("click", () => batchCategoryDialog.close());
+document.getElementById("batch-category-close").addEventListener("click", () => batchCategoryDialog.close());
+batchCategoryConfirm.addEventListener("click", () => {
+  if (!batchMode || library.hidden || !batchCategoryDialog.open || !validCategory(batchCategoryChoice.value)) return;
+
+  const next = batchCategoryChoice.value;
+  const changed = updateBatchCategoryPreview();
+  if (!changed.length) return;
+  for (const item of changed) {
+    previousCategories.set(item.id, projectFields(item).category);
+    storeCategory(item, next);
+  }
+  batchSelected.clear();
+  renderLibrary();
+  batchCategoryDialog.close();
+});
+batchCategoryDialog.addEventListener("close", () => {
+  if (!library.hidden && batchMode) {
+    (batchCorrect.disabled ? (batchAll.disabled ? toggleBatch : batchAll) : batchCorrect).focus();
+  }
 });
 
 function setBatchRow(row, checked) {
@@ -302,12 +358,16 @@ function renderDetail(item) {
     : "忽略只影响本次会话展示，不删除文件或项目数据。";
 }
 
-function applyCategory(item, next) {
+function storeCategory(item, next) {
   if (next === originalCategory(item)) {
     categoryOverrides.delete(item.id);
   } else {
     categoryOverrides.set(item.id, next);
   }
+}
+
+function applyCategory(item, next) {
+  storeCategory(item, next);
   renderDetail(item);
   renderLibrary();
 }
