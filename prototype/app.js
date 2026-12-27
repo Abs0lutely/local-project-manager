@@ -195,7 +195,7 @@ function setBatchMode(enabled) {
   batchSelected.clear();
   batchControls.hidden = !enabled;
   toggleBatch.textContent = enabled ? "退出批量选择" : "批量选择";
-  libraryRowHelp.textContent = enabled ? "点击行或勾选框选择项目，不打开详情。" : "双击项目行查看详情。";
+  libraryRowHelp.textContent = enabled ? "点击行或勾选框选择项目，不打开详情。" : "双击项目行，或聚焦项目名称后按 Enter 查看详情。";
   toggleBatch.setAttribute("aria-expanded", String(enabled));
   renderLibrary();
 }
@@ -318,6 +318,16 @@ libraryRows.addEventListener("click", event => {
     return;
   }
   selectLibraryRow(row);
+});
+
+libraryRows.addEventListener("keydown", event => {
+  if (batchMode || library.hidden || event.key !== "Enter" || event.isComposing) return;
+  const button = event.target.closest(".library-row-select");
+  const row = button?.closest("tr[data-example-id]");
+  if (!row) return;
+  // Enter opens detail directly, suppressing native button click and repeat activation.
+  event.preventDefault();
+  if (!event.repeat) showProjectDetail(row);
 });
 
 libraryRows.addEventListener("change", event => {
