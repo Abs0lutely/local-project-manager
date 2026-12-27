@@ -74,7 +74,7 @@ export function SimpleHome({ready,canStart,status,checking,prepare,recheck,onBus
    const saved=done.filter(r=>r.saved).length,partial=done.filter(r=>r.saved&&r.gaps!==0).length;
    const registryPartial=done.some(r=>r.saved&&r.registryPartial),positionLimited=done.some(r=>r.saved&&r.positionLimited);
    const coverageNote=(registryPartial?" 部分安装登记无法读取；已核实的条目仍已保存。":"")+(positionLimited?" 部分安装位置未能核对。":"")+" 安装登记只匹配本次范围；没有匹配不代表未安装。";
-   const summary=`盘点结束：保存 ${saved}/${list.length} 盘，新增 ${inserted} 组候选，更新 ${revisited} 组；本次自动分类为开发项目 ${automatic} 组、已安装软件 ${installed} 组；有读取缺口 ${partial} 盘，未确认保存 ${list.length-saved} 盘。${coverageNote}`;
+   const summary=`盘点结束：保存 ${saved}/${list.length} 盘，新增 ${inserted} 组候选，更新 ${revisited} 组；本次自动分类为开发项目 ${automatic} 组、安装登记匹配 ${installed} 组（含配套组件）；有读取缺口 ${partial} 盘，未确认保存 ${list.length-saved} 盘。${coverageNote}`;
    setProgress(summary);
    if(saved)onComplete(summary,automatic,installed);
   }catch(e){setProgress(message(e));}
@@ -82,17 +82,17 @@ export function SimpleHome({ready,canStart,status,checking,prepare,recheck,onBus
  }
  return <section className="card simple-home" aria-labelledby="simple-home-heading">
   <h2 id="simple-home-heading">盘点我的软件与项目</h2>
-  <p>一键盘点所有可用固定盘，先浅查前三层目录名称，再有限核对项目依赖和源码结构。候选自动保存到项目库；符合证据要求的开发项目和已安装软件自动分类，其余列入「未分类」，不会执行、移动或删除文件。</p>
+  <p>一键盘点所有可用固定盘，先浅查前三层目录名称，再有限核对项目依赖和源码结构。候选自动保存到项目库；符合证据要求的开发项目、已安装软件和已识别的配套组件自动分类，其余列入「未分类」，不会执行、移动或删除文件。</p>
   {!ready&&<p role="status">{status}</p>}
   <div className="actions"><button type="button" className="primary simple-start" disabled={busy||!canStart} onClick={()=>void start()}>{busy?"正在盘点…":"开始盘点"}</button>
    {ready&&<button disabled={busy} onClick={openLibrary}>打开项目库</button>}
    {!canStart&&!busy&&<button disabled={checking} onClick={recheck}>重新核对</button>}</div>
   {progress&&<p role="status" aria-live="polite">{progress}</p>}
-  {!!results.length&&<ul className="simple-results">{results.map(r=><li key={r.path}><strong>{r.path}</strong>　{r.state}{r.saved?` · 已保存，新增 ${r.added} 组，更新 ${r.revisited} 组，自动开发项目 ${r.automatic} 组，已安装软件 ${r.installed} 组`:""}</li>)}</ul>}
+  {!!results.length&&<ul className="simple-results">{results.map(r=><li key={r.path}><strong>{r.path}</strong>　{r.state}{r.saved?` · 已保存，新增 ${r.added} 组，更新 ${r.revisited} 组，自动开发项目 ${r.automatic} 组，安装登记匹配 ${r.installed} 组（含配套组件）`:""}</li>)}</ul>}
  </section>;
 }
-type Category="project"|"installed"|"unclassified";
-type DisplayRow={id:string;name:string;path:string;family:string;members:number;category:Category;historical:boolean;installedBasis?:string};
+type Category="project"|"installed"|"component"|"unclassified";
+type DisplayRow={id:string;name:string;path:string;family:string;members:number;category:Category;historical:boolean;installedBasis?:string;componentReason?:string;componentSource?:string};
 function sameVolumeIdentity(v:unknown,root:Record<string,unknown>):boolean{
  return obj(v)&&v.volume_id===root.volume_id&&typeof v.file_id==="string"&&!!v.file_id;
 }
@@ -128,7 +128,17 @@ function verifiedInstallation(i:Record<string,unknown>,reports:Map<string,Record
     typeof p.directory_identity.volume_instance!=="string"||!/^[0-9a-f-]{36}$/i.test(p.directory_identity.volume_instance)||
     !Array.isArray(p.registration_digests)||!p.registration_digests.length||!p.registration_digests.every(digest)||
     ![p.display_name,p.publisher,p.version].every(value=>typeof value==="string"&&value.length>0&&value.length<=256))return;
- return {category:"installed" as const,historical:a.basis_report_digest!==i.last_report_digest,
+ const role=i.automatic_component_role;
+ const component=obj(role)&&exact(role,["policy","rule_id","role","reason","source_url","basis_report_digest","owner_verified","execution_verified"])
+  &&role.policy==="registered_component_role_v1"&&role.basis_report_digest===a.basis_report_digest
+  &&role.owner_verified===false&&role.execution_verified===false
+  &&typeof role.rule_id==="string"&&typeof role.role==="string"&&typeof role.reason==="string"&&typeof role.source_url==="string"
+  &&[["apple_bonjour","network_discovery_service","网络发现服务","https://developer.apple.com/library/archive/documentation/Cocoa/Conceptual/NetServices/Articles/faq.html"],
+     ["microsoft_silverlight","browser_plugin","浏览器插件","https://www.microsoft.com/en-us/download/details.aspx?id=3873"],
+     ["pawnio_driver","hardware_access_driver","硬件访问驱动","https://pawnio.eu/"],
+     ["nvidia_frameview_sdk","verification_sdk","验证测试 SDK","https://developer.nvidia.com/rtx/streamline/get-started"]].some(([id,kind,reason,url])=>role.rule_id===id&&role.role===kind&&role.reason===reason&&role.source_url===url);
+ return {category:component?"component" as const:"installed" as const,historical:a.basis_report_digest!==i.last_report_digest,
+    ...(component?{componentReason:role.reason as string,componentSource:role.source_url as string}:{}),
     installedBasis:`${p.display_name} · ${p.publisher} · ${p.version}`};
 }
 function relative(v:unknown):v is string{return typeof v==="string"&&(v==="."||v.length>0&&!v.includes("\\")&&!v.includes(":")&&v.split("/").every(p=>p!==""&&p!=="."&&p!==".."));}
@@ -159,16 +169,16 @@ export function UnclassifiedLibrary({ready,visible,category="unclassified"}:{rea
   if(!ready||!visible)return;
   let active=true;setRows([]);setLoading(true);setStatus("正在读取本地项目库…");
   void rpc("scope.simple_list",{}).then(value=>{
-    const items=displayRows(value);if(active){setRows(items);setStatus(items.length?`已保存 ${items.length} 组候选，其中开发项目（自动） ${items.filter(i=>i.category==="project").length} 组，已安装软件（自动） ${items.filter(i=>i.category==="installed").length} 组，未分类 ${items.filter(i=>i.category==="unclassified").length} 组`:"暂无候选。回首页开始盘点。");}
+    const items=displayRows(value);if(active){setRows(items);setStatus(items.length?`已保存 ${items.length} 组候选，其中开发项目（自动） ${items.filter(i=>i.category==="project").length} 组，已安装软件（自动） ${items.filter(i=>i.category==="installed").length} 组，配套组件（自动） ${items.filter(i=>i.category==="component").length} 组，未分类 ${items.filter(i=>i.category==="unclassified").length} 组`:"暂无候选。回首页开始盘点。");}
   }).catch(e=>{if(active)setStatus(message(e));}).finally(()=>{if(active)setLoading(false);});
   return()=>{active=false;};
  },[ready,visible,refresh]);
  const shown=rows.filter(r=>r.category===category);
- const project=category==="project",installed=category==="installed",label=project?"开发项目（自动）":installed?"已安装软件（自动）":"未分类";
- return <section className="card simple-library" aria-label={label+"项目库"}><header><div><h2>{label}</h2><p>{project?"已验证有限的 Python 源码与依赖结构并自动分类。不是确认独立身份、实际入口、归属或活跃开发状态。":installed?"目录已与安装注册位置核对。未确认软件归属或启动入口，仅匹配本次盘点范围；没有匹配不代表未安装，目录列表也不代表完整安装清单。":"已保存的候选尚无足够可靠的类别证明，不把名称线索冒充已确认资产。"}</p></div><button type="button" disabled={!ready||loading} onClick={()=>setRefresh(x=>x+1)}>刷新{label}</button></header>
+ const project=category==="project",installed=category==="installed",component=category==="component",label=project?"开发项目（自动）":installed?"已安装软件（自动）":component?"配套组件（自动）":"未分类";
+ return <section className="card simple-library" aria-label={label+"项目库"}><header><div><h2>{label}</h2><p>{project?"已验证有限的 Python 源码与依赖结构并自动分类。不是确认独立身份、实际入口、归属或活跃开发状态。":installed?"目录已与安装注册位置核对，已识别的配套组件另列。未确认独立身份、软件归属或启动入口，仅匹配本次盘点范围；没有匹配不代表未安装，目录列表也不代表完整安装清单。":component?"依据已核对的安装登记与明确的产品角色规则归入配套组件。未确认它专属于哪个软件，也不代表可独立启动。":"已保存的候选尚无足够可靠的类别证明，不把名称线索冒充已确认资产。"}</p></div><button type="button" disabled={!ready||loading} onClick={()=>setRefresh(x=>x+1)}>刷新{label}</button></header>
   <p role="status">{ready?status:"先在首页开始盘点，创建本地项目库。"}</p>
   {!loading&&ready&&!!rows.length&&!shown.length&&<p>当前类别暂无候选。</p>}
   {!!shown.length&&<div className="simple-table-wrap"><table><thead><tr><th scope="col">名称</th><th scope="col">类别</th><th scope="col">位置</th><th scope="col">识别线索</th></tr></thead>
-  <tbody>{shown.map(r=><tr key={r.id}><td>{r.name}</td><td>{label}</td><td title={r.path}>{r.path}</td><td>{project?(r.historical?"上次已验证 Python 结构":"Python 源码与依赖结构已验证"):installed?((r.historical?"上次核对":"本次核对")+"安装注册位置 · "+r.installedBasis):r.family+" · "+r.members+" 条"}</td></tr>)}</tbody></table></div>}
+  <tbody>{shown.map(r=><tr key={r.id}><td>{r.name}</td><td>{label}</td><td title={r.path}>{r.path}</td><td>{project?(r.historical?"上次已验证 Python 结构":"Python 源码与依赖结构已验证"):(installed||component)?((r.historical?"上次核对":"本次核对")+"安装注册位置 · "+r.installedBasis+(component?" · "+r.componentReason+" · 规则来源："+r.componentSource:"")):r.family+" · "+r.members+" 条"}</td></tr>)}</tbody></table></div>}
  </section>;
 }

@@ -342,13 +342,19 @@ fn import_shallow(data: &Path, p: &Value) -> R<Value> {
     persist(data, &observe_shallow_report(root)?, None)
 }
 
+mod component_roles;
+
 fn list(data: &Path, p: &Value) -> R<Value> {
+    list_with_roles(data, p, false)
+}
+
+fn list_with_roles(data: &Path, p: &Value, normal_roles: bool) -> R<Value> {
     crate::scan_jobs::object(p, &[])?;
     let mut c = current_catalog(data, false)?;
     // One SQLite read transaction, so candidate pointers and report summaries
     // cannot be observed at different revisions.
     let tx = c.transaction()?;
-    let items = {
+    let mut items = {
         let mut q = tx.prepare(
             "SELECT provisional_id,root_volume_id,root_file_id,source_family,relative_group_path,category,group_evidence_json,last_report_digest,first_seen,last_seen,last_seen_revision
              FROM provisional_shallow_candidates ORDER BY root_volume_id,root_file_id,source_family,relative_group_path"
@@ -371,6 +377,7 @@ fn list(data: &Path, p: &Value) -> R<Value> {
         }
         out
     };
+    let mut roles = BTreeMap::new();
     let reports = {
         let mut q = tx.prepare(
             "SELECT report_digest,root_volume_id,root_file_id,root_path,report_json,first_seen,last_seen,last_seen_revision
@@ -381,6 +388,10 @@ fn list(data: &Path, p: &Value) -> R<Value> {
         while let Some(r) = rows.next()? {
             let evidence: String = r.get(4)?;
             let original = decode(&evidence)?;
+            if normal_roles {
+                component_roles::collect(&mut roles, &r.get::<_,String>(0)?, &evidence, &original,
+                    &json!({"volume_id":r.get::<_,String>(1)?,"file_id":r.get::<_,String>(2)?}));
+            }
             out.push(json!({
                 "report_digest":r.get::<_,String>(0)?,
                 "root_identity":{"volume_id":r.get::<_,String>(1)?,"file_id":r.get::<_,String>(2)?},
@@ -401,6 +412,7 @@ fn list(data: &Path, p: &Value) -> R<Value> {
         [],
         |r| r.get(0),
     )?;
+    if normal_roles { component_roles::project(&mut items, &roles); }
     tx.commit()?;
     Ok(json!({"items":items,"reports":reports,"global_revision":revision}))
 }
@@ -455,6 +467,14 @@ impl QualificationCatalog {
     pub(crate) fn save(&self, observed: &TrustedShallowReport) -> R<Value> {
         self.ensure_current()?;
         persist(&self.data, observed, Some(&self.guard))
+    }
+
+    /// Read-only normal product role projection; the qualification/CLI list is unchanged.
+    pub fn list_normal_roles(&self) -> R<Value> {
+        self.ensure_current()?;
+        let value = list_with_roles(&self.data, &json!({}), true)?;
+        migration::verify_path(&self.data, &self.guard)?;
+        Ok(value)
     }
 
     pub fn list(&self) -> R<Value> {

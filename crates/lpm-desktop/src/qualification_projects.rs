@@ -88,7 +88,10 @@ impl QualificationProjects {
                 if self.catalog.is_some() { data["provisional_save_enabled"]=json!(true); }
                 data
             }),
-            ("scope.provisional_list", None) => self.catalog.as_ref().expect("bound above").list(),
+            ("scope.provisional_list", None) => {
+                let catalog = self.catalog.as_ref().expect("bound above");
+                if self.classify_projects { catalog.list_normal_roles() } else { catalog.list() }
+            },
             ("scope.import_volume_provisional", Some((letter,id))) => {
                 let catalog=self.catalog.as_ref().expect("bound above");
                 if self.classify_projects {session.import_projects_classified(letter,id,catalog)}
