@@ -1,0 +1,54 @@
+:root {
+  color-scheme: light dark;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  line-height: 1.55;
+  --background: #f4f5f8;
+  --surface: #fff;
+  --foreground: #202631;
+  --muted: #495465;
+  --line: #c9d0db;
+  --accent: #245c9a;
+  --on-accent: #fff;
+  --focus: #125aab;
+  --badge: #e2f1e7;
+  --badge-ink: #205639;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: #14181e;
+    --surface: #20262e;
+    --foreground: #e7edf5;
+    --muted: #c1cad6;
+    --line: #556170;
+    --accent: #a6cffd;
+    --on-accent: #102c49;
+    --focus: #a6cffd;
+    --badge: #294639;
+    --badge-ink: #c3f1d6;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--background); color: var(--foreground); }
+.page { max-width: 880px; margin: auto; padding: clamp(14px, 4vw, 40px); }
+h1 { font-size: clamp(22px, 4vw, 32px); line-height: 1.2; margin: 5px 0 10px; }
+p { margin: 0 0 12px; overflow-wrap: anywhere; }
+.eyebrow, header p:last-child, #suggestion { color: var(--muted); }
+.eyebrow { font-size: .85rem; }
+.actions { margin: 22px 0 14px; }
+button { font: inherit; border: 1px solid transparent; border-radius: 9px; padding: 10px 15px; max-width: 100%; background: var(--accent); color: var(--on-accent); cursor: pointer; overflow-wrap: anywhere; }
+button:disabled { cursor: default; background: var(--surface); border-color: var(--line); color: var(--muted); }
+button:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
+.feedback { border: 1px solid var(--line); border-radius: 12px; background: var(--surface); padding: clamp(12px, 3vw, 20px); }
+#status { font-weight: 600; }
+#suggestion { font-size: .9rem; }
+#volumes { padding: 0; margin: 0; list-style: none; }
+#volumes > li { padding: 13px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.disk-heading { display: flex; gap: 8px; flex-wrap: wrap; align-items: baseline; }
+.disk-heading h2 { font-size: 1.08rem; margin: 0; font-weight: 650; }
+.badge { display: inline-block; border-radius: 6px; padding: 2px 7px; background: var(--badge); color: var(--badge-ink); font-size: .8rem; }
+.disk-meta { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px 14px; margin: 7px 0 0; }
+.disk-meta > div { min-width: 0; }
+dt { font-size: .8rem; color: var(--muted); }
+dd { margin: 0; overflow-wrap: anywhere; }
+@media (max-width: 480px) { .disk-meta { grid-template-columns: minmax(0, 1fr); gap: 5px; } }
+[hidden] { display: none !important; }

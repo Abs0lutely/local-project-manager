@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>盘点 · 本机盘符预览</title>
+  </head>
+  <body>
+    <main class="page">
+      <header>
+        <p class="eyebrow">盘点 · 原生接口资格页</p>
+        <h1>本机盘符预览</h1>
+        <p>只读获取盘符与容量等信息，不扫描文件、不保存范围，也不修改项目库。</p>
+      </header>
+      <div class="actions">
+        <button type="button" id="read-volumes">读取本机盘符（只读）</button>
+      </div>
+      <section class="feedback" aria-busy="false" id="preview" aria-label="盘符读取结果">
+        <p id="status" role="status" aria-live="polite">尚未读取盘符。</p>
+        <p id="suggestion" hidden>默认建议：仅可用固定磁盘，浅查 3 层（盘根为第 0 层）。这是建议，不是已保存的扫描范围。</p>
+        <ul id="volumes" aria-label="本机盘符" hidden></ul>
+      </section>
+    </main>
+    <script type="module" src="/src/volumePreview.ts"></script>
+  </body>
+</html>
