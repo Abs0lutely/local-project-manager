@@ -74,6 +74,14 @@ pub fn group_candidate_paths(
     root_identity: &Value,
     candidates: &[(String, Option<String>)],
 ) -> Result<ProjectGroups, &'static str> {
+    group_paths(root_identity, candidates, false)
+}
+
+fn group_paths(
+    root_identity: &Value,
+    candidates: &[(String, Option<String>)],
+    isolate_drive_root: bool,
+) -> Result<ProjectGroups, &'static str> {
     if !valid_root_identity(root_identity) {
         return Err("invalid_candidate_root_identity");
     }
@@ -107,7 +115,7 @@ pub fn group_candidate_paths(
     let mut sets: BTreeMap<&str, Vec<GroupMember>> = BTreeMap::new();
     for (&path, &ancestor) in &paths {
         let mut top = path;
-        while let Some(next) = paths[top] {
+        while let Some(next) = paths[top].filter(|&next| !isolate_drive_root || next != ".") {
             top = next;
         }
         sets.entry(top).or_default().push(GroupMember {
@@ -152,6 +160,23 @@ pub fn group_project_candidates(
 }
 
 pub(crate) fn group_software_candidates(report: &SoftwareCandidateReport) -> ProjectGroups {
+    software_groups(report, false)
+}
+
+pub(crate) fn software_groups_for_preview(
+    report: &SoftwareCandidateReport,
+    drive_root: bool,
+) -> Value {
+    if drive_root {
+        let mut projected = serde_json::json!(software_groups(report, true));
+        projected["boundary_policy"] = serde_json::json!("windows_drive_root_isolated");
+        projected
+    } else {
+        serde_json::json!(group_software_candidates(report))
+    }
+}
+
+fn software_groups(report: &SoftwareCandidateReport, isolate_drive_root: bool) -> ProjectGroups {
     let paths = report
         .candidates
         .iter()
@@ -162,7 +187,7 @@ pub(crate) fn group_software_candidates(report: &SoftwareCandidateReport) -> Pro
             )
         })
         .collect::<Vec<_>>();
-    group_candidate_paths(&report.root_identity, &paths)
+    group_paths(&report.root_identity, &paths, isolate_drive_root)
         .unwrap_or_else(|_| unavailable_for_root(&report.root_identity, paths.len()))
 }
 
@@ -186,6 +211,9 @@ fn unavailable_for_root(root_identity: &Value, observed_candidate_count: usize) 
 
 #[cfg(test)]
 mod software_group_tests;
+
+#[cfg(all(test, any(target_os = "linux", windows)))]
+mod drive_root_group_tests;
 
 #[cfg(test)]
 mod tests {

@@ -55,6 +55,25 @@ pub(crate) fn preview_expected_root(
     preview_inner(root, Some((identity, instance)))
 }
 
+#[cfg(windows)]
+fn is_windows_drive_root(root: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    let mut parts = root.components();
+    // R4 accepts ordinary drive-letter paths and checks the local volume before
+    // reporting. Extended spellings used internally are not caller paths.
+    matches!(parts.next(), Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_)))
+        && parts.next() == Some(Component::RootDir)
+        && parts.next().is_none()
+}
+
+#[cfg(not(windows))]
+fn is_windows_drive_root(_: &Path) -> bool {
+    false
+}
+
+#[cfg(all(test, windows))]
+mod drive_root_path_tests;
+
 fn preview_inner(root: &Path, expected: Option<(&Value, &str)>) -> Result<Value, CoreError> {
     let root_path = root
         .to_str()
@@ -99,7 +118,10 @@ fn preview_inner(root: &Path, expected: Option<(&Value, &str)>) -> Result<Value,
         .collect();
     let project_groups = crate::project_groups::group_project_candidates(&projects)
         .unwrap_or_else(|_| crate::project_groups::unavailable_groups(&projects));
-    let software_groups = crate::project_groups::group_software_candidates(&software_candidates);
+    let software_groups = crate::project_groups::software_groups_for_preview(
+        &software_candidates,
+        is_windows_drive_root(root),
+    );
     let projects = serde_json::to_value(projects)
         .map_err(|_| err("ERR_INTERNAL", "项目候选预览格式无效。"))?;
     Ok(json!({

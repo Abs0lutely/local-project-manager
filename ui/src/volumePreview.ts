@@ -103,6 +103,7 @@ const softwareOption = candidateCategory.querySelector<HTMLOptionElement>('optio
 const categoryNote = document.querySelector<HTMLParagraphElement>("#candidate-category-note")!;
 const projectResults = document.querySelector<HTMLElement>("#project-results")!;
 const softwareResults = document.querySelector<HTMLElement>("#software-results")!;
+const softwareBoundaryNote = document.querySelector<HTMLParagraphElement>("#software-boundary-note")!;
 const softwareCandidates = document.querySelector<HTMLUListElement>("#software-candidates")!;
 const softwareDeferred = document.querySelector<HTMLElement>("#software-deferred")!;
 const softwareDeferredList = document.querySelector<HTMLUListElement>("#software-deferred-list")!;
@@ -250,6 +251,7 @@ type ProjectGroups = {
   root_identity: Record<string, unknown>; group_count: number | null; observed_candidate_count: number;
   nested_candidate_count: number | null; groups: GroupRow[];
 };
+type SoftwareGroups = ProjectGroups & { boundary_policy?: "windows_drive_root_isolated" };
 type ProjectReport = {
   root_path: string;
   inventory: { configured_depth: number; root_identity: Record<string, unknown>; entries_enumerated: number;
@@ -258,7 +260,7 @@ type ProjectReport = {
   projects: { root_identity: Record<string, unknown>; inventory_scope_complete: boolean; candidates: CandidateRow[]; deferred: unknown[] };
   project_groups?: ProjectGroups;
   software_candidates?: SoftwareCandidateReport;
-  software_groups?: ProjectGroups;
+  software_groups?: SoftwareGroups;
 };
 type SoftwareNameEvidence = { relative_path: string; kind: string; size_bytes: number | null; name_hint: string };
 type SoftwareCandidateRow = {
@@ -314,9 +316,16 @@ function pathParent(path: string): string {
 }
 function validGroups<T extends { relative_root: string }>(
   value: unknown, candidates: T[], rootIdentity: Record<string, unknown>, row: Row,
-  ancestorOf: (candidate: T) => string | null,
+  ancestorOf: (candidate: T) => string | null, allowDriveRootBoundary = false,
 ): value is ProjectGroups {
-  if (!object(value) || !exact(value, ["state","reason","root_identity","group_count","observed_candidate_count","nested_candidate_count","groups"])
+  if (!object(value)) return false;
+  const fields=["state","reason","root_identity","group_count","observed_candidate_count","nested_candidate_count","groups"];
+  const isolateDriveRoot=Object.hasOwn(value,"boundary_policy");
+  if (isolateDriveRoot) {
+    if (!allowDriveRootBoundary || value.boundary_policy!=="windows_drive_root_isolated") return false;
+    fields.push("boundary_policy");
+  }
+  if (!exact(value,fields)
       || !identity(value.root_identity,row) || value.root_identity.file_id!==rootIdentity.file_id
       || value.observed_candidate_count!==candidates.length || !Array.isArray(value.groups)) return false;
   if (value.state==="unavailable") {
@@ -331,11 +340,15 @@ function validGroups<T extends { relative_root: string }>(
     while (at!==".") { at=pathParent(at);if(byPath.has(at)){nearest=at;break;} }
     if (ancestorOf(c)!==nearest) return false;
   }
+  const effectiveAncestorOf = (candidate: T): string | null => {
+    const ancestor=ancestorOf(candidate);
+    return isolateDriveRoot && ancestor==="." ? null : ancestor;
+  };
   const seen=new Set<string>();
   for(const group of value.groups){
     if(!object(group) || !exact(group,["relative_root","members"]) || !relativePath(group.relative_root)
         || !Array.isArray(group.members) || group.members.length===0 || !byPath.has(group.relative_root)
-        || ancestorOf(byPath.get(group.relative_root)!)!==null) return false;
+        || effectiveAncestorOf(byPath.get(group.relative_root)!)!==null) return false;
     if (!object(group.members[0]) || group.members[0].relative_root!==group.relative_root) return false;
     for (const m of group.members) {
       if(!object(m) || !exact(m,["relative_root","nearest_candidate_ancestor"]) || !relativePath(m.relative_root)
@@ -343,10 +356,10 @@ function validGroups<T extends { relative_root: string }>(
       const observed=byPath.get(m.relative_root)!;
       if(m.nearest_candidate_ancestor!==ancestorOf(observed)) return false;
       let top=observed.relative_root;
-      let parent=ancestorOf(observed);
+      let parent=effectiveAncestorOf(observed);
       while(parent!==null) {
         top = parent;
-        parent=ancestorOf(byPath.get(top)!);
+        parent=effectiveAncestorOf(byPath.get(top)!);
       }
       if(top!==group.relative_root) return false;
       seen.add(m.relative_root);
@@ -427,8 +440,9 @@ function validProjects(value: unknown, row: Row): value is ProjectReport {
       && !validGroups(value.project_groups,projects.candidates,inv.root_identity,row,c=>c.nested_candidate_ancestor))) return false;
   if (!hasSoftware) return !hasSoftwareGroups;
   const software = value.software_candidates;
+  // The report root has already been matched to the offered drive-root path.
   return validSoftware(software,row,inv.root_identity,inv.scope_complete as boolean)
-    && (!hasSoftwareGroups || validGroups(value.software_groups,software.candidates,inv.root_identity,row,c=>c.nearest_candidate_ancestor));
+    && (!hasSoftwareGroups || validGroups(value.software_groups,software.candidates,inv.root_identity,row,c=>c.nearest_candidate_ancestor,true));
 }
 async function readProjects(id: number, row: Row): Promise<ProjectReport> {
   const response: unknown = await invoke("rpc", { request: { jsonrpc:"2.0", id, method:"scope.preview_volume_projects",
@@ -457,6 +471,7 @@ function clearProjects(): void {
   softwareDeferredList.replaceChildren();
   softwareDeferred.hidden=true;
   softwareResults.hidden=true;
+  softwareBoundaryNote.hidden=true;
   projectResults.hidden=false;
   candidateHeading.textContent="项目候选预览";
   candidateCategory.value="projects";
@@ -579,7 +594,9 @@ function softwareDetail(target: HTMLUListElement, row: SoftwareCandidateRow): vo
   for (const path of row.context_evidence_paths) appendText(evidenceList,`上下文线索：${rootLabel(path)}`);
   member.append(evidenceList);target.append(member);
 }
-function displaySoftware(report: SoftwareCandidateReport, groups: ProjectGroups | undefined): void {
+function displaySoftware(report: SoftwareCandidateReport, groups: SoftwareGroups | undefined): void {
+  softwareBoundaryNote.hidden=groups?.state!=="grouped" || groups.boundary_policy!=="windows_drive_root_isolated"
+    || !report.candidates.some(row=>row.relative_root===".");
   if (report.candidates.length===0) {
     appendText(softwareCandidates,"本轮没有观察到符合名称条件的运行软件候选。");
   } else if (groups?.state==="grouped") {
