@@ -3,6 +3,10 @@ import { invoke } from "@tauri-apps/api/core";
 export type Json = null|boolean|number|string|Json[]|{[key:string]:Json};
 export type JsonObject = {[key:string]:Json};
 type Params = {
+ "scope.simple_status":Record<string,never>;
+ "scope.simple_begin":Record<string,never>;
+ "scope.simple_import":{letter:string;volume_id:string};
+ "scope.simple_list":Record<string,never>;
  "product.manual_versions_preview":JsonObject;
  "product.manual_versions_apply":JsonObject;
   "discovery.learning_suggestions":JsonObject;

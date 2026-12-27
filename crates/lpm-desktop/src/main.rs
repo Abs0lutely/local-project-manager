@@ -17,6 +17,7 @@ struct DesktopLock {
 
 struct DesktopContext {
     data_dir:PathBuf,own_preview:bool,
+    simple_inventory:std::sync::Arc<lpm_desktop::simple_inventory::SimpleInventory>,
     navigation:Navigation,
     #[cfg(windows)]
     guard: std::sync::Mutex<Option<DesktopLock>>,
@@ -96,11 +97,20 @@ async fn rpc(context:State<'_,DesktopContext>,request:Value)->Result<Value,Strin
         } else {Ok(())};
         if let Err(message)=prepared.and_then(|_| match context.claim()? {
             Claim::Busy=>Err("此台账已有窗口。请切回原窗口；本窗口不能写入。"),
+            Claim::Missing if lpm_desktop::simple_inventory::is_simple_request(&request) && request["method"]!="scope.simple_status"=>Err("请先建立或打开本地台账。"),
             _=>Ok(()),
         }) {
             let id=request.get("id").cloned().unwrap_or(Value::Null);
             return Ok(json!({"jsonrpc":"2.0","id":id,"error":{"code":-32014,"message":message,"data":{"internal_code":"ERR_AUTH_DENIED"}}}))
         }
+    }
+    if lpm_desktop::simple_inventory::is_simple_request(&request) {
+        let inventory=context.simple_inventory.clone();
+        let id=request.get("id").cloned().unwrap_or(Value::Null);
+        return Ok(match tokio::task::spawn_blocking(move || inventory.dispatch(request)).await {
+            Ok(value)=>value,
+            Err(_)=>json!({"jsonrpc":"2.0","id":id,"error":{"code":-32603,"message":"本机核心任务异常终止。","data":{"internal_code":"ERR_INTERNAL"}}}),
+        });
     }
     let data_dir=context.data_dir.clone();
     let own_preview=context.own_preview && !cfg!(windows);
@@ -220,6 +230,7 @@ fn main() {
             // No directory is created by the shell: only explicit catalog.initialize
             // may create the M0 store. Startup can forward-upgrade only a recognized native catalog.
             let context=DesktopContext {
+                simple_inventory:std::sync::Arc::new(lpm_desktop::simple_inventory::SimpleInventory::new(data_dir.clone(),own_preview)),
                 data_dir,own_preview,navigation:Navigation::default(),
                 #[cfg(windows)]
                 guard:std::sync::Mutex::new(None),
@@ -255,12 +266,12 @@ fn main() {
                 #[cfg(not(windows))]{let _=plan;false}
             }).map_err(|e|std::io::Error::other(format!("{}: {}",e.code,e.message)))?;
             if !proceed{std::process::exit(0)}
-            if let Some(p)=&profile{lpm_desktop::create_preview(p).map_err(std::io::Error::other)?;}
+            if let Some(p)=&profile{lpm_desktop::create_webview_profile(p).map_err(std::io::Error::other)?;}
             app.manage(context);
             let builder=WebviewWindowBuilder::new(app,"main",WebviewUrl::App("index.html".into()));
             let builder=if let Some(p)=profile{builder.data_directory(p)}else{builder};
             builder
-                .title("盘点 · V90 独立资格实验")
+                .title("盘点 · 本地项目管理")
                 .inner_size(1160.0,760.0)
                 .min_inner_size(560.0,460.0)
                 .on_navigation(|u|matches!((u.scheme(),u.host_str()),("tauri",Some("localhost"))|("http",Some("tauri.localhost"))|("https",Some("tauri.localhost"))))

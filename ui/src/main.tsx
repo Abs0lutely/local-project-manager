@@ -6,6 +6,7 @@ import "./style.css";
 import Location from "./location";
 import Discovery from "./discovery";
 import LibraryView from "./libraryView";
+import {SimpleHome,UnclassifiedLibrary} from "./simpleInventory";
 import RuntimeReview from "./runtimeReview";
 import RuntimeGroups from "./runtimeGroups";
 import RulePacks from "./rulePacks";
@@ -83,38 +84,66 @@ function TrialRecovery({ready}:{ready:boolean}){
  </section>
 }
 function RailIcon({id}:{id:string}){
- const path=id==="discovery"?<><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></>:id==="rules"?<><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M8 8h8M8 12h8m-8 4h5"/></>:id==="library"?<><path d="M4 4h4v16H4zM11 4h3v16h-3zM16 5l3-1 4 15-3 1z"/></>:<><path d="M4 7a8 8 0 1 1-1 9M4 3v5h5M12 7v5l3 2"/></>;
+ const path=id==="home"?<><path d="M3 10l9-7 9 7v11H3zM9 21v-8h6v8"/></>:id==="discovery"?<><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></>:id==="rules"?<><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M8 8h8M8 12h8m-8 4h5"/></>:id==="library"?<><path d="M4 4h4v16H4zM11 4h3v16h-3zM16 5l3-1 4 15-3 1z"/></>:<><path d="M4 7a8 8 0 1 1-1 9M4 3v5h5M12 7v5l3 2"/></>;
  return <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">{path}</svg>
 }
+type Page="home"|"discovery"|"library"|"rules"|"backup"|"run";
 function App(){
- const [tab,setTab]=useState<"discovery"|"library"|"rules"|"backup"|"run">("discovery");
+ const [tab,setTab]=useState<Page>("home");
  const [fold,setFold]=useState(()=>{try{return window.localStorage.getItem("pandian.navigation.compact")==="yes"}catch{return false}});
- const decided=useRef(false);
  const [ruleRevision,setRuleRevision]=useState(0);
- function navigate(target:"discovery"|"library"|"rules"|"backup"|"run"){decided.current=true;setTab(target);}
+ const [busy,setBusy]=useState(false),[advancedVisited,setAdvancedVisited]=useState(false);
+ const [libraryMode,setLibraryMode]=useState<"unclassified"|"registered">("unclassified");
+ const [batchSummary,setBatchSummary]=useState("");
+ function navigate(target:Page){if(busy)return;if(target==="discovery")setAdvancedVisited(true);setTab(target);}
  useEffect(()=>{try{window.localStorage.setItem("pandian.navigation.compact",fold?"yes":"no")}catch{}},[fold]);
  const [focusedId,setFocusedId]=useState<string|null>(null);
- const [health,setHealth]=useState<Json>(null),[status,setStatus]=useState("正在核对原生核心…"),[ready,setReady]=useState(false);
- const [query,setQuery]=useState(""),[found,setFound]=useState<Json[]>([]),[detail,setDetail]=useState<Json|null>(null),[searchStatus,setSearchStatus]=useState("");
- const active=useRef(0),detailSeq=useRef(0);
- const check=useCallback(async()=>{try{const v=await rpc("system.health",{});setHealth(v);const h=obj(v);
-  const ok=h.quick_check==="ok"&&h.native===true;setReady(ok);setStatus(ok?"独立原生台账可用":"尚未确认台账已初始化");}catch(e){setHealth(null);setReady(false);setStatus(reason(e));}},[]);
+ const [status,setStatus]=useState("正在核对原生核心…"),[ready,setReady]=useState(false);
+ const [checking,setChecking]=useState(true),[canInitialize,setCanInitialize]=useState(false);
+ const check=useCallback(async()=>{
+  setChecking(true);setReady(false);setCanInitialize(false);
+  try{
+   const state=obj(await rpc("scope.simple_status",{})).state;
+   if(state==="needs_initialization"){setCanInitialize(true);setStatus("首次盘点将创建你的本地项目库。");return false;}
+   if(state!=="ready")throw new Error("没有收到有效的本地台账状态。");
+   const h=obj(await rpc("system.health",{}));
+   if(h.quick_check!=="ok"||h.native!==true||h.schema_version!==10)throw new Error("本地台账未通过当前版本的检查。");
+   setReady(true);setStatus("本地项目库可用");return true;
+  }catch(e){setStatus(e instanceof RpcError?e.message:"无法连接本机台账，请重新核对。");return false;}
+  finally{setChecking(false);}
+ },[]);
  useEffect(()=>{void check()},[check]);
- useEffect(()=>{if(!ready||decided.current)return;let active=true;void rpc("assets.search",{query:"",page:1,page_size:1}).then(v=>{if(active&&!decided.current&&Number(obj(v).total_assets)>0){decided.current=true;setTab("library")}}).catch(()=>{});return()=>{active=false}},[ready]);
- async function initialize(){if(!window.confirm("仅创建本地索引，不复制你的文件。创建我的项目库？"))return;
-  try{await rpc("catalog.initialize",{confirm:true});await check();}catch(e){setStatus(reason(e));}}
- async function search(){const n=++active.current;detailSeq.current++;setDetail(null);setSearchStatus("搜索中…");
-  try{const data=await rpc("assets.search",{query,page:1,page_size:50});if(n!==active.current)return;const list=rows(data);setFound(list);setSearchStatus(`已返回 ${list.length} 条（第一页，最多 50 条）`);}catch(e){if(n===active.current)setSearchStatus(reason(e));}}
- function select(id:string){setFocusedId(id);navigate("library");}
+ // The one visible Start click is the explicit creation decision for a new
+ // safe catalogue. Existing/invalid/old locations are never initialized here.
+ async function prepareCatalog(){
+  const state=obj(await rpc("scope.simple_status",{})).state;
+  if(state==="needs_initialization"){
+   const created=obj(await rpc("catalog.initialize",{confirm:true}));
+   if(created.created!==true||created.schema_version!==10)throw new Error("未收到项目库创建成功确认。");
+  }else if(state!=="ready")throw new Error("本地项目库尚未就绪。");
+  if(!await check())throw new Error("本地项目库未通过检查，未开始盘点。");
+ }
+ async function initialize(){
+  if(!canInitialize||busy||!window.confirm("仅创建本地索引，不复制你的文件。创建我的项目库？"))return;
+  try{await prepareCatalog();}catch(e){setStatus(reason(e));}
+ }
+ function complete(summary:string){setBatchSummary(summary);setLibraryMode("unclassified");setTab("library");}
+ function select(id:string){if(busy)return;setFocusedId(id);setLibraryMode("registered");navigate("library");}
  return <main className={"app-frame"+(fold?" rail-fold":"")}>
  <aside className="app-rail"><div className="rail-brand"><span className="product-mark" aria-hidden="true"><svg viewBox="0 0 28 28" width="24" height="24" fill="none" stroke="currentColor" strokeWidth="1.8"><path d="M4 8h8l2 2h10v12H4z"/><path d="m8 5 6 1 2 2h5"/></svg></span><b className="rail-text">盘点</b><button className="fold-button" onClick={()=>setFold(!fold)} aria-label={fold?"展开导航":"收起导航"} title={fold?"展开导航":"收起导航"}>{fold?"›":"‹"}</button></div>
- <div className="rail-label rail-text">工作区</div><nav aria-label="主要功能">{([["discovery","发现","选择范围与审阅"],["library","项目库","查找与管理条目"],["rules","识别规则","预检与导入"],["run","运行中心","核对入口和环境"],["backup","备份与恢复","保护本地记录"]] as const).map(([id,label,hint])=><button key={id} aria-label={label} aria-current={tab===id?"page":undefined} title={label} onClick={()=>navigate(id)}><RailIcon id={id}/><span className="rail-text"><strong>{label}</strong><small>{hint}</small></span></button>)}</nav>
+ <div className="rail-label rail-text">工作区</div><nav aria-label="主要功能">{([["home","首页","开始或更新盘点"],["library","项目库","查找与管理条目"],["discovery","高级发现","选择范围与审阅"],["rules","识别规则","预检与导入"],["run","运行中心","核对入口和环境"],["backup","备份与恢复","保护本地记录"]] as const).map(([id,label,hint])=><button key={id} aria-label={label} aria-current={tab===id?"page":undefined} title={label} disabled={busy} onClick={()=>navigate(id)}><RailIcon id={id}/><span className="rail-text"><strong>{label}</strong><small>{hint}</small></span></button>)}</nav>
  <div className="rail-foot"><span className="rail-dot" aria-hidden="true"/><span className="rail-text">本地工作区</span></div></aside>
- <div className="app-space"><header className="app-titlebar"><div><small>个人工作区</small><h1>{tab==="discovery"?"发现中心":tab==="library"?"项目库":tab==="rules"?"识别规则":tab==="run"?"运行中心":"备份与恢复"}</h1></div>{ready&&<details className="ready-info"><summary>本地项目库已就绪</summary><p>{status}</p><button onClick={()=>void check()}>重新核对</button></details>}</header>
- {!ready&&<section className="card onboarding"><div className="onboard-number" aria-hidden="true">1</div><div><h2>创建我的项目库</h2><p>为软件和项目建一个本地索引。下一步可选盘符或目录；只有你点击扫描才开始读取。</p><div className="actions"><button className="primary" onClick={()=>void initialize()}>创建我的项目库</button><button onClick={()=>void check()}>重新核对</button></div></div></section>}
+ <div className="app-space"><header className="app-titlebar"><div><small>个人工作区</small><h1>{tab==="home"?"首页":tab==="discovery"?"高级发现":tab==="library"?"项目库":tab==="rules"?"识别规则":tab==="run"?"运行中心":"备份与恢复"}</h1></div>{ready&&<details className="ready-info"><summary>本地项目库已就绪</summary><p>{status}</p><button disabled={busy||checking} onClick={()=>void check()}>重新核对</button></details>}</header>
+ {tab!=="home"&&!ready&&<section className="card onboarding"><div className="onboard-number" aria-hidden="true">1</div><div><h2>创建我的项目库</h2><p>为软件和项目建一个本地索引。下一步可选盘符或目录；只有你点击扫描才开始读取。</p><div className="actions"><button className="primary" disabled={!canInitialize||checking||busy} onClick={()=>void initialize()}>创建我的项目库</button><button disabled={checking||busy} onClick={()=>void check()}>重新核对</button></div><p role="status">{status}</p></div></section>}
  <Location select={(id)=>void select(id)}/>
- <div hidden={tab!=="discovery"}><Discovery ready={ready} ruleRevision={ruleRevision} goLibrary={()=>navigate("library")}/></div>
- <div hidden={tab!=="library"}><LibraryView ready={ready} focusedId={focusedId} visible={tab==="library"}/></div>
+ <div hidden={tab!=="home"}><SimpleHome ready={ready} canStart={(ready||canInitialize)&&!checking} status={status} checking={checking} prepare={prepareCatalog} recheck={()=>void check()} onBusy={setBusy} onComplete={complete} openLibrary={()=>navigate("library")}/></div>
+ {advancedVisited&&<div hidden={tab!=="discovery"}><Discovery ready={ready} ruleRevision={ruleRevision} goLibrary={()=>{setLibraryMode("registered");navigate("library")}}/></div>}
+ <div hidden={tab!=="library"}>
+ {batchSummary&&<p className="simple-summary" role="status">{batchSummary}</p>}
+ <div className="actions simple-library-tabs" aria-label="项目库分类"><button aria-pressed={libraryMode==="unclassified"} onClick={()=>setLibraryMode("unclassified")}>未分类</button><button aria-pressed={libraryMode==="registered"} onClick={()=>setLibraryMode("registered")}>已确认资产</button></div>
+ <div hidden={libraryMode!=="unclassified"}><UnclassifiedLibrary ready={ready} visible={tab==="library"&&libraryMode==="unclassified"}/></div>
+ <div hidden={libraryMode!=="registered"}><LibraryView ready={ready} focusedId={focusedId} visible={tab==="library"&&libraryMode==="registered"}/></div>
+ </div>
  <div hidden={tab!=="rules"}><RulePacks ready={ready} visible={tab==="rules"} onChanged={()=>setRuleRevision(v=>v+1)}/></div>
  {tab==="run"&&ready&&<><RuntimeReview/><RuntimeGroups/></>}
  <div hidden={tab!=="backup"}><TrialRecovery ready={ready}/>{tab==="backup"&&<ProjectFileBackupHistory ready={ready}/>}</div><footer>原生技术预览 M1.1 · 部分功能仍在验证，不代表 v1.0 验收。不会访问网络或默认打开旧版数据目录。</footer></div></main>;

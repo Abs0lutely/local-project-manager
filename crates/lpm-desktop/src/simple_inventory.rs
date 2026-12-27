@@ -1,0 +1,140 @@
+//! Normal desktop's simple-mode adapter. Only normal desktop's existing
+//! data-directory/instance claim can call this; there is no renderer path or
+//! arbitrary report input. All observations and persistence use R18's bridge.
+use super::{
+    fault, layout_path,
+    qualification_projects::{selected_volume, QualificationProjects},
+    rpc_code, valid_id, Request,
+};
+use lpm_core::QualificationCatalog;
+use serde_json::{json, Value};
+use std::{
+    fs,
+    path::PathBuf,
+    sync::{Mutex, TryLockError},
+};
+
+pub fn is_simple_request(raw: &Value) -> bool {
+    matches!(
+        raw.get("method").and_then(Value::as_str),
+        Some(
+            "scope.simple_status"
+                | "scope.simple_begin"
+                | "scope.simple_import"
+                | "scope.simple_list"
+        )
+    )
+}
+
+pub struct SimpleInventory {
+    data: PathBuf,
+    own_missing: bool,
+    bound: Mutex<Option<QualificationProjects>>,
+}
+
+impl SimpleInventory {
+    pub fn new(data: PathBuf, own_missing: bool) -> Self {
+        Self {
+            data,
+            own_missing,
+            bound: Mutex::new(None),
+        }
+    }
+
+    // Read-only; permit first-run initialization only for an actually empty
+    // ordinary folder or the app-owned prospective catalogue directory.
+    fn empty_location(&self) -> Result<bool, &'static str> {
+        layout_path(&self.data)?;
+        match fs::symlink_metadata(&self.data) {
+            Ok(m) if m.is_dir() => Ok(fs::read_dir(&self.data)
+                .map_err(|_| "无法读取台账目录。")?
+                .next()
+                .is_none()),
+            Ok(_) => Err("台账位置不是普通目录。"),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && self.own_missing => Ok(true),
+            Err(_) => Err("自定义台账不可用；没有创建新库。"),
+        }
+    }
+
+    pub fn dispatch(&self, raw: Value) -> Value {
+        let id = raw
+            .get("id")
+            .filter(|v| valid_id(v))
+            .cloned()
+            .unwrap_or(Value::Null);
+        let explicit = raw.get("params").is_some();
+        let req = match serde_json::from_value::<Request>(raw) {
+            Ok(r) if r.jsonrpc == "2.0" && valid_id(&r.id) => r,
+            _ => return fault(id, -32600, "ERR_VALIDATION", "请求不是有效 JSON-RPC 信封。"),
+        };
+        let method = match req.method.as_str() {
+            "scope.simple_status" | "scope.simple_begin" | "scope.simple_list"
+                if explicit && req.params == json!({}) =>
+            {
+                req.method.as_str()
+            }
+            "scope.simple_import" if explicit && selected_volume(&req.params).is_some() => {
+                req.method.as_str()
+            }
+            "scope.simple_status"
+            | "scope.simple_begin"
+            | "scope.simple_import"
+            | "scope.simple_list" => {
+                return fault(req.id, -32602, "ERR_VALIDATION", "简易盘点参数无效。")
+            }
+            _ => return fault(req.id, -32601, "ERR_VALIDATION", "未知简易盘点方法。"),
+        };
+        let mut bound = match self.bound.try_lock() {
+            Ok(x) => x,
+            Err(TryLockError::WouldBlock) => {
+                return fault(req.id, -32000, "ERR_BUSY", "已有盘点正在进行，请稍候。")
+            }
+            Err(TryLockError::Poisoned(_)) => {
+                return fault(req.id, -32603, "ERR_INTERNAL", "盘点状态不可用，请重开。")
+            }
+        };
+        if method == "scope.simple_status" {
+            // Status never scans or initializes. A nonempty directory with no
+            // catalogue must not be mistaken for a safe first-run location.
+            match self.empty_location() {
+                Ok(true) if bound.is_none() => {
+                    return json!({"jsonrpc":"2.0","id":req.id,"result":{"state":"needs_initialization"}})
+                }
+                Ok(_) => {}
+                Err(message) => return fault(req.id, -32013, "ERR_IO_PERMISSION", message),
+            }
+            // Re-check actual v10 validity on status even after binding.
+            if let Err(e) = QualificationCatalog::open(&self.data) {
+                return fault(req.id, rpc_code(e.code), e.code, &e.message);
+            }
+            return json!({"jsonrpc":"2.0","id":req.id,"result":{"state":"ready"}});
+        }
+        if bound.is_none() {
+            match QualificationCatalog::open(&self.data) {
+                Ok(catalog) => *bound = Some(QualificationProjects::with_catalog(catalog)),
+                Err(e) => return fault(req.id, rpc_code(e.code), e.code, &e.message),
+            }
+        }
+        let shared_method = match method {
+            "scope.simple_begin" => "scope.preview_volumes",
+            "scope.simple_import" => "scope.import_volume_provisional",
+            "scope.simple_list" => "scope.provisional_list",
+            _ => unreachable!(),
+        };
+        let mut result = bound.as_ref().expect("bound above").dispatch(json!({
+            "jsonrpc":"2.0","id":req.id,"method":shared_method,"params":req.params
+        }));
+        if method == "scope.simple_import" && result.get("result").is_some() {
+            // The full internally trusted report was already saved, with all
+            // R18 evidence. Simple UI only needs its exact receipt and gaps.
+            let value = &result["result"];
+            let summary =
+                json!({"saved":value["saved"],"gaps":value["report"]["inventory"]["gaps"]});
+            result["result"] = summary;
+        }
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests;

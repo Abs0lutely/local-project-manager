@@ -4,6 +4,7 @@
 pub mod navigation;
 pub mod volume_preview_host;
 pub mod qualification_projects;
+pub mod simple_inventory;
 
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -273,8 +274,17 @@ pub fn dispatch_with_preview(data_dir: &Path, raw: Value, own_preview: bool) -> 
 }
 
 pub fn create_preview(path:&Path)->std::io::Result<()> {
+    create_owned_directory(path,"m0-catalog")
+}
+
+/// Only the already layout-validated WebView cache, not the catalogue.
+pub fn create_webview_profile(path:&Path)->std::io::Result<()> {
+    create_owned_directory(path,"webview2")
+}
+
+fn create_owned_directory(path:&Path,basename:&str)->std::io::Result<()> {
     use std::io::{Error,ErrorKind};
-    if !path.is_absolute()||path.file_name().and_then(|s|s.to_str())!=Some("m0-catalog") {
+    if !path.is_absolute()||path.file_name().and_then(|s|s.to_str())!=Some(basename) {
         return Err(Error::new(ErrorKind::InvalidInput,"invalid preview directory"));
     }
     for ancestor in path.ancestors() {

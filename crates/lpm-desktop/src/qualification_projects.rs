@@ -1,5 +1,5 @@
-//! Only the opt-in qualification host uses this bridge; production dispatch
-//! and its catalogue claim remain unchanged.
+//! Shared guarded fixed-volume bridge. The opt-in qualification host binds
+//! explicitly; the normal shell uses the narrow simple-inventory adapter.
 use super::{fault, rpc_code, valid_id, Request};
 use lpm_core::{volume_project_preview::VolumeProjectSession, QualificationCatalog};
 use serde_json::{json, Value};
@@ -88,7 +88,7 @@ impl QualificationProjects {
     }
 }
 
-fn selected_volume(params: &Value) -> Option<(char, &str)> {
+pub(super) fn selected_volume(params: &Value) -> Option<(char, &str)> {
     let fields = params.as_object()?;
     if fields.len() != 2 {
         return None;
