@@ -130,6 +130,11 @@
       <button id="return-library" class="library-nav" type="button">返回项目库</button>
     </div>
     <h2 class="project-detail-name" id="project-detail-name"></h2>
+    <div id="detail-launch" class="detail-launch" hidden>
+      <button id="detail-run-start" class="primary" type="button" aria-describedby="detail-launch-note" disabled>模拟启动</button>
+      <span id="detail-launch-note" class="library-description">仅演示，不启动真实程序。</span>
+      <p id="detail-run-feedback" class="detail-run-feedback" role="status"></p>
+    </div>
     <dl class="project-detail-fields" id="project-detail-fields">
       <dt>分类</dt><dd data-field="category"></dd>
       <dt>版本</dt><dd data-field="version"></dd>

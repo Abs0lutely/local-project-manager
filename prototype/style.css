@@ -194,3 +194,9 @@ h1 { font-size: 35px; max-width: 520px; font-weight: 650; line-height: 1.25; mar
   .shell-nav-button { min-width: 0; gap: 5px; padding-inline: 5px; font-size: 13px; }
   .shell-nav-button svg { width: 17px; height: 17px; }
 }
+
+.detail-launch { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 12px; }
+.detail-launch[hidden] { display: none; }
+.detail-launch .library-description { margin: 0; }
+.detail-run-feedback { flex-basis: 100%; color: var(--muted); margin: 0; overflow-wrap: anywhere; }
+.detail-run-feedback:empty { display: none; }

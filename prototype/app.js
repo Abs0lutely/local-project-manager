@@ -22,6 +22,9 @@ const forwardHint = document.getElementById("library-forward-hint");
 const projectDetail = document.getElementById("project-detail");
 const projectDetailTitle = document.getElementById("project-detail-title");
 const projectDetailName = document.getElementById("project-detail-name");
+const detailLaunch = document.getElementById("detail-launch");
+const detailRunStart = document.getElementById("detail-run-start");
+const detailRunFeedback = document.getElementById("detail-run-feedback");
 const projectDetailValues = document.querySelectorAll("#project-detail-fields [data-field]");
 const returnToLibrary = document.getElementById("return-library");
 const correctCategory = document.getElementById("correct-category");
@@ -359,6 +362,7 @@ function showProjectDetail(row) {
 
   selectLibraryRow(row);
   detailExampleId = item.id;
+  detailRunFeedback.textContent = "";
   renderDetail(item);
   library.hidden = true;
   projectDetail.hidden = false;
@@ -368,6 +372,10 @@ function showProjectDetail(row) {
 
 function renderDetail(item) {
   projectDetailName.textContent = item.name;
+  const configured = availableLaunchExamples().some(entry => entry.id === item.id);
+  detailLaunch.hidden = !configured;
+  detailRunStart.disabled = !configured;
+  if (!configured) detailRunFeedback.textContent = "";
   const fields = projectFields(item);
   for (const value of projectDetailValues) {
     value.textContent = fields[value.dataset.field];
@@ -471,6 +479,7 @@ function returnFromDetail() {
   if (projectDetail.hidden || navigationBlocked()) return;
   projectDetail.hidden = true;
   detailExampleId = null;
+  detailRunFeedback.textContent = "";
   library.hidden = false;
   forwardExampleId = selectedExampleId;
   syncForwardButton();
@@ -609,11 +618,22 @@ runChoice.addEventListener("change", () => {
   renderRunSelection();
 });
 
+function launchDemoMessage(entry) {
+  return "已演示启动「" + entry.name + "」。未启动任何真实程序。";
+}
+
+detailRunStart.addEventListener("click", () => {
+  if (projectDetail.hidden || navigationBlocked() || detailRunStart.disabled) return;
+  const entry = availableLaunchExamples().find(item => item.id === detailExampleId);
+  if (!entry) return;
+  detailRunFeedback.textContent = launchDemoMessage(entry);
+});
+
 runStart.addEventListener("click", () => {
   if (runCenter.hidden || navigationBlocked() || runStart.disabled) return;
   const entry = availableLaunchExamples().find(item => item.id === runExampleId);
   if (!entry) return;
-  runFeedback.textContent = "已演示启动「" + entry.name + "」。未启动任何真实程序。";
+  runFeedback.textContent = launchDemoMessage(entry);
 });
 
 function registerCompletedExamples() {
