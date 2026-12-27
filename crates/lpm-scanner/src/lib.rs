@@ -948,3 +948,5 @@ mod partial_witness_tests {
     assert!(!w.to_string().contains("PLANTED_CONTENT_NOT_READ"));
  }
 }
+
+pub mod shallow_zip_format;

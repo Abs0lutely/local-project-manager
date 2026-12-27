@@ -137,7 +137,10 @@ impl SimpleInventory {
                 || coverage["registry_fields_complete"] != true;
             let position_limited = ["positions_over_budget","position_unavailable","position_identity_mismatch","position_identity_changed","registration_position_uncertain"]
                 .iter().any(|key| coverage["scope_counts"][*key].as_u64().is_some_and(|count| count > 0));
-            let summary=json!({"saved":value["saved"],"gaps":value["report"]["inventory"]["gaps"],
+            let archive=&value["report"]["archive_files"];
+            let archive_count=archive["items"].as_array().map_or(0,|items|items.iter().filter(|i|i["proof"]["status"]=="verified").count());
+            let archive_unverified=archive["unverified"].as_u64().unwrap_or(0)+archive["withheld"].as_u64().unwrap_or(0)+archive["items"].as_array().map_or(0,|items|items.iter().filter(|i|i["proof"]["status"]=="pending").count() as u64);
+            let summary=json!({"saved":value["saved"],"gaps":value["report"]["inventory"]["gaps"],"automatic_archive_files":archive_count,"archive_unverified":archive_unverified,
                 "automatic_project_groups":automatic,"automatic_installed_groups":installed,
                 "installation_coverage":{"registry_partial":registry_partial,"position_limited":position_limited}});
             result["result"] = summary;

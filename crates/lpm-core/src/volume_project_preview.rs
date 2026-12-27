@@ -206,7 +206,7 @@ fn scan_native_with(root: &Directory, installations: Option<&lpm_os_win::Install
         Some((lease.directories.clone(), lease))
     });
     let mut witnessed = BTreeMap::<String, Value>::new();
-    let mut report = crate::shallow_project_preview::observe_expected_root_with_installations(
+    let mut report = crate::shallow_project_preview::observe_expected_root_with_archives(
         path, &observed_identity(root), &instance, &mut |relative, identity| {
             if pinned.wants(relative) {
                 if let Some(prior) = witnessed.get_mut(relative) {

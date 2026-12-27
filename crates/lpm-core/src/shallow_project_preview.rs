@@ -97,7 +97,7 @@ type Witness<'a> = &'a mut dyn FnMut(&str, &Value);
 pub(crate) fn observe_expected_root_with_installations(
     root: &Path, identity: &Value, instance: &str, witness: Witness<'_>,
 ) -> Result<TrustedShallowReport, CoreError> {
-    preview_with_witness(root, Some((identity, instance)), Some(witness)).map(TrustedShallowReport)
+    preview_with_witness(root, Some((identity, instance)), Some(witness), false).map(TrustedShallowReport)
 }
 
 #[cfg(any(windows,test))]
@@ -107,11 +107,18 @@ impl TrustedShallowReport {
     }
 }
 
-fn preview_inner(root: &Path, expected: Option<(&Value, &str)>) -> Result<Value, CoreError> {
-    preview_with_witness(root, expected, None)
+#[cfg(any(windows,test))]
+pub(crate) fn observe_expected_root_with_archives(
+    root: &Path, identity: &Value, instance: &str, witness: Witness<'_>,
+) -> Result<TrustedShallowReport, CoreError> {
+    preview_with_witness(root, Some((identity, instance)), Some(witness), true).map(TrustedShallowReport)
 }
 
-fn preview_with_witness(root: &Path, expected: Option<(&Value, &str)>, witness: Option<Witness<'_>>) -> Result<Value, CoreError> {
+fn preview_inner(root: &Path, expected: Option<(&Value, &str)>) -> Result<Value, CoreError> {
+    preview_with_witness(root, expected, None, false)
+}
+
+fn preview_with_witness(root: &Path, expected: Option<(&Value, &str)>, witness: Option<Witness<'_>>, archives: bool) -> Result<Value, CoreError> {
     let root_path = root
         .to_str()
         .filter(|_| root.is_absolute())
@@ -119,6 +126,7 @@ fn preview_with_witness(root: &Path, expected: Option<(&Value, &str)>, witness: 
     let mut collector = SoftwareCandidateCollector::new()
         .map_err(|_| err("ERR_INTERNAL", "内置项目名称条件不可用。"))?;
     let mut boundaries = Vec::new();
+    let mut archive_collector=archives.then(crate::shallow_archive_files::Collector::default);
     let observe = |event| {
         if let InventoryEvent::Coverage(coverage) = &event {
             let status = match coverage.status {
@@ -134,6 +142,7 @@ fn preview_with_witness(root: &Path, expected: Option<(&Value, &str)>, witness: 
                 ));
             }
         }
+        if let Some(files)=&mut archive_collector { files.observe(&event); }
         collector.observe(event);
     };
     let summary = match (expected, witness) {
@@ -163,7 +172,7 @@ fn preview_with_witness(root: &Path, expected: Option<(&Value, &str)>, witness: 
     );
     let projects = serde_json::to_value(projects)
         .map_err(|_| err("ERR_INTERNAL", "项目候选预览格式无效。"))?;
-    Ok(json!({
+    let mut report=json!({
         "root_path":root_path,
         "inventory":{
             "configured_depth":summary.configured_depth,
@@ -180,7 +189,12 @@ fn preview_with_witness(root: &Path, expected: Option<(&Value, &str)>, witness: 
         "project_groups":project_groups,
         "software_candidates":software_candidates,
         "software_groups":software_groups
-    }))
+    });
+    if let Some(files)=archive_collector {
+        let (identity,instance)=expected.ok_or_else(||err("ERR_INTERNAL","归档证据缺少可信根。"))?;
+        report["archive_files"]=files.finish(root,identity,instance);
+    }
+    Ok(report)
 }
 
 #[cfg(test)]

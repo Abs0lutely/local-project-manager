@@ -81,7 +81,7 @@ pub fn initialize(dir:&Path)->R<()>{
  valid_dir(dir)?;if fs::read_dir(dir).map_err(|_|err("ERR_IO_PERMISSION","目录不可读"))?.next().is_some(){return Err(err("ERR_VALIDATION","新台账必须使用空目录；不会覆盖或导入其他台账。"))}
  let p=dir.join(DB);fs::OpenOptions::new().create_new(true).write(true).open(&p).map_err(|_|err("ERR_IO_PERMISSION","无法独占创建台账"))?;
  let mut c=Connection::open_with_flags(p,OpenFlags::SQLITE_OPEN_READ_WRITE|OpenFlags::SQLITE_OPEN_NOFOLLOW)?;configure(&c)?;c.pragma_update(None,"journal_mode","WAL")?;
- let t=c.transaction_with_behavior(TransactionBehavior::Immediate)?;t.execute_batch(DDL)?;t.execute_batch(migration::DDL2)?;t.execute_batch(migration::DDL3)?;t.execute_batch(migration::DDL4)?;t.execute_batch(migration::DDL5)?;t.execute_batch(migration::DDL6)?;t.execute_batch(migration::DDL7)?;t.execute_batch(migration::DDL8)?;t.execute_batch(migration::DDL9)?;t.execute_batch(migration::DDL10)?;t.commit()?;Ok(())
+ let t=c.transaction_with_behavior(TransactionBehavior::Immediate)?;t.execute_batch(DDL)?;t.execute_batch(migration::DDL2)?;t.execute_batch(migration::DDL3)?;t.execute_batch(migration::DDL4)?;t.execute_batch(migration::DDL5)?;t.execute_batch(migration::DDL6)?;t.execute_batch(migration::DDL7)?;t.execute_batch(migration::DDL8)?;t.execute_batch(migration::DDL9)?;t.execute_batch(migration::DDL10)?;t.execute_batch(migration::DDL11)?;t.commit()?;Ok(())
 }
 fn raw_connection(dir:&Path,write:bool)->R<Connection>{
  valid_dir(dir)?;let p=dir.join(DB);
@@ -337,3 +337,5 @@ mod tests{
  assert_eq!(backup.query_row("SELECT global_revision FROM catalog_meta WHERE id=1",[],|r|r.get::<_,i64>(0)).unwrap(),1);
  assert_eq!(connection(d,false).unwrap().query_row("SELECT count(*) FROM operation_journal WHERE status='completed'",[],|r|r.get::<_,i64>(0)).unwrap(),1);}
 }
+
+mod shallow_archive_files;

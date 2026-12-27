@@ -162,6 +162,7 @@ fn persist(data: &Path, observed: &TrustedShallowReport, guard: Option<&std::fs:
         return Err(invalid_report());
     }
     let mut groups = observed_groups(&report, identity)?;
+    let files=archive_files::validated(report,identity)?;
     let text = report.to_string();
     let report_digest = digest(text.as_bytes());
     // Persist the real automatic decision as versioned evidence in the
@@ -309,6 +310,8 @@ fn persist(data: &Path, observed: &TrustedShallowReport, guard: Option<&std::fs:
             revisited += 1;
         }
     }
+    let (file_inserted,file_revisited)=archive_files::persist(&tx,identity,&files,&report_digest,&seen,revision)?;
+    inserted+=file_inserted; revisited+=file_revisited;
     if tx.execute("UPDATE catalog_meta SET global_revision=?1,updated_at=?2 WHERE id=1 AND global_revision=?3",
                   params![revision,seen,previous])? != 1 {
         return Err(err("ERR_STALE_REVISION", "暂定观察保存时台账修订号已改变。"));
@@ -320,7 +323,7 @@ fn persist(data: &Path, observed: &TrustedShallowReport, guard: Option<&std::fs:
         "root_identity":identity,
         "root_path":root_path,
         "scope_complete":report["inventory"]["scope_complete"],
-        "candidates_observed":groups.len(),
+        "candidates_observed":groups.len()+file_inserted+file_revisited,
         "inserted":inserted,
         "revisited":revisited,
         "category":"unclassified",
@@ -343,6 +346,7 @@ fn import_shallow(data: &Path, p: &Value) -> R<Value> {
 }
 
 mod component_roles;
+mod archive_files;
 
 fn list(data: &Path, p: &Value) -> R<Value> {
     list_with_roles(data, p, false)
@@ -378,6 +382,7 @@ fn list_with_roles(data: &Path, p: &Value, normal_roles: bool) -> R<Value> {
         out
     };
     let mut roles = BTreeMap::new();
+    let mut file_basis = archive_files::Basis::new();
     let reports = {
         let mut q = tx.prepare(
             "SELECT report_digest,root_volume_id,root_file_id,root_path,report_json,first_seen,last_seen,last_seen_revision
@@ -389,8 +394,10 @@ fn list_with_roles(data: &Path, p: &Value, normal_roles: bool) -> R<Value> {
             let evidence: String = r.get(4)?;
             let original = decode(&evidence)?;
             if normal_roles {
-                component_roles::collect(&mut roles, &r.get::<_,String>(0)?, &evidence, &original,
-                    &json!({"volume_id":r.get::<_,String>(1)?,"file_id":r.get::<_,String>(2)?}));
+                let identity=json!({"volume_id":r.get::<_,String>(1)?,"file_id":r.get::<_,String>(2)?});
+                let key:String=r.get(0)?;
+                component_roles::collect(&mut roles, &key, &evidence, &original,&identity);
+                archive_files::collect_basis(&mut file_basis,&key,&evidence,&original,&identity)?;
             }
             out.push(json!({
                 "report_digest":r.get::<_,String>(0)?,
@@ -412,7 +419,10 @@ fn list_with_roles(data: &Path, p: &Value, normal_roles: bool) -> R<Value> {
         [],
         |r| r.get(0),
     )?;
-    if normal_roles { component_roles::project(&mut items, &roles); }
+    if normal_roles {
+        component_roles::project(&mut items, &roles);
+        items.extend(archive_files::list(&tx,&file_basis)?);
+    }
     tx.commit()?;
     Ok(json!({"items":items,"reports":reports,"global_revision":revision}))
 }
