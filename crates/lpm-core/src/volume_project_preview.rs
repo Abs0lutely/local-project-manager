@@ -97,6 +97,16 @@ impl VolumeProjectSession {
         Ok(json!({"report":report.into_json(),"saved":saved}))
     }
 
+    /// Normal product only: bounded source verification remains inside the
+    /// same physical volume lease and precedes the existing final identity
+    /// check and catalogue transaction.
+    pub fn import_projects_classified(&mut self, letter:char, volume_id:&str, catalog:&QualificationCatalog)->Result<Value,CoreError>{
+        catalog.ensure_current()?;
+        let report=self.verified_with(&Windows,letter,volume_id,scan_native_classified,TrustedShallowReport::as_json)?;
+        let saved=catalog.save(&report)?;
+        Ok(json!({"report":report.into_json(),"saved":saved}))
+    }
+
     fn preview_with(
         &mut self,
         platform: &impl Platform,
@@ -153,6 +163,16 @@ impl VolumeProjectSession {
 
 #[cfg(windows)]
 fn scan_native(root: &Directory) -> Result<TrustedShallowReport, CoreError> {
+    scan_native_with(root,false)
+}
+
+#[cfg(windows)]
+fn scan_native_classified(root:&Directory)->Result<TrustedShallowReport,CoreError>{
+    scan_native_with(root,true)
+}
+
+#[cfg(windows)]
+fn scan_native_with(root: &Directory, classify:bool) -> Result<TrustedShallowReport, CoreError> {
     // Hold the existing physical GUID lease while the guarded R4 entry
     // establishes its root, then recheck the letter/identity after the walk.
     // The scanner's existing Windows path-based enumeration is not atomic
@@ -167,16 +187,19 @@ fn scan_native(root: &Directory) -> Result<TrustedShallowReport, CoreError> {
         .as_deref()
         .ok_or_else(changed)?;
     let instance = format!("\\\\?\\Volume{{{instance}}}\\");
-    crate::shallow_project_preview::observe_expected_root(
-        std::path::Path::new(&root.path),
-        &observed_identity(root),
-        &instance,
-    )
+    let path=std::path::Path::new(&root.path);
+    let mut report=crate::shallow_project_preview::observe_expected_root(path,&observed_identity(root),&instance)?;
+    if classify { report.classify_python_projects(path,Some(&instance)); }
+    Ok(report)
 }
 
 #[cfg(not(windows))]
 fn scan_native(_: &Directory) -> Result<TrustedShallowReport, CoreError> {
     Err(err("ERR_IO", "当前平台不支持原生 Windows 固定盘预览。"))
+}
+#[cfg(not(windows))]
+fn scan_native_classified(root:&Directory)->Result<TrustedShallowReport,CoreError>{
+    scan_native(root)
 }
 
 #[cfg(test)]

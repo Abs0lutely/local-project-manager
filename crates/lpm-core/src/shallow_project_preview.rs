@@ -54,6 +54,10 @@ pub(crate) struct TrustedShallowReport(Value);
 impl TrustedShallowReport {
     pub(crate) fn into_json(self) -> Value { self.0 }
     pub(crate) fn as_json(&self) -> &Value { &self.0 }
+    pub(crate) fn classify_python_projects(&mut self, root:&Path, instance:Option<&str>) {
+        let result=crate::automatic_python_classification::classify(root,&self.0,instance);
+        self.0["automatic_project_classification"]=result;
+    }
 }
 
 pub(crate) fn observe_shallow_report(root: &Path) -> Result<TrustedShallowReport, CoreError> {

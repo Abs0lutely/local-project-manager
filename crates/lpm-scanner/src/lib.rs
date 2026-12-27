@@ -11,6 +11,7 @@ mod cmake_literals;
 mod installed_record;
 pub mod chunked;
 pub mod shallow_inventory;
+pub mod python_project_structure;
 
 use pinned::{clean_absolute,is_link,Dir};
 use serde_json::{json,Value};

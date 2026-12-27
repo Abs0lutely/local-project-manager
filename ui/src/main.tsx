@@ -93,7 +93,7 @@ function App(){
  const [fold,setFold]=useState(()=>{try{return window.localStorage.getItem("pandian.navigation.compact")==="yes"}catch{return false}});
  const [ruleRevision,setRuleRevision]=useState(0);
  const [busy,setBusy]=useState(false),[advancedVisited,setAdvancedVisited]=useState(false);
- const [libraryMode,setLibraryMode]=useState<"unclassified"|"registered">("unclassified");
+ const [libraryMode,setLibraryMode]=useState<"project"|"unclassified"|"registered">("unclassified");
  const [batchSummary,setBatchSummary]=useState("");
  function navigate(target:Page){if(busy)return;if(target==="discovery")setAdvancedVisited(true);setTab(target);}
  useEffect(()=>{try{window.localStorage.setItem("pandian.navigation.compact",fold?"yes":"no")}catch{}},[fold]);
@@ -127,7 +127,7 @@ function App(){
   if(!canInitialize||busy||!window.confirm("仅创建本地索引，不复制你的文件。创建我的项目库？"))return;
   try{await prepareCatalog();}catch(e){setStatus(reason(e));}
  }
- function complete(summary:string){setBatchSummary(summary);setLibraryMode("unclassified");setTab("library");}
+ function complete(summary:string,automatic:number){setBatchSummary(summary);setLibraryMode(automatic>0?"project":"unclassified");setTab("library");}
  function select(id:string){if(busy)return;setFocusedId(id);setLibraryMode("registered");navigate("library");}
  return <main className={"app-frame"+(fold?" rail-fold":"")}>
  <aside className="app-rail"><div className="rail-brand"><span className="product-mark" aria-hidden="true"><svg viewBox="0 0 28 28" width="24" height="24" fill="none" stroke="currentColor" strokeWidth="1.8"><path d="M4 8h8l2 2h10v12H4z"/><path d="m8 5 6 1 2 2h5"/></svg></span><b className="rail-text">盘点</b><button className="fold-button" onClick={()=>setFold(!fold)} aria-label={fold?"展开导航":"收起导航"} title={fold?"展开导航":"收起导航"}>{fold?"›":"‹"}</button></div>
@@ -140,8 +140,8 @@ function App(){
  {advancedVisited&&<div hidden={tab!=="discovery"}><Discovery ready={ready} ruleRevision={ruleRevision} goLibrary={()=>{setLibraryMode("registered");navigate("library")}}/></div>}
  <div hidden={tab!=="library"}>
  {batchSummary&&<p className="simple-summary" role="status">{batchSummary}</p>}
- <div className="actions simple-library-tabs" aria-label="项目库分类"><button aria-pressed={libraryMode==="unclassified"} onClick={()=>setLibraryMode("unclassified")}>未分类</button><button aria-pressed={libraryMode==="registered"} onClick={()=>setLibraryMode("registered")}>已确认资产</button></div>
- <div hidden={libraryMode!=="unclassified"}><UnclassifiedLibrary ready={ready} visible={tab==="library"&&libraryMode==="unclassified"}/></div>
+ <div className="actions simple-library-tabs" aria-label="项目库分类"><button aria-pressed={libraryMode==="project"} onClick={()=>setLibraryMode("project")}>开发项目（自动）</button><button aria-pressed={libraryMode==="unclassified"} onClick={()=>setLibraryMode("unclassified")}>未分类</button><button aria-pressed={libraryMode==="registered"} onClick={()=>setLibraryMode("registered")}>已确认资产</button></div>
+ <div hidden={libraryMode==="registered"}><UnclassifiedLibrary ready={ready} visible={tab==="library"&&libraryMode!=="registered"} category={libraryMode==="project"?"project":"unclassified"}/></div>
  <div hidden={libraryMode!=="registered"}><LibraryView ready={ready} focusedId={focusedId} visible={tab==="library"&&libraryMode==="registered"}/></div>
  </div>
  <div hidden={tab!=="rules"}><RulePacks ready={ready} visible={tab==="rules"} onChanged={()=>setRuleRevision(v=>v+1)}/></div>

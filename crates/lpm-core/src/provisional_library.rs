@@ -136,9 +136,31 @@ fn persist(data: &Path, observed: &TrustedShallowReport, guard: Option<&std::fs:
     if report["inventory"]["scope_complete"].as_bool().is_none() || !report["coverage"].is_array() {
         return Err(invalid_report());
     }
-    let groups = observed_groups(&report, identity)?;
+    let mut groups = observed_groups(&report, identity)?;
     let text = report.to_string();
     let report_digest = digest(text.as_bytes());
+    // Persist the real automatic decision as versioned evidence in the
+    // existing v10 model. The legacy category remains unclassified until a
+    // distinct manual confirmation model exists. Never turn a candidate into
+    // a formal asset or rewrite an older original report.
+    if let Some(classification)=report.get("automatic_project_classification") {
+        if classification["policy"]!=crate::automatic_python_classification::POLICY{return Err(invalid_report());}
+        let mut by_path=BTreeMap::new();
+        for row in classification["groups"].as_array().ok_or_else(invalid_report)? {
+            let path=required_text(row,"relative_root")?;
+            if !matches!(row["category"].as_str(),Some("project"|"unclassified"))||
+                row["reason"].as_str().is_none()||row["category"]=="project"&&!row["proof"].is_object()||
+                by_path.insert(path,row).is_some(){return Err(invalid_report());}
+        }
+        for g in groups.iter_mut().filter(|g|g.family=="project_names") {
+            let row=by_path.remove(g.relative_root.as_str()).ok_or_else(invalid_report)?;
+            let mut bound=row.clone();
+            bound["policy"]=classification["policy"].clone();
+            bound["basis_report_digest"]=json!(report_digest);
+            g.evidence["automatic_classification"]=bound;
+        }
+        if !by_path.is_empty(){return Err(invalid_report());}
+    }
     if let Some(guard) = guard { migration::verify_path(data, guard)?; }
     let mut c = current_catalog(data, true)?;
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -167,7 +189,7 @@ fn persist(data: &Path, observed: &TrustedShallowReport, guard: Option<&std::fs:
     }
     let mut inserted = 0;
     let mut revisited = 0;
-    for g in &groups {
+    for g in &mut groups {
         // Exact path within one physical observation root and one source
         // family, not a claim that a product persists there. Project and
         // executable-name evidence never become one silently merged entity.
@@ -185,8 +207,20 @@ fn persist(data: &Path, observed: &TrustedShallowReport, guard: Option<&std::fs:
         if added == 1 {
             inserted += 1;
         } else {
-            // Never rewrite classification, original identity or first_seen.
-            // No manual-edit method exists for provisional rows in R17.
+            // A legacy name-only re-observation does not revalidate source
+            // structure. Retain its previous automatic classification with
+            // the original proof-report digest, not falsely as new evidence.
+            // A new normal classified report explicitly replaces only the
+            // automatic observation, never the category/first_seen or formal data.
+            if g.family=="project_names" && g.evidence.get("automatic_classification").is_none() {
+                let text:String=tx.query_row(
+                    "SELECT group_evidence_json FROM provisional_shallow_candidates WHERE provisional_id=?1",
+                    params![provisional_id],|r|r.get(0))?;
+                let old=decode(&text)?;
+                if let Some(proof)=old.get("automatic_classification") {
+                    g.evidence["automatic_classification"]=proof.clone();
+                }
+            }
             let n = tx.execute(
                 "UPDATE provisional_shallow_candidates SET group_evidence_json=?1,last_report_digest=?2,last_seen=?3,last_seen_revision=?4
                  WHERE root_volume_id=?5 AND root_file_id=?6 AND source_family=?7 AND relative_group_path=?8 AND provisional_id=?9",

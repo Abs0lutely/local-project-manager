@@ -26,19 +26,20 @@ function targets(value:Json):Target[]{
  }
  return out;
 }
-type Row={path:string; state:string; saved:boolean; added:number; revisited:number; gaps:number|null};
+type Row={path:string; state:string; saved:boolean; added:number; revisited:number; automatic:number; gaps:number|null};
 function confirmed(value:Json,target:Target):Row{
- if(!obj(value)||!exact(value,["saved","gaps"])||!count(value.gaps)||!obj(value.saved))throw malformed();
+ if(!obj(value)||!(exact(value,["saved","gaps"])||exact(value,["saved","gaps","automatic_project_groups"]))||!count(value.gaps)||!obj(value.saved))throw malformed();
  const s=value.saved;
+ const automatic=value.automatic_project_groups??0;
  if(!exact(s,["report_digest","root_identity","root_path","scope_complete","candidates_observed","inserted","revisited","category","global_revision","formal_assets_registered"])
    ||!digest(s.report_digest)||!obj(s.root_identity)||s.root_identity.volume_id!==target.volume_id||!identity(s.root_identity,s.root_identity)
    ||s.root_path!==target.path||s.scope_complete!==(value.gaps===0)||s.category!=="unclassified"||s.formal_assets_registered!==0
    ||!count(s.global_revision)||s.global_revision===0||!count(s.inserted)||!count(s.revisited)||!count(s.candidates_observed)
-   ||s.inserted+s.revisited!==s.candidates_observed)throw malformed();
- return {path:target.path,state:value.gaps===0?"本次范围已读取":"有 "+value.gaps+" 项读取缺口",saved:true,added:s.inserted,revisited:s.revisited,gaps:value.gaps};
+   ||s.inserted+s.revisited!==s.candidates_observed||!count(automatic)||automatic>s.candidates_observed)throw malformed();
+ return {path:target.path,state:value.gaps===0?"本次范围已读取":"有 "+value.gaps+" 项读取缺口",saved:true,added:s.inserted,revisited:s.revisited,automatic,gaps:value.gaps};
 }
 export function SimpleHome({ready,canStart,status,checking,prepare,recheck,onBusy,onComplete,openLibrary}:{
- ready:boolean;canStart:boolean;status:string;checking:boolean;prepare:()=>Promise<void>;recheck:()=>void;onBusy:(v:boolean)=>void;onComplete:(summary:string)=>void;openLibrary:()=>void
+ ready:boolean;canStart:boolean;status:string;checking:boolean;prepare:()=>Promise<void>;recheck:()=>void;onBusy:(v:boolean)=>void;onComplete:(summary:string,automatic:number)=>void;openLibrary:()=>void
 }){
  const running=useRef(false);
  const [busy,setBusy]=useState(false),[progress,setProgress]=useState(""),[results,setResults]=useState<Row[]>([]);
@@ -51,39 +52,62 @@ export function SimpleHome({ready,canStart,status,checking,prepare,recheck,onBus
    const list=targets(await rpc("scope.simple_begin",{}));
    if(!list.length){setProgress("没有可扫描的可用固定盘。");return;}
    const done:Row[]=[];
-   let inserted=0,revisited=0;
+   let inserted=0,revisited=0,automatic=0;
    for(const target of list){
     setProgress(`正在盘点 ${target.path}（已完成 ${done.length}/${list.length}，发现 ${inserted+revisited} 组）…`);
     let row:Row;
     try{
      if(!target.volume_id)throw new Error("卷身份无法核对。");
      row=confirmed(await rpc("scope.simple_import",{letter:target.letter,volume_id:target.volume_id}),target);
-     inserted+=row.added;revisited+=row.revisited;
+     inserted+=row.added;revisited+=row.revisited;automatic+=row.automatic;
     }catch{
      // Failure/invalid receipt is never counted as persisted.
-     row={path:target.path,state:"未收到保存成功确认，请稍后重试。",saved:false,added:0,revisited:0,gaps:null};
+     row={path:target.path,state:"未收到保存成功确认，请稍后重试。",saved:false,added:0,revisited:0,automatic:0,gaps:null};
     }
     done.push(row);setResults([...done]);
    }
    const saved=done.filter(r=>r.saved).length,partial=done.filter(r=>r.saved&&r.gaps!==0).length;
-   const summary=`盘点结束：保存 ${saved}/${list.length} 盘，新增 ${inserted} 组未分类候选，更新 ${revisited} 组；有读取缺口 ${partial} 盘，未确认保存 ${list.length-saved} 盘。`;
+   const summary=`盘点结束：保存 ${saved}/${list.length} 盘，新增 ${inserted} 组候选，更新 ${revisited} 组；本次结构验证分类为开发项目 ${automatic} 组；有读取缺口 ${partial} 盘，未确认保存 ${list.length-saved} 盘。`;
    setProgress(summary);
-   if(saved)onComplete(summary);
+   if(saved)onComplete(summary,automatic);
   }catch(e){setProgress(message(e));}
   finally{running.current=false;setBusy(false);onBusy(false);}
  }
  return <section className="card simple-home" aria-labelledby="simple-home-heading">
   <h2 id="simple-home-heading">盘点我的软件与项目</h2>
-  <p>一键盘点所有可用固定盘，仅浅查前三层目录内的名称线索。发现的候选自动保存到项目库的「未分类」，不会执行、移动或删除文件。</p>
+  <p>一键盘点所有可用固定盘，先浅查前三层目录名称，再有限核对项目依赖和源码结构。候选自动保存到项目库；有实际可靠结构证明的开发项目自动分类，其余列入「未分类」，不会执行、移动或删除文件。</p>
   {!ready&&<p role="status">{status}</p>}
   <div className="actions"><button type="button" className="primary simple-start" disabled={busy||!canStart} onClick={()=>void start()}>{busy?"正在盘点…":"开始盘点"}</button>
    {ready&&<button disabled={busy} onClick={openLibrary}>打开项目库</button>}
    {!canStart&&!busy&&<button disabled={checking} onClick={recheck}>重新核对</button>}</div>
   {progress&&<p role="status" aria-live="polite">{progress}</p>}
-  {!!results.length&&<ul className="simple-results">{results.map(r=><li key={r.path}><strong>{r.path}</strong>　{r.state}{r.saved?` · 已保存，新增 ${r.added} 组，更新 ${r.revisited} 组`:""}</li>)}</ul>}
+  {!!results.length&&<ul className="simple-results">{results.map(r=><li key={r.path}><strong>{r.path}</strong>　{r.state}{r.saved?` · 已保存，新增 ${r.added} 组，更新 ${r.revisited} 组，自动开发项目 ${r.automatic} 组`:""}</li>)}</ul>}
  </section>;
 }
-type DisplayRow={id:string;name:string;path:string;family:string;members:number};
+type DisplayRow={id:string;name:string;path:string;family:string;members:number;category:"project"|"unclassified";historical:boolean};
+function sameVolumeIdentity(v:unknown,root:Record<string,unknown>):boolean{
+ return obj(v)&&v.volume_id===root.volume_id&&typeof v.file_id==="string"&&!!v.file_id;
+}
+function pythonWitness(v:unknown,root:Record<string,unknown>,limit:number):boolean {
+ return obj(v)&&sameVolumeIdentity(v.identity,root)
+   &&count(v.size)&&v.size>0&&v.size<=limit&&digest(v.sha256);
+}
+function verifiedAutomatic(i:Record<string,unknown>,reports:Map<string,Record<string,unknown>>):{category:"project"|"unclassified";historical:boolean}{
+ const base={category:"unclassified" as const,historical:false};
+ if(i.source_family!=="project_names"||!obj(i.group_evidence)||!obj(i.root_identity))return base;
+ const a=i.group_evidence.automatic_classification;
+ if(!obj(a)||a.policy!=="python_project_structure_v1"||a.category!=="project"||a.reason!=="verified_python_source_structure"||a.relative_root!==i.relative_group_path||!digest(a.basis_report_digest)||!obj(a.proof))return base;
+ const r=reports.get(a.basis_report_digest),p=a.proof;
+ if(!r||!identity(r.root_identity,i.root_identity)||!sameVolumeIdentity(p.directory_identity,i.root_identity)||
+    !sameVolumeIdentity(p.git_directory_identity,i.root_identity)||
+    p.source_text_retained!==false||p.execution_verified!==false||p.git_repository_fully_verified!==false||
+    !obj(p.git_head)||p.git_head.path!==".git/HEAD"||p.git_head.structure!=="head_reference_or_detached"||!pythonWitness(p.git_head.witness,i.root_identity,512)||
+    !obj(p.requirements)||p.requirements.path!=="requirements.txt"||p.requirements.structure!=="direct_dependency_lines"||!pythonWitness(p.requirements.witness,i.root_identity,16384)||
+    !obj(p.source_entry)||typeof p.source_entry.path!=="string"||!["main.py","app.py","server.py","web.py"].includes(p.source_entry.path)||
+    p.source_entry.structure!=="import_and_function_definition"||!pythonWitness(p.source_entry.witness,i.root_identity,65536)||
+    !obj(p.readme)||p.readme.path!=="README.md"||!count(p.readme.size)||p.readme.size===0||!sameVolumeIdentity(p.readme.identity,i.root_identity))return base;
+ return {category:"project",historical:a.basis_report_digest!==i.last_report_digest};
+}
 function relative(v:unknown):v is string{return typeof v==="string"&&(v==="."||v.length>0&&!v.includes("\\")&&!v.includes(":")&&v.split("/").every(p=>p!==""&&p!=="."&&p!==".."));}
 function displayRows(value:Json):DisplayRow[]{
  if(!obj(value)||!exact(value,["items","reports","global_revision"])||!Array.isArray(value.items)||!Array.isArray(value.reports)||!count(value.global_revision))throw malformed();
@@ -102,23 +126,26 @@ function displayRows(value:Json):DisplayRow[]{
   ids.add(i.provisional_id);
   const root=r.root_path as string,rel=i.relative_group_path;
   const path=rel==="."?root:root.replace(/[\\/]$/,"")+"/"+rel;
-  rows.push({id:i.provisional_id,name:rel==="."?root:rel.split("/").at(-1)!,path,family:i.source_family==="project_names"?"项目名称线索":"运行软件名称线索",members:i.group_evidence.observed_members.length});
+  rows.push({id:i.provisional_id,name:rel==="."?root:rel.split("/").at(-1)!,path,family:i.source_family==="project_names"?"项目名称线索":"运行软件名称线索",members:i.group_evidence.observed_members.length,...verifiedAutomatic(i,reports)});
  }
  return rows;
 }
-export function UnclassifiedLibrary({ready,visible}:{ready:boolean;visible:boolean}){
+export function UnclassifiedLibrary({ready,visible,category="unclassified"}:{ready:boolean;visible:boolean;category?:"project"|"unclassified"}){
  const [rows,setRows]=useState<DisplayRow[]>([]),[status,setStatus]=useState(""),[loading,setLoading]=useState(false),[refresh,setRefresh]=useState(0);
  useEffect(()=>{
   if(!ready||!visible)return;
   let active=true;setRows([]);setLoading(true);setStatus("正在读取本地项目库…");
   void rpc("scope.simple_list",{}).then(value=>{
-    const items=displayRows(value);if(active){setRows(items);setStatus(items.length?`已保存 ${items.length} 组未分类候选`:"暂无未分类候选。回首页开始盘点。");}
+    const items=displayRows(value);if(active){setRows(items);setStatus(items.length?`已保存 ${items.length} 组候选，其中开发项目（自动） ${items.filter(i=>i.category==="project").length} 组，未分类 ${items.filter(i=>i.category==="unclassified").length} 组`:"暂无候选。回首页开始盘点。");}
   }).catch(e=>{if(active)setStatus(message(e));}).finally(()=>{if(active)setLoading(false);});
   return()=>{active=false;};
  },[ready,visible,refresh]);
- return <section className="card simple-library" aria-label="未分类项目库"><header><div><h2>未分类</h2><p>已保存的目录名称线索，尚未确认独立身份或归属。不会把候选当成已确认资产。</p></div><button type="button" disabled={!ready||loading} onClick={()=>setRefresh(x=>x+1)}>刷新未分类</button></header>
+ const shown=rows.filter(r=>r.category===category);
+ const project=category==="project",label=project?"开发项目（自动）":"未分类";
+ return <section className="card simple-library" aria-label={label+"项目库"}><header><div><h2>{label}</h2><p>{project?"已验证有限的 Python 源码与依赖结构并自动分类。不是确认独立身份、实际入口、归属或活跃开发状态。":"已保存的候选尚无足够可靠的类别证明，不把名称线索冒充已确认资产。"}</p></div><button type="button" disabled={!ready||loading} onClick={()=>setRefresh(x=>x+1)}>刷新{label}</button></header>
   <p role="status">{ready?status:"先在首页开始盘点，创建本地项目库。"}</p>
-  {!!rows.length&&<div className="simple-table-wrap"><table><thead><tr><th scope="col">名称</th><th scope="col">类别</th><th scope="col">位置</th><th scope="col">识别线索</th></tr></thead>
-  <tbody>{rows.map(r=><tr key={r.id}><td>{r.name}</td><td>未分类</td><td title={r.path}>{r.path}</td><td>{r.family} · {r.members} 条</td></tr>)}</tbody></table></div>}
+  {!loading&&ready&&!!rows.length&&!shown.length&&<p>当前类别暂无候选。</p>}
+  {!!shown.length&&<div className="simple-table-wrap"><table><thead><tr><th scope="col">名称</th><th scope="col">类别</th><th scope="col">位置</th><th scope="col">识别线索</th></tr></thead>
+  <tbody>{shown.map(r=><tr key={r.id}><td>{r.name}</td><td>{label}</td><td title={r.path}>{r.path}</td><td>{project?(r.historical?"上次已验证 Python 结构":"Python 源码与依赖结构已验证"):r.family+" · "+r.members+" 条"}</td></tr>)}</tbody></table></div>}
  </section>;
 }

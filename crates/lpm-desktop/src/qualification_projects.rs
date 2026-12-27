@@ -9,11 +9,18 @@ use std::sync::{Mutex, TryLockError};
 pub struct QualificationProjects {
     session: Mutex<VolumeProjectSession>,
     catalog: Option<QualificationCatalog>,
+    classify_projects: bool,
 }
 
 impl QualificationProjects {
     pub fn with_catalog(catalog: QualificationCatalog) -> Self {
-        Self { session: Mutex::default(), catalog: Some(catalog) }
+        Self { session: Mutex::default(), catalog: Some(catalog), classify_projects:false }
+    }
+
+    /// The ordinary product opts into the new bounded classification. The
+    /// existing qualification entry never calls this constructor.
+    pub fn with_classified_catalog(catalog:QualificationCatalog)->Self{
+        Self{session:Mutex::default(),catalog:Some(catalog),classify_projects:true}
     }
 
     pub fn dispatch(&self, raw: Value) -> Value {
@@ -77,7 +84,11 @@ impl QualificationProjects {
                 data
             }),
             ("scope.provisional_list", None) => self.catalog.as_ref().expect("bound above").list(),
-            ("scope.import_volume_provisional", Some((letter,id))) => session.import_projects(letter,id,self.catalog.as_ref().expect("bound above")),
+            ("scope.import_volume_provisional", Some((letter,id))) => {
+                let catalog=self.catalog.as_ref().expect("bound above");
+                if self.classify_projects {session.import_projects_classified(letter,id,catalog)}
+                else {session.import_projects(letter,id,catalog)}
+            },
             ("scope.preview_volume_projects", Some((letter,id))) => session.preview_projects(letter,id),
             _ => return fault(req.id,-32602,"ERR_VALIDATION","请求字段无效。"),
         };

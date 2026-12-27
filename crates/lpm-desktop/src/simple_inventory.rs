@@ -111,7 +111,7 @@ impl SimpleInventory {
         }
         if bound.is_none() {
             match QualificationCatalog::open(&self.data) {
-                Ok(catalog) => *bound = Some(QualificationProjects::with_catalog(catalog)),
+                Ok(catalog) => *bound = Some(QualificationProjects::with_classified_catalog(catalog)),
                 Err(e) => return fault(req.id, rpc_code(e.code), e.code, &e.message),
             }
         }
@@ -128,8 +128,9 @@ impl SimpleInventory {
             // The full internally trusted report was already saved, with all
             // R18 evidence. Simple UI only needs its exact receipt and gaps.
             let value = &result["result"];
-            let summary =
-                json!({"saved":value["saved"],"gaps":value["report"]["inventory"]["gaps"]});
+            let automatic=value["report"]["automatic_project_classification"]["groups"]
+                .as_array().map_or(0,|groups|groups.iter().filter(|row|row["category"]=="project").count());
+            let summary=json!({"saved":value["saved"],"gaps":value["report"]["inventory"]["gaps"],"automatic_project_groups":automatic});
             result["result"] = summary;
         }
         result
