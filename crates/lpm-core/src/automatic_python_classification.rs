@@ -149,7 +149,7 @@ pub(crate) fn classify(root: &Path, report: &Value, instance: Option<&str>) -> V
                 }
                 Ok(e) => {
                     attempts += 1;
-                    match probe::verify(
+                    match probe::verify_diagnosed(
                         root,
                         &report["inventory"]["root_identity"],
                         instance,
@@ -159,11 +159,11 @@ pub(crate) fn classify(root: &Path, report: &Value, instance: Option<&str>) -> V
                         e.source,
                         e.readme,
                     ) {
-                        Some(proof) => {
+                        Ok(proof) => {
                             json!({"relative_root":path,"category":"project","reason":"verified_python_source_structure","proof":proof})
                         }
-                        None => {
-                            json!({"relative_root":path,"category":"unclassified","reason":"structure_not_verified"})
+                        Err(rejection) => {
+                            json!({"relative_root":path,"category":"unclassified","reason":"structure_not_verified","probe_rejection":rejection.as_json()})
                         }
                     }
                 }
@@ -176,3 +176,6 @@ pub(crate) fn classify(root: &Path, report: &Value, instance: Option<&str>) -> V
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod diagnostic_tests;

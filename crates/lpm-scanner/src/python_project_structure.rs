@@ -399,38 +399,163 @@ fn on_volume(dir: &Dir, root_id: &Value, instance: &str) -> bool {
 fn token(s: &str) -> bool {
     !s.is_empty() && s != "." && s != ".." && !s.contains(['\\', '/', ':', '\0'])
 }
-fn head_witness(dir: &Dir, root_id: &Value) -> Option<(Vec<u8>, Value, Value)> {
-    // Ordinary direct leaf, exactly .git/HEAD: never follow a gitdir: path
-    // or a symbolic branch reference into additional repository files.
-    witnessed(dir, "HEAD", None, HEAD_LIMIT, root_id)
+/// A fixed diagnostic vocabulary: never return the OS error string, path,
+/// source text, dependency token or content excerpt. The decision is still
+/// fail-closed; the detail records only the first failed stage.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RejectStage {
+    Input,
+    RootChain,
+    RootIdentity,
+    RootLocality,
+    RootVolume,
+    Component,
+    DirectoryStamp,
+    GitDirectory,
+    GitStamp,
+    ReadmeMetadata,
+    HeadMetadata,
+    HeadHandle,
+    HeadShape,
+    RequirementsMetadata,
+    RequirementsHandle,
+    RequirementsShape,
+    SourceMetadata,
+    SourceHandle,
+    SourceShape,
+    FinalStamp,
+    FinalRoot,
 }
+impl RejectStage {
+    fn code(self) -> &'static str {
+        use RejectStage::*;
+        match self {
+            Input => "input",
+            RootChain => "root_chain",
+            RootIdentity => "root_identity",
+            RootLocality => "root_locality",
+            RootVolume => "root_volume",
+            Component => "component",
+            DirectoryStamp => "directory_stamp",
+            GitDirectory => "git_directory",
+            GitStamp => "git_stamp",
+            ReadmeMetadata => "readme_metadata",
+            HeadMetadata => "head_metadata",
+            HeadHandle => "head_handle",
+            HeadShape => "head_shape",
+            RequirementsMetadata => "requirements_metadata",
+            RequirementsHandle => "requirements_handle",
+            RequirementsShape => "requirements_shape",
+            SourceMetadata => "source_metadata",
+            SourceHandle => "source_handle",
+            SourceShape => "source_shape",
+            FinalStamp => "final_stamp",
+            FinalRoot => "final_root",
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RejectDetail {
+    UnsupportedInput,
+    PermissionDenied,
+    Missing,
+    UnsafeOrChanged,
+    Io,
+    IdentityMismatch,
+    VolumeMismatch,
+    NonLocal,
+    SizeLimit,
+    ObservedSizeMismatch,
+    LinkCount,
+    InvalidUtf8,
+    ShapeNotRecognized,
+    StampChanged,
+}
+impl RejectDetail {
+    fn code(self) -> &'static str {
+        use RejectDetail::*;
+        match self {
+            UnsupportedInput => "unsupported_input",
+            PermissionDenied => "permission_denied",
+            Missing => "missing",
+            UnsafeOrChanged => "unsafe_or_changed",
+            Io => "io",
+            IdentityMismatch => "identity_mismatch",
+            VolumeMismatch => "volume_mismatch",
+            NonLocal => "non_local",
+            SizeLimit => "size_limit",
+            ObservedSizeMismatch => "observed_size_mismatch",
+            LinkCount => "link_count",
+            InvalidUtf8 => "invalid_utf8",
+            ShapeNotRecognized => "shape_not_recognized",
+            StampChanged => "stamp_changed",
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ProbeRejection {
+    pub stage: RejectStage,
+    pub detail: RejectDetail,
+}
+impl ProbeRejection {
+    fn new(stage: RejectStage, detail: RejectDetail) -> Self {
+        Self { stage, detail }
+    }
+    fn io(stage: RejectStage, e: std::io::Error) -> Self {
+        use std::io::ErrorKind::*;
+        let detail = match e.kind() {
+            PermissionDenied => RejectDetail::PermissionDenied,
+            NotFound => RejectDetail::Missing,
+            InvalidData | InvalidInput => RejectDetail::UnsafeOrChanged,
+            _ => RejectDetail::Io,
+        };
+        Self::new(stage, detail)
+    }
+    pub fn as_json(self) -> Value {
+        json!({"stage":self.stage.code(),"detail":self.detail.code()})
+    }
+}
+type ProbeResult<T> = Result<T, ProbeRejection>;
+
 fn witnessed(
     dir: &Dir,
     name: &str,
     expected_size: Option<u64>,
     limit: usize,
     root_id: &Value,
-) -> Option<(Vec<u8>, Value, Value)> {
-    let stamp = dir.regular_stamp(name).ok()?;
+    metadata: RejectStage,
+    handle: RejectStage,
+) -> ProbeResult<(Vec<u8>, Value, Value)> {
+    let stamp = dir
+        .regular_stamp(name)
+        .map_err(|e| ProbeRejection::io(metadata, e))?;
     let size = stamp["size"]
         .as_u64()
-        .filter(|s| *s > 0 && *s <= limit as u64)?;
-    if stamp["identity"]["volume_id"] != root_id["volume_id"]
-        || expected_size.is_some_and(|s| s != size)
-    {
-        return None;
+        .filter(|s| *s > 0 && *s <= limit as u64)
+        .ok_or_else(|| ProbeRejection::new(metadata, RejectDetail::SizeLimit))?;
+    if stamp["identity"]["volume_id"] != root_id["volume_id"] {
+        return Err(ProbeRejection::new(metadata, RejectDetail::VolumeMismatch));
     }
-    let (bytes, actual, links) = dir.read_witnessed_unique(name, &stamp, limit).ok()?;
-    if actual != stamp || links != 1 {
-        return None;
+    if expected_size.is_some_and(|s| s != size) {
+        return Err(ProbeRejection::new(
+            metadata,
+            RejectDetail::ObservedSizeMismatch,
+        ));
+    }
+    let (bytes, actual, links) = dir
+        .read_witnessed_unique(name, &stamp, limit)
+        .map_err(|e| ProbeRejection::io(handle, e))?;
+    if actual != stamp {
+        return Err(ProbeRejection::new(handle, RejectDetail::StampChanged));
+    }
+    if links != 1 {
+        return Err(ProbeRejection::new(handle, RejectDetail::LinkCount));
     }
     let receipt = json!({"identity":stamp["identity"],"size":size,"sha256":format!("{:x}",Sha256::digest(&bytes))});
-    Some((bytes, receipt, stamp))
+    Ok((bytes, receipt, stamp))
 }
 
-/// Only accepts a directory already observed in the shallow root. Recheck
-/// root identity and the volume instance, bind each ordinary component, match
-/// the observed sizes, verify direct file handles before and after reading.
+/// Retains the original fail-closed Option API without changing its callers.
 pub fn verify(
     root: &Path,
     root_id: &Value,
@@ -441,55 +566,121 @@ pub fn verify(
     entry_size: u64,
     readme_size: u64,
 ) -> Option<Value> {
-    if !matches!(entry, "main.py" | "app.py" | "server.py" | "web.py")
-        || relative == "."
-        || readme_size == 0
+    verify_diagnosed(
+        root,
+        root_id,
+        expected_instance,
+        relative,
+        requirements_size,
+        entry,
+        entry_size,
+        readme_size,
+    )
+    .ok()
+}
+
+/// Same bounded observation as verify; only the fixed failure vocabulary is new.
+pub fn verify_diagnosed(
+    root: &Path,
+    root_id: &Value,
+    expected_instance: Option<&str>,
+    relative: &str,
+    requirements_size: u64,
+    entry: &str,
+    entry_size: u64,
+    readme_size: u64,
+) -> ProbeResult<Value> {
+    use RejectDetail::*;
+    use RejectStage::*;
+    let reject = ProbeRejection::new;
+    if !matches!(entry, "main.py" | "app.py" | "server.py" | "web.py") || relative == "." {
+        return Err(reject(Input, UnsupportedInput));
+    }
+    if readme_size == 0
         || requirements_size == 0
         || requirements_size > REQUIREMENTS_LIMIT as u64
         || entry_size == 0
         || entry_size > ENTRY_LIMIT as u64
     {
-        return None;
+        return Err(reject(Input, SizeLimit));
     }
     let pieces: Vec<_> = relative.split('/').collect();
     if pieces.len() > 3 || pieces.is_empty() || !pieces.iter().all(|p| token(p)) {
-        return None;
+        return Err(reject(Input, UnsupportedInput));
     }
-    let chain = Dir::chain(root).ok()?;
-    let base = chain.last()?;
-    if base.identity().as_ref() != Some(root_id) || !base.simulation_local() {
-        return None;
+    let chain = Dir::chain(root).map_err(|e| ProbeRejection::io(RootChain, e))?;
+    let base = chain
+        .last()
+        .ok_or_else(|| reject(RootChain, UnsafeOrChanged))?;
+    if base.identity().as_ref() != Some(root_id) {
+        return Err(reject(RootIdentity, IdentityMismatch));
     }
-    let instance = base.volume_instance()?;
+    if !base.simulation_local() {
+        return Err(reject(RootLocality, NonLocal));
+    }
+    let instance = base
+        .volume_instance()
+        .ok_or_else(|| reject(RootVolume, VolumeMismatch))?;
     if expected_instance.is_some_and(|s| !instance.eq_ignore_ascii_case(s)) {
-        return None;
+        return Err(reject(RootVolume, VolumeMismatch));
     }
     let mut dirs = Vec::new();
     for piece in pieces {
-        let d = dirs.last().unwrap_or(base).child(piece).ok()?;
+        let d = dirs
+            .last()
+            .unwrap_or(base)
+            .child(piece)
+            .map_err(|e| ProbeRejection::io(Component, e))?;
         if !on_volume(&d, root_id, &instance) {
-            return None;
+            return Err(reject(Component, VolumeMismatch));
         }
         dirs.push(d);
     }
-    let dir = dirs.last()?;
-    let parent_stamp = dir.stable_stamp().ok()?;
-    let git = dir.child(".git").ok()?;
+    let dir = dirs
+        .last()
+        .ok_or_else(|| reject(Component, UnsafeOrChanged))?;
+    let parent_stamp = dir
+        .stable_stamp()
+        .map_err(|e| ProbeRejection::io(DirectoryStamp, e))?;
+    let git = dir
+        .child(".git")
+        .map_err(|e| ProbeRejection::io(GitDirectory, e))?;
     if !on_volume(&git, root_id, &instance) {
-        return None;
+        return Err(reject(GitDirectory, VolumeMismatch));
     }
-    let git_stamp = git.stable_stamp().ok()?;
+    let git_stamp = git
+        .stable_stamp()
+        .map_err(|e| ProbeRejection::io(GitStamp, e))?;
     // README is supporting ordinary-file metadata only, never opened for text.
-    let readme = dir.regular_stamp("README.md").ok()?;
-    if readme["size"].as_u64() != Some(readme_size)
-        || readme["identity"]["volume_id"] != root_id["volume_id"]
-        || dir.resource_stamp("README.md").ok()?["link_count"].as_u64() != Some(1)
-    {
-        return None;
+    let readme = dir
+        .regular_stamp("README.md")
+        .map_err(|e| ProbeRejection::io(ReadmeMetadata, e))?;
+    if readme["size"].as_u64() != Some(readme_size) {
+        return Err(reject(ReadmeMetadata, ObservedSizeMismatch));
     }
-    let (head, head_receipt, head_stamp) = head_witness(&git, root_id)?;
-    if !valid_head(std::str::from_utf8(&head).ok()?) {
-        return None;
+    if readme["identity"]["volume_id"] != root_id["volume_id"] {
+        return Err(reject(ReadmeMetadata, VolumeMismatch));
+    }
+    if dir
+        .resource_stamp("README.md")
+        .map_err(|e| ProbeRejection::io(ReadmeMetadata, e))?["link_count"]
+        .as_u64()
+        != Some(1)
+    {
+        return Err(reject(ReadmeMetadata, LinkCount));
+    }
+    // Ordinary direct leaf, exactly .git/HEAD: never follow a gitdir path or ref.
+    let (head, head_receipt, head_stamp) = witnessed(
+        &git,
+        "HEAD",
+        None,
+        HEAD_LIMIT,
+        root_id,
+        HeadMetadata,
+        HeadHandle,
+    )?;
+    if !valid_head(std::str::from_utf8(&head).map_err(|_| reject(HeadShape, InvalidUtf8))?) {
+        return Err(reject(HeadShape, ShapeNotRecognized));
     }
     let (req, req_receipt, req_stamp) = witnessed(
         dir,
@@ -497,31 +688,50 @@ pub fn verify(
         Some(requirements_size),
         REQUIREMENTS_LIMIT,
         root_id,
+        RequirementsMetadata,
+        RequirementsHandle,
     )?;
-    if !requirements_structure(std::str::from_utf8(&req).ok()?) {
-        return None;
+    if !requirements_structure(
+        std::str::from_utf8(&req).map_err(|_| reject(RequirementsShape, InvalidUtf8))?,
+    ) {
+        return Err(reject(RequirementsShape, ShapeNotRecognized));
     }
-    let (source, source_receipt, source_stamp) =
-        witnessed(dir, entry, Some(entry_size), ENTRY_LIMIT, root_id)?;
-    if !python_structure(std::str::from_utf8(&source).ok()?) {
-        return None;
+    let (source, source_receipt, source_stamp) = witnessed(
+        dir,
+        entry,
+        Some(entry_size),
+        ENTRY_LIMIT,
+        root_id,
+        SourceMetadata,
+        SourceHandle,
+    )?;
+    if !python_structure(
+        std::str::from_utf8(&source).map_err(|_| reject(SourceShape, InvalidUtf8))?,
+    ) {
+        return Err(reject(SourceShape, ShapeNotRecognized));
     }
-    if dir.stable_stamp().ok()? != parent_stamp
-        || git.stable_stamp().ok()? != git_stamp
-        || dir.regular_stamp("README.md").ok()? != readme
-        || git.regular_stamp("HEAD").ok()? != head_stamp
-        || dir.regular_stamp("requirements.txt").ok()? != req_stamp
-        || dir.regular_stamp(entry).ok()? != source_stamp
-        || base.identity().as_ref() != Some(root_id)
-        || !on_volume(base, root_id, &instance)
+    let final_io = |e| ProbeRejection::io(FinalStamp, e);
+    if dir.stable_stamp().map_err(final_io)? != parent_stamp
+        || git.stable_stamp().map_err(final_io)? != git_stamp
+        || dir.regular_stamp("README.md").map_err(final_io)? != readme
+        || git.regular_stamp("HEAD").map_err(final_io)? != head_stamp
+        || dir.regular_stamp("requirements.txt").map_err(final_io)? != req_stamp
+        || dir.regular_stamp(entry).map_err(final_io)? != source_stamp
+    {
+        return Err(reject(FinalStamp, StampChanged));
+    }
+    if base.identity().as_ref() != Some(root_id) {
+        return Err(reject(FinalRoot, IdentityMismatch));
+    }
+    if !on_volume(base, root_id, &instance)
         || !on_volume(dir, root_id, &instance)
         || !on_volume(&git, root_id, &instance)
     {
-        return None;
+        return Err(reject(FinalRoot, VolumeMismatch));
     }
-    Some(json!({
-        "directory_identity":dir.identity()?,
-        "git_directory_identity":git.identity()?,
+    Ok(json!({
+        "directory_identity":dir.identity().ok_or_else(||reject(FinalRoot,IdentityMismatch))?,
+        "git_directory_identity":git.identity().ok_or_else(||reject(FinalRoot,IdentityMismatch))?,
         "git_head":{"path":".git/HEAD","witness":head_receipt,"structure":"head_reference_or_detached"},
         "requirements":{"path":"requirements.txt","witness":req_receipt,"structure":"direct_dependency_lines"},
         "source_entry":{"path":entry,"witness":source_receipt,"structure":"import_and_function_definition"},
@@ -530,5 +740,7 @@ pub fn verify(
     }))
 }
 
+#[cfg(test)]
+mod diagnostic_tests;
 #[cfg(test)]
 mod tests;
