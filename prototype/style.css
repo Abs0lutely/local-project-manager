@@ -136,3 +136,14 @@ h1 { font-size: 35px; max-width: 520px; font-weight: 650; line-height: 1.25; mar
   display: inline-block; width: 13px; height: 15px; margin-inline-end: 8px;
   border: 1px solid var(--accent); border-radius: 3px; vertical-align: -2px; background: var(--accent2);
 }
+
+.category-action { margin-top: 20px; }
+.category-action .library-description { margin: 8px 0; }
+.category-dialog { width: min(420px, calc(100% - 32px)); padding: 20px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--ink); }
+.category-dialog::backdrop { background: #101a2a77; }
+.category-dialog h2 { font-size: 21px; margin: 0; }
+#category-note { color: var(--muted); }
+#category-choice { display: block; width: 100%; margin-top: 6px; padding: 8px 10px; min-height: 40px; font: inherit; border: 1px solid var(--line); border-radius: 8px; color: var(--ink); background: var(--surface); }
+#category-choice:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
+.category-preview { margin: 16px 0; padding: 12px 0; border-block: 1px solid var(--line); overflow-wrap: anywhere; }
+.category-dialog-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }

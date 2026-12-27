@@ -112,7 +112,25 @@
       <dt>位置</dt><dd data-field="location"></dd>
       <dt>大小</dt><dd data-field="size"></dd>
     </dl>
+    <div class="category-action">
+      <button id="correct-category" class="library-nav" type="button">更正分类</button>
+      <p class="library-description">仅修改本次会话的示例分类，刷新后不保留。</p>
+    </div>
   </main>
+  <dialog id="category-dialog" class="category-dialog" aria-labelledby="category-dialog-title" aria-describedby="category-note">
+    <div class="library-heading">
+      <h2 id="category-dialog-title">更正分类</h2>
+      <button id="category-close" class="library-nav" type="button">关闭</button>
+    </div>
+    <p id="category-note">这里只更改本次会话的示例分类，不修改真实文件。</p>
+    <label for="category-choice">新分类</label>
+    <select id="category-choice"></select>
+    <p id="category-preview" class="category-preview" role="status"></p>
+    <div class="category-dialog-actions">
+      <button id="category-cancel" class="library-nav" type="button">取消</button>
+      <button id="category-confirm" class="primary" type="button" disabled>确认更正</button>
+    </div>
+  </dialog>
   <dialog id="completion-dialog" class="completion-dialog" aria-labelledby="completion-title" aria-describedby="completion-note">
     <h2 id="completion-title">模拟盘点完成</h2>
     <p>示例项目已自动登记到内存台账。</p>

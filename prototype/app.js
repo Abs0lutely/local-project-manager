@@ -24,6 +24,11 @@ const projectDetailTitle = document.getElementById("project-detail-title");
 const projectDetailName = document.getElementById("project-detail-name");
 const projectDetailValues = document.querySelectorAll("#project-detail-fields [data-field]");
 const returnToLibrary = document.getElementById("return-library");
+const correctCategory = document.getElementById("correct-category");
+const categoryDialog = document.getElementById("category-dialog");
+const categoryChoice = document.getElementById("category-choice");
+const categoryPreview = document.getElementById("category-preview");
+const categoryConfirm = document.getElementById("category-confirm");
 const categoryFilter = document.getElementById("library-category");
 const defaultCategory = document.getElementById("library-category-default");
 const searchCategory = document.getElementById("library-category-search-all");
@@ -56,10 +61,27 @@ const classifiedCategories = new Set(
 );
 let selectedExampleId = null;
 let forwardExampleId = null;
+let detailExampleId = null;
+const categoryOverrides = new Map();
+
+function originalCategory(item) {
+  return classifiedCategories.has(item.category) ? item.category : "未分类";
+}
+
+function validCategory(category) {
+  return classifiedCategories.has(category) || category === "未分类";
+}
+
+for (const category of [...classifiedCategories, "未分类"]) {
+  const option = document.createElement("option");
+  option.value = category;
+  option.textContent = category;
+  categoryChoice.append(option);
+}
 
 function projectFields(item) {
   return {
-    category: classifiedCategories.has(item.category) ? item.category : "未分类",
+    category: categoryOverrides.get(item.id) ?? originalCategory(item),
     version: item.version ?? "未确认",
     location: item.location ?? "未确认",
     size: item.size ?? "待统计"
@@ -154,15 +176,58 @@ function showProjectDetail(row) {
   if (!item) return;
 
   selectLibraryRow(row);
+  detailExampleId = item.id;
+  renderDetail(item);
+  library.hidden = true;
+  projectDetail.hidden = false;
+  projectDetailTitle.focus();
+}
+
+function renderDetail(item) {
   projectDetailName.textContent = item.name;
   const fields = projectFields(item);
   for (const value of projectDetailValues) {
     value.textContent = fields[value.dataset.field];
   }
-  library.hidden = true;
-  projectDetail.hidden = false;
-  projectDetailTitle.focus();
 }
+
+function updateCategoryPreview() {
+  const item = exampleLedger.get(detailExampleId);
+  const current = item ? projectFields(item).category : "";
+  const next = categoryChoice.value;
+  categoryPreview.textContent = current + " → " + next;
+  categoryConfirm.disabled = !item || !validCategory(next) || next === current;
+}
+
+correctCategory.addEventListener("click", () => {
+  const item = exampleLedger.get(detailExampleId);
+  if (projectDetail.hidden || !item || categoryDialog.open) return;
+  categoryChoice.value = projectFields(item).category;
+  updateCategoryPreview();
+  categoryDialog.showModal();
+  categoryChoice.focus();
+});
+
+categoryChoice.addEventListener("change", updateCategoryPreview);
+document.getElementById("category-cancel").addEventListener("click", () => categoryDialog.close());
+document.getElementById("category-close").addEventListener("click", () => categoryDialog.close());
+categoryConfirm.addEventListener("click", () => {
+  const item = exampleLedger.get(detailExampleId);
+  const next = categoryChoice.value;
+  if (!categoryDialog.open || projectDetail.hidden || !item || !validCategory(next) || next === projectFields(item).category) return;
+
+  if (next === originalCategory(item)) {
+    categoryOverrides.delete(item.id);
+  } else {
+    categoryOverrides.set(item.id, next);
+  }
+  renderDetail(item);
+  renderLibrary();
+  categoryDialog.close();
+});
+categoryDialog.addEventListener("close", () => {
+  if (!projectDetail.hidden) correctCategory.focus();
+});
 
 libraryRows.addEventListener("dblclick", event => {
   const row = event.target.closest("tr[data-example-id]");
@@ -176,7 +241,9 @@ forwardButton.addEventListener("click", () => {
 });
 
 returnToLibrary.addEventListener("click", () => {
+  if (categoryDialog.open) return;
   projectDetail.hidden = true;
+  detailExampleId = null;
   library.hidden = false;
   forwardExampleId = selectedExampleId;
   syncForwardButton();
