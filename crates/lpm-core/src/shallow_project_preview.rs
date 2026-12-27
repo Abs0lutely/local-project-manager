@@ -192,7 +192,11 @@ fn preview_with_witness(root: &Path, expected: Option<(&Value, &str)>, witness: 
     });
     if let Some(files)=archive_collector {
         let (identity,instance)=expected.ok_or_else(||err("ERR_INTERNAL","归档证据缺少可信根。"))?;
-        report["archive_files"]=files.finish(root,identity,instance);
+        let (archives, models) = files.finish(root, identity, instance);
+        report["archive_files"] = archives;
+        if let Some(models) = models {
+            report["model_files"] = models;
+        }
     }
     Ok(report)
 }

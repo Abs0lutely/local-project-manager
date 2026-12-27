@@ -1,4 +1,4 @@
-//! Bounded ZIP and MSI file evidence from the one R4 stream.
+//! Bounded archive and model file evidence from the one R4 stream.
 use pandian_scanner::shallow_inventory::{EntryKind, InventoryEvent};
 use serde_json::{json, Value};
 use std::{
@@ -7,6 +7,15 @@ use std::{
 };
 
 pub(crate) const POLICY: &str = "shallow_zip_container_v1";
+pub(crate) const MODEL_POLICY: &str = "shallow_gguf_model_v1";
+
+pub(crate) fn slot(hint: &str) -> usize {
+    match hint {
+        "msi" => 1,
+        "gguf" => 2,
+        _ => 0,
+    }
+}
 
 pub(crate) fn extension_hint(path: &str) -> Option<&'static str> {
     let name = path.rsplit('/').next()?.to_ascii_lowercase();
@@ -17,6 +26,7 @@ pub(crate) fn extension_hint(path: &str) -> Option<&'static str> {
         (".msixbundle", "msix_bundle_name"),
         (".appxbundle", "appx_bundle_name"),
         (".msi", "msi"),
+        (".gguf", "gguf"),
     ]
     .iter()
     .find_map(|(suffix, kind)| name.ends_with(suffix).then_some(*kind))
@@ -40,7 +50,7 @@ impl Counts {
 #[derive(Default)]
 pub(crate) struct Collector {
     files: Vec<(String, u64, &'static str)>,
-    counts: [Counts; 2],
+    counts: [Counts; 3],
 }
 
 impl Collector {
@@ -54,7 +64,7 @@ impl Collector {
         let Some(hint) = extension_hint(&row.relative_path) else {
             return;
         };
-        let count = &mut self.counts[usize::from(hint == "msi")];
+        let count = &mut self.counts[slot(hint)];
         count.seen += 1;
         if let Some(size) = row.size_bytes {
             self.files.push((row.relative_path.clone(), size, hint));
@@ -63,41 +73,47 @@ impl Collector {
         }
     }
 
-    pub(crate) fn finish(mut self, root: &Path, identity: &Value, instance: &str) -> Value {
+    pub(crate) fn finish(
+        mut self,
+        root: &Path,
+        identity: &Value,
+        instance: &str,
+    ) -> (Value, Option<Value>) {
         self.files.sort_unstable();
         let mut groups = BTreeMap::<String, Value>::new();
         let mut conflicted = BTreeSet::new();
         for (relative, size, hint) in self.files {
-            let msi = hint == "msi";
-            let slot = usize::from(msi);
-            let observe = if msi {
-                pandian_scanner::shallow_zip_format::observe_msi
-            } else {
-                pandian_scanner::shallow_zip_format::observe
+            let index = slot(hint);
+            let observe = match hint {
+                "msi" => pandian_scanner::shallow_zip_format::observe_msi,
+                "gguf" => pandian_scanner::shallow_zip_format::observe_gguf,
+                _ => pandian_scanner::shallow_zip_format::observe,
             };
             let Some(proof) = observe(root, identity, instance, &relative, size) else {
-                self.counts[slot].unverified += 1;
+                self.counts[index].unverified += 1;
                 continue;
             };
             if proof["status"] == "rejected" {
-                self.counts[slot].rejected += 1;
+                self.counts[index].rejected += 1;
                 continue;
             }
             let Some(id) = proof["file_identity"]["file_id"].as_str() else {
-                self.counts[slot].unverified += 1;
+                self.counts[index].unverified += 1;
                 continue;
             };
             if conflicted.contains(id) {
-                self.counts[slot].unverified += 1;
+                self.counts[index].unverified += 1;
                 continue;
             }
             let alias = json!({"relative_path":relative,"name_hint":hint});
             if let Some(row) = groups.get_mut(id) {
                 if row["proof"] != proof {
                     for previous in row["aliases"].as_array().expect("collector array") {
-                        self.counts[usize::from(previous["name_hint"] == "msi")].unverified += 1;
+                        self.counts
+                            [slot(previous["name_hint"].as_str().expect("collector hint"))]
+                        .unverified += 1;
                     }
-                    self.counts[slot].unverified += 1;
+                    self.counts[index].unverified += 1;
                     groups.remove(id);
                     conflicted.insert(id.to_owned());
                 } else {
@@ -113,16 +129,26 @@ impl Collector {
                 );
             }
         }
-        // Preserve the original ZIP counters and policy. MSI counters are
-        // separate, while both formats use the same physical-file items.
+        let (models, archives): (Vec<_>, Vec<_>) = groups
+            .into_values()
+            .partition(|row| row["aliases"][0]["name_hint"] == "gguf");
+        let instance = instance.to_ascii_lowercase();
         let mut report = self.counts[0].summary();
         report["policy"] = json!(POLICY);
         report["root_identity"] = identity.clone();
-        report["volume_instance"] = json!(instance.to_ascii_lowercase());
-        report["items"] = json!(groups.into_values().collect::<Vec<_>>());
+        report["volume_instance"] = json!(instance);
+        report["items"] = json!(archives);
         if self.counts[1].seen != 0 {
             report["msi"] = self.counts[1].summary();
         }
-        report
+        let models = (self.counts[2].seen != 0).then(|| {
+            let mut report = self.counts[2].summary();
+            report["policy"] = json!(MODEL_POLICY);
+            report["root_identity"] = identity.clone();
+            report["volume_instance"] = json!(instance);
+            report["items"] = json!(models);
+            report
+        });
+        (report, models)
     }
 }

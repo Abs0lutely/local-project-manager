@@ -26,11 +26,13 @@ function targets(value:Json):Target[]{
  }
  return out;
 }
-type Row={path:string; state:string; saved:boolean; added:number; revisited:number; automatic:number; installed:number; archive:number; archiveUnverified:number; registryPartial:boolean; positionLimited:boolean; gaps:number|null};
+type Row={path:string; state:string; saved:boolean; added:number; revisited:number; automatic:number; installed:number; archive:number; archiveUnverified:number; model:number; modelUnverified:number; registryPartial:boolean; positionLimited:boolean; gaps:number|null};
 function confirmed(value:Json,target:Target):Row{
  if(!obj(value)||!count(value.gaps)||!obj(value.saved))throw malformed();
- const fields=["saved","gaps",...["automatic_project_groups","automatic_installed_groups","installation_coverage","automatic_archive_files","archive_unverified"].filter(key=>Object.hasOwn(value,key))];
+ const fields=["saved","gaps",...["automatic_project_groups","automatic_installed_groups","installation_coverage","automatic_archive_files","archive_unverified","automatic_model_files","model_unverified"].filter(key=>Object.hasOwn(value,key))];
  if(!exact(value,fields))throw malformed();
+ const model=Object.hasOwn(value,"automatic_model_files")?value.automatic_model_files:0;
+ const modelUnverified=Object.hasOwn(value,"model_unverified")?value.model_unverified:0;
  const s=value.saved;
  const coverage=Object.hasOwn(value,"installation_coverage")?value.installation_coverage:{registry_partial:false,position_limited:false};
  if(!obj(coverage)||!exact(coverage,["registry_partial","position_limited"])||typeof coverage.registry_partial!=="boolean"||typeof coverage.position_limited!=="boolean")throw malformed();
@@ -42,8 +44,8 @@ function confirmed(value:Json,target:Target):Row{
    ||!digest(s.report_digest)||!obj(s.root_identity)||s.root_identity.volume_id!==target.volume_id||!identity(s.root_identity,s.root_identity)
    ||s.root_path!==target.path||s.scope_complete!==(value.gaps===0)||s.category!=="unclassified"||s.formal_assets_registered!==0
    ||!count(s.global_revision)||s.global_revision===0||!count(s.inserted)||!count(s.revisited)||!count(s.candidates_observed)
-   ||s.inserted+s.revisited!==s.candidates_observed||!count(automatic)||!count(installed)||!count(archive)||!count(archiveUnverified)||automatic+installed+archive>s.candidates_observed)throw malformed();
- return {path:target.path,state:value.gaps===0?"本次范围已读取":"有 "+value.gaps+" 项读取缺口",saved:true,added:s.inserted,revisited:s.revisited,automatic,installed,archive,archiveUnverified,registryPartial:coverage.registry_partial,positionLimited:coverage.position_limited,gaps:value.gaps};
+   ||s.inserted+s.revisited!==s.candidates_observed||!count(automatic)||!count(installed)||!count(archive)||!count(archiveUnverified)||!count(model)||!count(modelUnverified)||automatic+installed+archive+model>s.candidates_observed)throw malformed();
+ return {path:target.path,state:value.gaps===0?"本次范围已读取":"有 "+value.gaps+" 项读取缺口",saved:true,added:s.inserted,revisited:s.revisited,automatic,installed,archive,archiveUnverified,model,modelUnverified,registryPartial:coverage.registry_partial,positionLimited:coverage.position_limited,gaps:value.gaps};
 }
 export function SimpleHome({ready,canStart,status,checking,prepare,recheck,onBusy,onComplete,openLibrary}:{
  ready:boolean;canStart:boolean;status:string;checking:boolean;prepare:()=>Promise<void>;recheck:()=>void;onBusy:(v:boolean)=>void;onComplete:(summary:string,automatic:number,installed:number)=>void;openLibrary:()=>void
@@ -59,24 +61,24 @@ export function SimpleHome({ready,canStart,status,checking,prepare,recheck,onBus
    const list=targets(await rpc("scope.simple_begin",{}));
    if(!list.length){setProgress("没有可扫描的可用固定盘。");return;}
    const done:Row[]=[];
-   let inserted=0,revisited=0,automatic=0,installed=0,archive=0,archiveUnknown=0;
+   let inserted=0,revisited=0,automatic=0,installed=0,archive=0,archiveUnknown=0,models=0,modelsUnknown=0;
    for(const target of list){
     setProgress(`正在盘点 ${target.path}（已完成 ${done.length}/${list.length}，发现 ${inserted+revisited} 组）…`);
     let row:Row;
     try{
      if(!target.volume_id)throw new Error("卷身份无法核对。");
      row=confirmed(await rpc("scope.simple_import",{letter:target.letter,volume_id:target.volume_id}),target);
-     inserted+=row.added;revisited+=row.revisited;automatic+=row.automatic;installed+=row.installed;archive+=row.archive;archiveUnknown+=row.archiveUnverified;
+     inserted+=row.added;revisited+=row.revisited;automatic+=row.automatic;installed+=row.installed;archive+=row.archive;archiveUnknown+=row.archiveUnverified;models+=row.model;modelsUnknown+=row.modelUnverified;
     }catch{
      // Failure/invalid receipt is never counted as persisted.
-     row={path:target.path,state:"未收到保存成功确认，请稍后重试。",saved:false,added:0,revisited:0,automatic:0,installed:0,archive:0,archiveUnverified:0,registryPartial:false,positionLimited:false,gaps:null};
+     row={path:target.path,state:"未收到保存成功确认，请稍后重试。",saved:false,added:0,revisited:0,automatic:0,installed:0,archive:0,archiveUnverified:0,model:0,modelUnverified:0,registryPartial:false,positionLimited:false,gaps:null};
     }
     done.push(row);setResults([...done]);
    }
    const saved=done.filter(r=>r.saved).length,partial=done.filter(r=>r.saved&&r.gaps!==0).length;
    const registryPartial=done.some(r=>r.saved&&r.registryPartial),positionLimited=done.some(r=>r.saved&&r.positionLimited);
    const coverageNote=(registryPartial?" 部分安装登记无法读取；已核实的条目仍已保存。":"")+(positionLimited?" 部分安装位置未能核对。":"")+" 安装登记只匹配本次范围；没有匹配不代表未安装。";
-   const summary=`盘点结束：保存 ${saved}/${list.length} 盘，新增 ${inserted} 组候选，更新 ${revisited} 组；本次自动分类为开发项目 ${automatic} 组、安装登记匹配 ${installed} 组（含配套组件），已核安装包及归档 ${archive} 个（另有 ${archiveUnknown} 个待核或身份未确认；有可靠身份的待核文件可在未分类查看）；有读取缺口 ${partial} 盘，未确认保存 ${list.length-saved} 盘。${coverageNote}`;
+   const summary=`盘点结束：保存 ${saved}/${list.length} 盘，新增 ${inserted} 组候选，更新 ${revisited} 组；本次自动分类为开发项目 ${automatic} 组、安装登记匹配 ${installed} 组（含配套组件），已核安装包及归档 ${archive} 个（另有 ${archiveUnknown} 个待核或身份未确认；有可靠身份的待核文件可在未分类查看），已核 AI 模型 ${models} 个（${modelsUnknown} 个待核或身份未确认）；有读取缺口 ${partial} 盘，未确认保存 ${list.length-saved} 盘。${coverageNote}`;
    setProgress(summary);
    if(saved)onComplete(summary,automatic,installed);
   }catch(e){setProgress(message(e));}
@@ -93,8 +95,8 @@ export function SimpleHome({ready,canStart,status,checking,prepare,recheck,onBus
   {!!results.length&&<ul className="simple-results">{results.map(r=><li key={r.path}><strong>{r.path}</strong>　{r.state}{r.saved?` · 已保存，新增 ${r.added} 组，更新 ${r.revisited} 组，自动开发项目 ${r.automatic} 组，安装登记匹配 ${r.installed} 组（含配套组件），归档 ${r.archive} 个（待核或身份未确认 ${r.archiveUnverified} 个）`:""}</li>)}</ul>}
  </section>;
 }
-type Category="project"|"installed"|"component"|"unclassified"|"archive";
-type DisplayRow={id:string;name:string;path:string;family:string;members:number;category:Category;historical:boolean;installedBasis?:string;componentReason?:string;componentSource?:string;archiveBasis?:string};
+type Category="project"|"installed"|"component"|"unclassified"|"archive"|"model";
+type DisplayRow={id:string;name:string;path:string;family:string;members:number;category:Category;historical:boolean;installedBasis?:string;componentReason?:string;componentSource?:string;archiveBasis?:string;aliasPaths?:string[]};
 function sameVolumeIdentity(v:unknown,root:Record<string,unknown>):boolean{
  return obj(v)&&v.volume_id===root.volume_id&&typeof v.file_id==="string"&&!!v.file_id;
 }
@@ -153,21 +155,29 @@ function displayRows(value:Json):DisplayRow[]{
  }
  const ids=new Set<string>(),rows:DisplayRow[]=[];
  for(const i of value.items){
-  if(obj(i)&&i.source_family==="archive_files"){
+  if(obj(i)&&(i.source_family==="archive_files"||i.source_family==="model_files")){
+   const model=i.source_family==="model_files";
    const r=typeof i.last_report_digest==="string"?reports.get(i.last_report_digest):undefined;
    const e=i.file_evidence,p=obj(e)?e.proof:undefined;
    const zip=obj(p)&&p.status==="verified"&&p.format==="zip"&&p.reason==="zip_header_and_directory_bounds_v1";
    const msi=obj(p)&&p.status==="verified"&&p.format==="msi"&&p.reason==="msi_installer_database_structure_v1";
-   const verified=zip||msi;
+   const gguf=obj(p)&&p.status==="verified"&&p.format==="gguf"&&p.reason==="gguf_model_structure_v1";
+   const verified=model?gguf:zip||msi;
    const pending=obj(p)&&p.status==="pending"&&p.format==="unknown"&&
-    ["content_unavailable","zip_structure_unconfirmed","zip_structure_unsupported","msi_database_unconfirmed","msi_metadata_budget"].some(reason=>reason===p.reason);
-   if(!digest(i.provisional_id)||ids.has(i.provisional_id)||!((verified&&i.category==="archive")||(pending&&i.category==="unclassified"))||!relative(i.relative_file_path)||i.relative_file_path==="."||
+        (p.reason==="content_unavailable"||(model
+     ?["gguf_structure_unconfirmed","gguf_structure_unsupported","gguf_metadata_budget"]
+     :["zip_structure_unconfirmed","zip_structure_unsupported","msi_database_unconfirmed","msi_metadata_budget"]
+    ).some(reason=>reason===p.reason));
+   if(!digest(i.provisional_id)||ids.has(i.provisional_id)||!((verified&&i.category===(model?"model":"archive"))||(pending&&i.category==="unclassified"))||!relative(i.relative_file_path)||i.relative_file_path==="."||
       !r||!identity(r.root_identity,i.root_identity)||!obj(e)||e.relative_path!==i.relative_file_path||!obj(p)||!count(p.size_bytes)||!obj(i.root_identity)||!sameVolumeIdentity(p.file_identity,i.root_identity)||
       p.payload_verified!==false||p.installer_verified!==false||!Array.isArray(e.aliases)||!e.aliases.length)throw malformed();
    ids.add(i.provisional_id);
    const path=(r.root_path as string).replace(/[\\/]$/,"")+"/"+i.relative_file_path;
-   rows.push({id:i.provisional_id,name:i.relative_file_path.split("/").at(-1)!,path,family:"归档文件",members:e.aliases.length,category:verified?"archive":"unclassified",historical:false,
-       archiveBasis:`${msi?"Windows MSI 安装包数据库结构":zip?"ZIP 容器结构线索":p.reason==="content_unavailable"?"文件内容无法读取，格式待核":p.reason==="msi_metadata_budget"?"MSI 元数据超出本次核对限额，格式待核":p.reason==="msi_database_unconfirmed"?"MSI 安装数据库未能核实，格式待核":p.reason==="zip_structure_unsupported"?"超出本次支持范围，格式待核":"ZIP 结构未能核实，格式待核"} · ${p.size_bytes.toLocaleString("zh-CN")} 字节 · ${msi?"载荷、可信度与可安装性未验证":"内容、用途与是否安装器未确认"}`});
+   rows.push({id:i.provisional_id,name:i.relative_file_path.split("/").at(-1)!,path,family:model?"GGUF 模型文件":"归档文件",members:e.aliases.length,category:verified?(model?"model":"archive"):"unclassified",historical:false,
+       aliasPaths:model?e.aliases.flatMap(alias=>obj(alias)&&relative(alias.relative_path)?[alias.relative_path]:[]):undefined,
+       archiveBasis:model
+        ?`${gguf?"GGUF 模型结构线索":p.reason==="content_unavailable"?"文件内容无法读取":p.reason==="gguf_metadata_budget"?"GGUF 元数据超出核对限额":p.reason==="gguf_structure_unsupported"?"此 GGUF 结构超出本次支持范围":"GGUF 模型结构未能核实"} · ${p.size_bytes.toLocaleString("zh-CN")} 字节`
+        :`${msi?"Windows MSI 安装包数据库结构":zip?"ZIP 容器结构线索":p.reason==="content_unavailable"?"文件内容无法读取，格式待核":p.reason==="msi_metadata_budget"?"MSI 元数据超出本次核对限额，格式待核":p.reason==="msi_database_unconfirmed"?"MSI 安装数据库未能核实，格式待核":p.reason==="zip_structure_unsupported"?"超出本次支持范围，格式待核":"ZIP 结构未能核实，格式待核"} · ${p.size_bytes.toLocaleString("zh-CN")} 字节 · ${msi?"载荷、可信度与可安装性未验证":"内容、用途与是否安装器未确认"}`});
    continue;
   }
   if(!obj(i)||!digest(i.provisional_id)||ids.has(i.provisional_id)||!digest(i.last_report_digest)||i.category!=="unclassified"||!relative(i.relative_group_path)
@@ -184,19 +194,24 @@ function displayRows(value:Json):DisplayRow[]{
 }
 export function UnclassifiedLibrary({ready,visible,category="unclassified"}:{ready:boolean;visible:boolean;category?:Category}){
  const [rows,setRows]=useState<DisplayRow[]>([]),[status,setStatus]=useState(""),[loading,setLoading]=useState(false),[refresh,setRefresh]=useState(0);
+ const [modelSearch,setModelSearch]=useState("");
  useEffect(()=>{
   if(!ready||!visible)return;
   let active=true;setRows([]);setLoading(true);setStatus("正在读取本地项目库…");
   void rpc("scope.simple_list",{}).then(value=>{
-    const items=displayRows(value);if(active){setRows(items);setStatus(items.length?`已保存 ${items.length} 组候选，其中开发项目（自动） ${items.filter(i=>i.category==="project").length} 组，已安装软件（自动） ${items.filter(i=>i.category==="installed").length} 组，配套组件（自动） ${items.filter(i=>i.category==="component").length} 组，安装包及归档 ${items.filter(i=>i.category==="archive").length} 个，未分类 ${items.filter(i=>i.category==="unclassified").length} 组`:"暂无候选。回首页开始盘点。");}
+    const items=displayRows(value);if(active){setRows(items);setStatus(items.length?`已保存 ${items.length} 组候选，其中开发项目（自动） ${items.filter(i=>i.category==="project").length} 组，已安装软件（自动） ${items.filter(i=>i.category==="installed").length} 组，配套组件（自动） ${items.filter(i=>i.category==="component").length} 组，安装包及归档 ${items.filter(i=>i.category==="archive").length} 个，AI 模型 ${items.filter(i=>i.category==="model").length} 个，未分类 ${items.filter(i=>i.category==="unclassified").length} 组`:"暂无候选。回首页开始盘点。");}
   }).catch(e=>{if(active)setStatus(message(e));}).finally(()=>{if(active)setLoading(false);});
   return()=>{active=false;};
  },[ready,visible,refresh]);
- const shown=rows.filter(r=>r.category===category);
- const project=category==="project",installed=category==="installed",component=category==="component",archive=category==="archive",label=project?"开发项目（自动）":installed?"已安装软件（自动）":component?"配套组件（自动）":archive?"安装包及归档":"未分类";
- return <section className="card simple-library" aria-label={label+"项目库"}><header><div><h2>{label}</h2><p>{project?"已验证有限的 Python 源码与依赖结构并自动分类。不是确认独立身份、实际入口、归属或活跃开发状态。":installed?"目录已与安装注册位置核对，已识别的配套组件另列。未确认独立身份、软件归属或启动入口，仅匹配本次盘点范围；没有匹配不代表未安装，目录列表也不代表完整安装清单。":component?"依据已核对的安装登记与明确的产品角色规则归入配套组件。未确认它专属于哪个软件，也不代表可独立启动。":archive?"根据普通文件的 ZIP 容器或 Windows MSI 安装数据库结构分类。载荷、可信度和可安装性未验证。":"已保存的候选尚无足够可靠的类别证明，不把名称线索冒充已确认资产。"}</p></div><button type="button" disabled={!ready||loading} onClick={()=>setRefresh(x=>x+1)}>刷新{label}</button></header>
+ const query=modelSearch.trim().toLowerCase();
+ const shown=rows.filter(r=>r.category===category&&(category!=="model"||!query||
+    [r.name,r.path,"GGUF",...(r.aliasPaths??[])].some(text=>text.toLowerCase().includes(query))));
+ const project=category==="project",installed=category==="installed",component=category==="component",archive=category==="archive",model=category==="model";
+ const label=project?"开发项目（自动）":installed?"已安装软件（自动）":component?"配套组件（自动）":archive?"安装包及归档":model?"AI 模型":"未分类";
+ return <section className="card simple-library" aria-label={label+"项目库"}><header><div><h2>{label}</h2><p>{project?"已验证有限的 Python 源码与依赖结构并自动分类。不是确认独立身份、实际入口、归属或活跃开发状态。":installed?"目录已与安装注册位置核对，已识别的配套组件另列。未确认独立身份、软件归属或启动入口，仅匹配本次盘点范围；没有匹配不代表未安装，目录列表也不代表完整安装清单。":component?"依据已核对的安装登记与明确的产品角色规则归入配套组件。未确认它专属于哪个软件，也不代表可独立启动。":archive?"根据普通文件的 ZIP 容器或 Windows MSI 安装数据库结构分类。载荷、可信度和可安装性未验证。":model?"已核对的 GGUF 模型文件。权重读取和运行验证不在此项范围。":"已保存的候选尚无足够可靠的类别证明，不把名称线索冒充已确认资产。"}</p></div><button type="button" disabled={!ready||loading} onClick={()=>setRefresh(x=>x+1)}>刷新{label}</button></header>
   <p role="status">{ready?status:"先在首页开始盘点，创建本地项目库。"}</p>
-  {!loading&&ready&&!!rows.length&&!shown.length&&<p>当前类别暂无候选。</p>}
+  {model&&<label>搜索 AI 模型 <input type="search" value={modelSearch} onChange={event=>setModelSearch(event.target.value)} placeholder="按名称、位置或格式" /></label>}
+  {!loading&&ready&&!!rows.length&&!shown.length&&<p>{model&&query?"没有匹配的 AI 模型。":"当前类别暂无候选。"}</p>}
   {!!shown.length&&<div className="simple-table-wrap"><table><thead><tr><th scope="col">名称</th><th scope="col">类别</th><th scope="col">位置</th><th scope="col">识别线索</th></tr></thead>
   <tbody>{shown.map(r=><tr key={r.id}><td>{r.name}</td><td>{label}</td><td title={r.path}>{r.path}</td><td>{r.archiveBasis??(project?(r.historical?"上次已验证 Python 结构":"Python 源码与依赖结构已验证"):(installed||component)?((r.historical?"上次核对":"本次核对")+"安装注册位置 · "+r.installedBasis+(component?" · "+r.componentReason+" · 规则来源："+r.componentSource:"")):r.family+" · "+r.members+" 条")}</td></tr>)}</tbody></table></div>}
  </section>;

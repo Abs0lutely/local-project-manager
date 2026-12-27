@@ -8,19 +8,29 @@ fn valid_relative(s:&str)->bool{
     !s.is_empty()&&!s.contains(['\\',':','\0'])&&s.split('/').all(|p|!p.is_empty()&&p!="."&&p!="..")
 }
 pub(super) fn validated(report:&Value,root:&Value)->R<Option<(String,Vec<Value>)>>{
-    let Some(files)=report.get("archive_files")else{return Ok(None)};
+    let models=report.get("model_files");
+    let Some(files)=report.get("archive_files")else{
+        return if models.is_some() { Err(invalid_report()) } else { Ok(None) };
+    };
     let instance=required_text(files,"volume_instance")?;
     let items=files["items"].as_array().ok_or_else(invalid_report)?;
     if files["policy"]!=crate::shallow_archive_files::POLICY||files["root_identity"]!=*root||
         ["name_candidates","withheld","unverified","rejected"].iter().any(|key|files[*key].as_u64().is_none()){return Err(invalid_report())}
+    let model_items= match models {
+        Some(model) if model["policy"]==crate::shallow_archive_files::MODEL_POLICY
+            && model["root_identity"]==*root && model["volume_instance"]==instance =>
+                model["items"].as_array().ok_or_else(invalid_report)?.as_slice(),
+        Some(_) => return Err(invalid_report()),
+        None => &[],
+    };
     let mut identities=BTreeSet::new();
-    let mut paths=BTreeSet::new();let mut aliases_seen=[0u64;2];
-    for item in items{
+    let mut paths=BTreeSet::new();let mut aliases_seen=[0u64;3];
+    for (item,model) in items.iter().map(|item|(item,false)).chain(model_items.iter().map(|item|(item,true))){
         let path=required_text(item,"relative_path")?;
         let proof=&item["proof"];
         let id=required_text(&proof["file_identity"],"file_id")?;
         let aliases=item["aliases"].as_array().ok_or_else(invalid_report)?;
-        if !identities.insert(id)||proof["file_identity"]["volume_id"]!=root["volume_id"]||id==root["file_id"]||
+        if (family(item)=="model_files")!=model||!identities.insert(id)||proof["file_identity"]["volume_id"]!=root["volume_id"]||id==root["file_id"]||
             !valid_format(proof)||
             proof["metadata_stamp"]["identity"]!=proof["file_identity"]||proof["metadata_stamp"]["size"]!=proof["size_bytes"]||
             proof["size_bytes"].as_u64().is_none()||
@@ -29,13 +39,20 @@ pub(super) fn validated(report:&Value,root:&Value)->R<Option<(String,Vec<Value>)
         for alias in aliases{
             let rel=required_text(alias,"relative_path")?;
             if !valid_relative(rel)||!paths.insert(rel)||crate::shallow_archive_files::extension_hint(rel).is_none_or(|h|alias["name_hint"]!=h){return Err(invalid_report())}
-            let msi = alias["name_hint"] == "msi";
-            if proof["status"]=="verified" && (proof["format"]=="msi")!=msi {return Err(invalid_report())}
-            if proof["status"]=="pending" && proof["reason"]!="content_unavailable" &&
-                (matches!(proof["reason"].as_str(),Some("msi_database_unconfirmed"|"msi_metadata_budget")))!=msi {
+            let slot = crate::shallow_archive_files::slot(alias["name_hint"].as_str().expect("validated hint"));
+            if proof["status"]=="verified" &&
+                crate::shallow_archive_files::slot(proof["format"].as_str().expect("validated format"))!=slot {
                 return Err(invalid_report());
             }
-            aliases_seen[usize::from(msi)]+=1;
+            if proof["status"]=="pending" && proof["reason"]!="content_unavailable" {
+                let expected = match proof["reason"].as_str(){
+                    Some("msi_database_unconfirmed"|"msi_metadata_budget")=>1,
+                    Some("gguf_structure_unconfirmed"|"gguf_structure_unsupported"|"gguf_metadata_budget")=>2,
+                    _=>0,
+                };
+                if slot!=expected {return Err(invalid_report())}
+            }
+            aliases_seen[slot]+=1;
         }
     }
     let observed_aliases = |counts:&Value| {
@@ -45,8 +62,9 @@ pub(super) fn validated(report:&Value,root:&Value)->R<Option<(String,Vec<Value>)
             .checked_sub(counts["rejected"].as_u64()?)
     };
     if Some(aliases_seen[0])!=observed_aliases(files)||
-        files.get("msi").map_or(Some(0),observed_aliases)!=Some(aliases_seen[1]) {return Err(invalid_report())}
-    Ok(Some((instance.to_owned(),items.clone())))
+        files.get("msi").map_or(Some(0),observed_aliases)!=Some(aliases_seen[1])||
+        models.map_or(Some(0),observed_aliases)!=Some(aliases_seen[2]) {return Err(invalid_report())}
+    Ok(Some((instance.to_owned(),items.iter().chain(model_items).cloned().collect())))
 }
 fn valid_format(proof:&Value)->bool{
     match proof["status"].as_str(){
@@ -54,16 +72,23 @@ fn valid_format(proof:&Value)->bool{
             let cap = match (proof["format"].as_str(),proof["reason"].as_str()){
                 (Some("zip"),Some("zip_header_and_directory_bounds_v1"))=>4168,
                 (Some("msi"),Some("msi_installer_database_structure_v1"))=>pandian_scanner::shallow_msi_format::MAX_BYTES_CHECKED,
+                (Some("gguf"),Some("gguf_model_structure_v1"))=>pandian_scanner::shallow_gguf_format::MAX_BYTES_CHECKED,
                 _=>return false,
             };
             proof["bytes_checked"].as_u64().is_some_and(|n|n>0&&n<=cap)
         },
         Some("pending")=>proof["format"]=="unknown"&&proof["bytes_checked"].is_null()&&
-            matches!(proof["reason"].as_str(),Some("content_unavailable"|"zip_structure_unconfirmed"|"zip_structure_unsupported"|"msi_database_unconfirmed"|"msi_metadata_budget")),
+            matches!(proof["reason"].as_str(),Some("content_unavailable"|"zip_structure_unconfirmed"|"zip_structure_unsupported"|"msi_database_unconfirmed"|"msi_metadata_budget"|"gguf_structure_unconfirmed"|"gguf_structure_unsupported"|"gguf_metadata_budget")),
         _=>false
     }
 }
+fn family(item:&Value)->&'static str{
+    if item["aliases"][0]["name_hint"]=="gguf"{"model_files"}else{"archive_files"}
+}
+
 fn stable_id(volume:&str,root_file:&str,instance:&str,file_id:&str)->String{
+    // Keep the v11 physical ID key domain for both families. A change of file
+    // evidence updates one physical row, preserving its first seen and history.
     digest(json!([volume,root_file,instance,"archive_files",file_id]).to_string().as_bytes())
 }
 pub(super) fn persist(tx:&Transaction<'_>,root:&Value,records:&Option<(String,Vec<Value>)>,report_digest:&str,seen:&str,revision:i64)->R<(usize,usize)>{
@@ -78,14 +103,14 @@ pub(super) fn persist(tx:&Transaction<'_>,root:&Value,records:&Option<(String,Ve
         let raw=item.to_string();
         let n=tx.execute("INSERT INTO provisional_shallow_file_candidates(
             provisional_id,root_volume_id,root_file_id,volume_instance,file_id,source_family,relative_file_path,file_evidence_json,last_report_digest,first_seen,last_seen,last_seen_revision)
-            VALUES(?1,?2,?3,?4,?5,'archive_files',?6,?7,?8,?9,?9,?10)
-            ON CONFLICT(root_volume_id,root_file_id,volume_instance,file_id,source_family) DO NOTHING",
-            params![id,volume,root_file,instance,file_id,path,raw,report_digest,seen,revision])?;
+            VALUES(?1,?2,?3,?4,?5,?11,?6,?7,?8,?9,?9,?10)
+            ON CONFLICT(provisional_id) DO NOTHING",
+            params![id,volume,root_file,instance,file_id,path,raw,report_digest,seen,revision,family(item)])?;
         if n==1{inserted+=1}
         else {
-            let updated=tx.execute("UPDATE provisional_shallow_file_candidates SET relative_file_path=?1,file_evidence_json=?2,last_report_digest=?3,last_seen=?4,last_seen_revision=?5
-                WHERE provisional_id=?6 AND root_volume_id=?7 AND root_file_id=?8 AND volume_instance=?9 AND file_id=?10 AND source_family='archive_files'",
-                params![path,raw,report_digest,seen,revision,id,volume,root_file,instance,file_id])?;
+            let updated=tx.execute("UPDATE provisional_shallow_file_candidates SET relative_file_path=?1,file_evidence_json=?2,last_report_digest=?3,last_seen=?4,last_seen_revision=?5,source_family=?11
+                WHERE provisional_id=?6 AND root_volume_id=?7 AND root_file_id=?8 AND volume_instance=?9 AND file_id=?10 AND source_family IN ('archive_files','model_files')",
+                params![path,raw,report_digest,seen,revision,id,volume,root_file,instance,file_id,family(item)])?;
             if updated!=1{return Err(invalid_report())}
             revisited+=1;
         }
@@ -103,8 +128,8 @@ pub(super) fn collect_basis(out:&mut Basis,key:&str,text:&str,report:&Value,root
     Ok(())
 }
 pub(super) fn list(tx:&Transaction<'_>,basis:&Basis)->R<Vec<Value>>{
-    let mut q=tx.prepare("SELECT provisional_id,root_volume_id,root_file_id,volume_instance,file_id,relative_file_path,file_evidence_json,last_report_digest,first_seen,last_seen,last_seen_revision
-        FROM provisional_shallow_file_candidates WHERE source_family='archive_files' ORDER BY root_volume_id,root_file_id,relative_file_path,provisional_id")?;
+    let mut q=tx.prepare("SELECT provisional_id,root_volume_id,root_file_id,volume_instance,file_id,relative_file_path,file_evidence_json,last_report_digest,first_seen,last_seen,last_seen_revision,source_family
+        FROM provisional_shallow_file_candidates WHERE source_family IN ('archive_files','model_files') ORDER BY root_volume_id,root_file_id,relative_file_path,provisional_id")?;
     let mut rows=q.query([])?;let mut result=Vec::new();
     while let Some(r)=rows.next()?{
         let id:String=r.get(0)?;let volume:String=r.get(1)?;let root_file:String=r.get(2)?;
@@ -112,10 +137,13 @@ pub(super) fn list(tx:&Transaction<'_>,basis:&Basis)->R<Vec<Value>>{
         let evidence=super::decode(&r.get::<_,String>(6)?)?;
         let root=json!({"volume_id":volume,"file_id":root_file});
         let (expected_root,expected_instance,expected)=basis.get(&(key.clone(),file_id.clone())).ok_or_else(invalid_report)?;
-        if *expected_root!=root||expected_instance!=&instance||expected!=&evidence||evidence["relative_path"]!=path||
+        let stored_family:String=r.get(11)?;
+        if stored_family!=family(&evidence)||*expected_root!=root||expected_instance!=&instance||expected!=&evidence||evidence["relative_path"]!=path||
            stable_id(&volume,&root_file,&instance,&file_id)!=id{return Err(invalid_report())}
-        result.push(json!({"provisional_id":id,"root_identity":root,"source_family":"archive_files",
-            "relative_file_path":path,"category":if evidence["proof"]["status"]=="verified"{"archive"}else{"unclassified"},"file_evidence":evidence,"last_report_digest":key,
+        result.push(json!({"provisional_id":id,"root_identity":root,"source_family":stored_family,
+            "relative_file_path":path,"category":if evidence["proof"]["status"]=="verified"{
+                if stored_family=="model_files"{"model"}else{"archive"}
+            }else{"unclassified"},"file_evidence":evidence,"last_report_digest":key,
             "first_seen":r.get::<_,String>(8)?,"last_seen":r.get::<_,String>(9)?,"last_seen_revision":r.get::<_,i64>(10)?}));
     }
     Ok(result)
@@ -249,3 +277,6 @@ mod tests{
 
 #[cfg(all(test, target_os = "linux"))]
 mod msi_tests;
+
+#[cfg(all(test, target_os = "linux"))]
+mod model_tests;

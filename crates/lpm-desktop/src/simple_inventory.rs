@@ -140,9 +140,17 @@ impl SimpleInventory {
             let archive=&value["report"]["archive_files"];
             let archive_count=archive["items"].as_array().map_or(0,|items|items.iter().filter(|i|i["proof"]["status"]=="verified").count());
             let archive_unverified=archive["unverified"].as_u64().unwrap_or(0)+archive["withheld"].as_u64().unwrap_or(0)+archive["msi"]["unverified"].as_u64().unwrap_or(0)+archive["msi"]["withheld"].as_u64().unwrap_or(0)+archive["items"].as_array().map_or(0,|items|items.iter().filter(|i|i["proof"]["status"]=="pending").count() as u64);
-            let summary=json!({"saved":value["saved"],"gaps":value["report"]["inventory"]["gaps"],"automatic_archive_files":archive_count,"archive_unverified":archive_unverified,
+            let mut summary=json!({"saved":value["saved"],"gaps":value["report"]["inventory"]["gaps"],"automatic_archive_files":archive_count,"archive_unverified":archive_unverified,
                 "automatic_project_groups":automatic,"automatic_installed_groups":installed,
                 "installation_coverage":{"registry_partial":registry_partial,"position_limited":position_limited}});
+            if let Some(models)=value["report"].get("model_files") {
+                if let Some(items)=models["items"].as_array() {
+                    summary["automatic_model_files"]=json!(items.iter().filter(|row|row["proof"]["status"]=="verified").count());
+                    summary["model_unverified"]=json!(models["unverified"].as_u64().unwrap_or(0)
+                        +models["withheld"].as_u64().unwrap_or(0)
+                        +items.iter().filter(|row|row["proof"]["status"]=="pending").count() as u64);
+                }
+            }
             result["result"] = summary;
         }
         result
