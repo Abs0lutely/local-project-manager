@@ -30,6 +30,7 @@ const searchCategory = document.getElementById("library-category-search-all");
 const driveFilter = document.getElementById("library-drive");
 const nameSearch = document.getElementById("library-search");
 const searchStatus = document.getElementById("library-search-status");
+const resetFiltersButton = document.getElementById("library-reset-filters");
 const openLibrary = document.getElementById("open-library");
 const returnHome = document.getElementById("return-home");
 
@@ -197,6 +198,14 @@ nameSearch.addEventListener("input", () => {
   } else if (searchCategory.selected) {
     defaultCategory.selected = true;
   }
+  renderSearchStatus();
+  renderLibrary();
+});
+
+resetFiltersButton.addEventListener("click", () => {
+  defaultCategory.selected = true;
+  driveFilter.value = "all";
+  nameSearch.value = "";
   renderSearchStatus();
   renderLibrary();
 });
