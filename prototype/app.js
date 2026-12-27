@@ -25,6 +25,8 @@ const projectDetailName = document.getElementById("project-detail-name");
 const projectDetailValues = document.querySelectorAll("#project-detail-fields [data-field]");
 const returnToLibrary = document.getElementById("return-library");
 const correctCategory = document.getElementById("correct-category");
+const undoCategory = document.getElementById("undo-category");
+const undoCategoryHint = document.getElementById("undo-category-hint");
 const categoryDialog = document.getElementById("category-dialog");
 const categoryChoice = document.getElementById("category-choice");
 const categoryPreview = document.getElementById("category-preview");
@@ -63,6 +65,7 @@ let selectedExampleId = null;
 let forwardExampleId = null;
 let detailExampleId = null;
 const categoryOverrides = new Map();
+const previousCategories = new Map();
 
 function originalCategory(item) {
   return classifiedCategories.has(item.category) ? item.category : "未分类";
@@ -189,6 +192,22 @@ function renderDetail(item) {
   for (const value of projectDetailValues) {
     value.textContent = fields[value.dataset.field];
   }
+  const previous = previousCategories.get(item.id);
+  const available = validCategory(previous) && previous !== fields.category;
+  undoCategory.disabled = !available;
+  undoCategoryHint.textContent = available
+    ? "可撤销最近一次更正：" + fields.category + " → " + previous
+    : "暂无可撤销的更正";
+}
+
+function applyCategory(item, next) {
+  if (next === originalCategory(item)) {
+    categoryOverrides.delete(item.id);
+  } else {
+    categoryOverrides.set(item.id, next);
+  }
+  renderDetail(item);
+  renderLibrary();
 }
 
 function updateCategoryPreview() {
@@ -216,17 +235,23 @@ categoryConfirm.addEventListener("click", () => {
   const next = categoryChoice.value;
   if (!categoryDialog.open || projectDetail.hidden || !item || !validCategory(next) || next === projectFields(item).category) return;
 
-  if (next === originalCategory(item)) {
-    categoryOverrides.delete(item.id);
-  } else {
-    categoryOverrides.set(item.id, next);
-  }
-  renderDetail(item);
-  renderLibrary();
+  previousCategories.set(item.id, projectFields(item).category);
+  applyCategory(item, next);
   categoryDialog.close();
 });
 categoryDialog.addEventListener("close", () => {
   if (!projectDetail.hidden) correctCategory.focus();
+});
+
+undoCategory.addEventListener("click", () => {
+  const item = exampleLedger.get(detailExampleId);
+  if (projectDetail.hidden || categoryDialog.open || !item) return;
+  const previous = previousCategories.get(item.id);
+  if (!validCategory(previous) || previous === projectFields(item).category) return;
+
+  previousCategories.delete(item.id);
+  applyCategory(item, previous);
+  correctCategory.focus();
 });
 
 libraryRows.addEventListener("dblclick", event => {
