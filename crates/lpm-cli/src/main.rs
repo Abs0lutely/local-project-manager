@@ -2,7 +2,7 @@ use serde_json::{json, Value};
 use std::{env, io::{self, Write}, path::PathBuf, process::ExitCode};
 const HELP: &str = "运行（仅Windows短时前台）：launch entries | launch review-preview JSON | launch review-apply JSON | launch start-preview JSON | launch start JSON | run ID --wait --confirm --revision N --digest SHA256 | ps | launch reconcile\n组合启动配置（不执行）：launch groups JSON | launch group-choices JSON | launch group-get JSON | launch group-plan JSON | launch group-preview JSON | launch group-apply JSON | run --group ID（明确拒启动）\nlpm [--json] [--data-dir PATH] search [QUERY] [--kind K] [--location VOL] [--tag T] [--page N] [--page-size N]\nlpm [--json] [--data-dir PATH] asset show ID\nlpm [--json] --data-dir PATH health\nlpm [--json] --data-dir PATH init\nlpm [--json] --data-dir PATH upgrade --confirm\n定位现有记录：asset locate ABS_LOCAL_PATH（只定位，不执行或扫描）\n发现：root add ABS [--depth N] | root list | discovery scan ROOT_ID --confirm | discovery query JSON\n逐根预算：discovery prepare ROOT [ROOT...] --confirm [--root-budgets JSON] [--batch-max-entries N] [--segmented [--revalidation-max-ms N]]\n分段：discovery pending-segments | discovery step TASK | discovery continue TASK | discovery scoped-preview TASK | discovery deepen TASK --confirm | discovery retry-local TASK --confirm\n分类锁：review pin-preview JSON | review pin-apply JSON | review undo JSON\n本轮跨页分类：review classify-preview JSON | review classify-apply JSON | review classify-undo JSON\n匿名同轮观察：discovery query JSON (discovery.observations)；精确本机核对：discovery observations-join（从 stdin 读 JSON）
 逐条排除依据：discovery query JSON (discovery.exclusions)；下次扫描排除：root exclusions ID | root set-exclusions JSON\n规则：rules list | rules import-preview FILE | rules import FILE --revision N --digest SHA256 --confirm（仅存禁用） | rules activation-preview JSON | rules set-enabled JSON | rules simulate --pack FILE --root-id ID [--root-id ID]\n个人草案（仅禁用）：rules personal-list | rules personal-preview JSON | rules personal-save JSON | rules personal-simulate JSON | rules personal-withdraw-preview JSON | rules personal-withdraw JSON\n个人待审建议：rules personal-advice-preview JSON | rules personal-advice-apply JSON | discovery query JSON (discovery.personal_advice)，仅普通单根，不自动归属\n空间：space analyze JSON | space run TASK | tasks get TASK | tasks cancel TASK | space active | space recover JSON（仅同物理台账失联任务标失败未知，不终止进程）
-只读盘符预览：scope preview-volumes（不创建台账或扫描）\n其他命令：backup create --catalog | backup list | restore preview ID --isolated-trial | restore apply TOKEN | journal list | asset edit ID REV PATCH_JSON";
+只读盘符预览：scope preview-volumes（不创建台账或扫描）\n只读项目名称预览：discovery preview-projects --root ABS_LOCAL_PATH（单根浅层，不需要台账）\n其他命令：backup create --catalog | backup list | restore preview ID --isolated-trial | restore apply TOKEN | journal list | asset edit ID REV PATCH_JSON";
 
 fn next(args:&[String], i:&mut usize, flag:&str)->Result<String,String>{
     *i+=1;
@@ -271,7 +271,8 @@ fn output(json_out:bool,quiet:bool,cmd:&str,data:Value,error:Value,code:u8)->Exi
     ExitCode::from(code)
 }
 fn main()->ExitCode {
-    let raw:Vec<String>=env::args_os().skip(1).map(|s|s.to_string_lossy().into_owned()).collect();
+    let raw_os:Vec<_>=env::args_os().skip(1).collect();
+    let raw:Vec<String>=raw_os.iter().map(|s|s.to_string_lossy().into_owned()).collect();
     let mut args=vec![]; let mut data=None;
     let (mut machine,mut quiet,mut verbose,mut literal,mut help)=(false,false,false,false,false);
     let mut i=0; let mut error=None;
@@ -293,6 +294,25 @@ fn main()->ExitCode {
         }
         i+=1;
     }
+    // This explicit command bypasses catalogue dispatch, not other methods.
+    if args.first().map(String::as_str)==Some("discovery") && args.get(1).map(String::as_str)==Some("preview-projects") {
+        let cmd="discovery preview-projects";
+        if error.is_none() && help {
+            if machine{return output(true,quiet,"help",json!({"usage":HELP}),Value::Null,0);}
+            println!("{HELP}");return ExitCode::SUCCESS;
+        }
+        let parsed=error.map_or_else(||preview_project_root(&args,raw_os.iter().all(|arg|arg.to_str().is_some())),Err);
+        return match parsed {
+            Err(message)=>output(machine,quiet,cmd,Value::Null,json!({"code":"ERR_VALIDATION","message":message}),2),
+            Ok(root)=> {
+                if verbose && !quiet{eprintln!("lpm: {cmd}");}
+                match lpm_core::preview_shallow_projects(&root) {
+                    Ok(report)=>output(machine,quiet,cmd,report,Value::Null,0),
+                    Err(err)=>output(machine,quiet,cmd,Value::Null,json!({"code":err.code,"message":err.message}),err.exit_code() as u8),
+                }
+            }
+        };
+    }
     let cmd=if args.first().map(String::as_str)==Some("rules") && args.get(1).map(String::as_str)==Some("simulate"){"rules simulate"}else if args.first().map(String::as_str)==Some("asset") && args.get(1).map(String::as_str)==Some("show"){"asset show"}else if args.first().map(String::as_str)==Some("asset") && args.get(1).map(String::as_str)==Some("locate"){"asset locate"}else{args.first().map(String::as_str).unwrap_or("")};
     let parsed=if let Some(e)=error {Err(e)} else if help || args.is_empty() {
         if machine{return output(true,quiet,"help",json!({"usage":HELP}),Value::Null,0);}
@@ -311,5 +331,46 @@ fn main()->ExitCode {
                 Err(err)=>output(machine,quiet,cmd,Value::Null,json!({"code":err.code,"message":err.message}),err.exit_code() as u8),
             }
         }
+    }
+}
+
+// No lossy root conversion, implicit path, extra argument, or repeated root.
+// Global --data-dir is accepted for CLI compatibility but never accessed here.
+fn preview_project_root(args: &[String], lossless: bool) -> Result<PathBuf, String> {
+    if !lossless {
+        return Err("项目预览参数必须可无损表示为 Unicode。".into());
+    }
+    if args.len() != 4 || args[0] != "discovery" || args[1] != "preview-projects" || args[2] != "--root" {
+        return Err("请明确指定一个 --root ABS_LOCAL_PATH；不接受其他扫描参数。".into());
+    }
+    let root = PathBuf::from(&args[3]);
+    if !root.is_absolute() {
+        return Err("根目录须为本机绝对路径。".into());
+    }
+    Ok(root)
+}
+
+#[cfg(test)]
+mod preview_project_cli_tests {
+    use super::*;
+
+    #[test]
+    fn explicit_single_root_only() {
+        let root = if cfg!(windows) { r"C:\demo folder" } else { "/demo folder" };
+        let parse = |args: &[&str], ok| {
+            preview_project_root(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>(), ok)
+        };
+        assert_eq!(parse(&["discovery","preview-projects","--root",root],true).unwrap(),PathBuf::from(root));
+        for args in [
+            vec!["discovery","preview-projects"],
+            vec!["discovery","preview-projects","--root"],
+            vec!["discovery","preview-projects","--root","relative"],
+            vec!["discovery","preview-projects","--root",root,"--root",root],
+            vec!["discovery","preview-projects","--unknown",root],
+            vec!["discovery","preview-projects","--root",root,"--confirm"],
+        ] {
+            assert!(parse(&args,true).is_err());
+        }
+        assert!(parse(&["discovery","preview-projects","--root",root],false).is_err());
     }
 }
