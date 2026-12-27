@@ -22,6 +22,10 @@
         <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 4h16v16H4zM4 9h16M9 9v11"/></svg>
         <span>项目库</span>
       </button>
+      <button id="nav-run" class="shell-nav-button" type="button" aria-controls="run-center">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M8 5v14l12-7Z"/></svg>
+        <span>运行中心</span>
+      </button>
     </nav>
     <div class="app-content">
   <main class="home" id="home" aria-labelledby="home-title">
@@ -140,6 +144,18 @@
       <button id="toggle-ignored" class="library-nav" type="button" aria-describedby="ignored-hint">忽略项目</button>
       <p id="ignored-hint" class="library-description" role="status">忽略只影响本次会话展示，不删除文件或项目数据。</p>
     </div>
+  </main>
+  <main class="run-center" id="run-center" aria-labelledby="run-title" hidden>
+    <h1 id="run-title" tabindex="-1">运行中心</h1>
+    <p class="library-description">这里只演示有配置的示例软件启动过程，不读取真实目录或启动程序。</p>
+    <label for="run-choice">启动项目（示例）</label>
+    <select id="run-choice" class="run-choice" disabled></select>
+    <dl class="project-detail-fields">
+      <dt>启动目录（示例）</dt><dd id="run-directory">—</dd>
+    </dl>
+    <button id="run-start" class="primary run-start" type="button" disabled>模拟启动</button>
+    <p id="run-empty" class="library-description" role="status"></p>
+    <p id="run-feedback" class="feedback" role="status"></p>
   </main>
     </div>
   </div>

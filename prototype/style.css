@@ -21,7 +21,7 @@ body { margin: 0; background: var(--bg); color: var(--ink); font-size: 14px; lin
   background: var(--accent2); color: var(--ink); font-size: 12px; font-weight: 600;
   border-radius: 5px; padding: 4px 8px; text-align: center;
 }
-.home, .library, .project-detail { max-width: 980px; margin: 42px auto 0; padding: 0 27px; }
+.home, .library, .project-detail, .run-center { max-width: 980px; margin: 42px auto 0; padding: 0 27px; }
 .home-hero {
   display: grid; grid-template-columns: minmax(0, 1fr) 240px; gap: 24px;
   align-items: center; padding: 32px 0 39px; border-bottom: 1px solid var(--line);
@@ -52,7 +52,7 @@ h1 { font-size: 35px; max-width: 520px; font-weight: 650; line-height: 1.25; mar
   }
 }
 @media (max-width: 700px) {
-  .home, .library, .project-detail { margin-top: 16px; padding: 0 20px; }
+  .home, .library, .project-detail, .run-center { margin-top: 16px; padding: 0 20px; }
   .home-hero { display: block; padding: 26px 0; }
   h1 { font-size: 28px; }
   .home-art { display: none; }
@@ -180,4 +180,17 @@ h1 { font-size: 35px; max-width: 520px; font-weight: 650; line-height: 1.25; mar
 }
 @media (prefers-reduced-transparency: reduce), (forced-colors: active) {
   .shell-nav { backdrop-filter: none; background: var(--surface); }
+}
+
+
+.run-choice {
+  display: block; width: min(100%, 420px); margin-top: 6px; min-height: 44px;
+  padding: 8px 12px; font: inherit; color: var(--ink); background: var(--surface);
+  border: 1px solid var(--line); border-radius: 8px;
+}
+.run-choice:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
+.run-start { margin-top: 20px; }
+@media (max-width: 480px) {
+  .shell-nav-button { min-width: 0; gap: 5px; padding-inline: 5px; font-size: 13px; }
+  .shell-nav-button svg { width: 17px; height: 17px; }
 }

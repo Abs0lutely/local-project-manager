@@ -55,6 +55,14 @@ const openLibrary = document.getElementById("open-library");
 const returnHome = document.getElementById("return-home");
 const navHome = document.getElementById("nav-home");
 const navLibrary = document.getElementById("nav-library");
+const navRun = document.getElementById("nav-run");
+const runCenter = document.getElementById("run-center");
+const runTitle = document.getElementById("run-title");
+const runChoice = document.getElementById("run-choice");
+const runDirectory = document.getElementById("run-directory");
+const runStart = document.getElementById("run-start");
+const runEmpty = document.getElementById("run-empty");
+const runFeedback = document.getElementById("run-feedback");
 
 // Example identifiers are fixed within this prototype, not real file identities.
 const examples = Object.freeze([
@@ -65,6 +73,12 @@ const examples = Object.freeze([
   Object.freeze({ id: "example-05", name: "示例整合包", category: "整合包", version: "3.0.0", location: "示例位置 · 整合区", size: null })
 ]);
 const exampleLedger = new Map();
+// Demo entry configuration is independent from project data and references existing example labels only.
+const exampleLaunchEntries = Object.freeze([
+  Object.freeze({ id: "example-01", directoryField: "location" }),
+  Object.freeze({ id: "example-02", directoryField: "location" })
+]);
+let runExampleId = null;
 // Drive labels are assigned to the synthetic IDs independently of the example locations.
 const exampleDrives = new Map([
   ["example-01", "C"],
@@ -499,21 +513,20 @@ function navigationBlocked() {
 }
 
 function syncNavigation() {
-  const onHome = !home.hidden;
-  if (onHome) {
-    navHome.setAttribute("aria-current", "page");
-    navLibrary.removeAttribute("aria-current");
-  } else {
-    navHome.removeAttribute("aria-current");
-    navLibrary.setAttribute("aria-current", "page");
+  const current = !home.hidden ? navHome : !runCenter.hidden ? navRun : navLibrary;
+  for (const button of [navHome, navLibrary, navRun]) {
+    if (button === current) button.setAttribute("aria-current", "page");
+    else button.removeAttribute("aria-current");
   }
   navLibrary.disabled = running || resultDialog.open;
+  navRun.disabled = running || resultDialog.open;
 }
 
 function showLibrary() {
-  if (home.hidden || running || navigationBlocked()) return;
+  if ((home.hidden && runCenter.hidden) || running || navigationBlocked()) return;
   renderLibrary();
   home.hidden = true;
+  runCenter.hidden = true;
   library.hidden = false;
   syncNavigation();
   libraryTitle.focus();
@@ -522,9 +535,10 @@ function showLibrary() {
 openLibrary.addEventListener("click", showLibrary);
 
 function showHome() {
-  if (library.hidden || navigationBlocked()) return;
+  if ((library.hidden && runCenter.hidden) || navigationBlocked()) return;
   if (batchMode) setBatchMode(false);
   library.hidden = true;
+  runCenter.hidden = true;
   home.hidden = false;
   syncNavigation();
   openLibrary.focus();
@@ -539,7 +553,67 @@ navHome.addEventListener("click", () => {
 navLibrary.addEventListener("click", () => {
   if (running || navigationBlocked()) return;
   if (!projectDetail.hidden) returnFromDetail();
-  else if (!home.hidden) showLibrary();
+  else if (!home.hidden || !runCenter.hidden) showLibrary();
+});
+navRun.addEventListener("click", () => {
+  if (!runCenter.hidden || running || navigationBlocked()) return;
+  if (!projectDetail.hidden) returnFromDetail();
+  showRunCenter();
+});
+
+function availableLaunchExamples() {
+  return exampleLaunchEntries.flatMap(entry => {
+    const item = exampleLedger.get(entry.id);
+    const label = item?.[entry.directoryField];
+    return item && !ignoredProjects.has(entry.id) && typeof label === "string" && label.trim()
+      ? [{ id: entry.id, name: item.name, label }] : [];
+  });
+}
+
+function renderRunSelection() {
+  const entry = availableLaunchExamples().find(item => item.id === runExampleId);
+  runDirectory.textContent = entry?.label ?? "—";
+  runStart.disabled = !entry;
+  runFeedback.textContent = "";
+}
+
+function renderRunCenter() {
+  const entries = availableLaunchExamples();
+  const selected = entries.find(entry => entry.id === runExampleId) ?? entries[0];
+  runExampleId = selected?.id ?? null;
+  runChoice.replaceChildren(...entries.map(entry => new Option(entry.name, entry.id)));
+  if (!selected) runChoice.append(new Option("暂无可启动示例", ""));
+  runChoice.disabled = !selected;
+  runChoice.value = runExampleId ?? "";
+  runEmpty.textContent = selected ? "" : exampleLedger.size === 0
+    ? "还没有登记示例项目，请先完成模拟盘点。"
+    : "没有可演示启动的项目：有启动配置的示例项目已忽略或不可用。";
+  renderRunSelection();
+}
+
+function showRunCenter() {
+  if (!runCenter.hidden || (home.hidden && library.hidden) || running || navigationBlocked()) return;
+  if (batchMode) setBatchMode(false);
+  home.hidden = true;
+  library.hidden = true;
+  runCenter.hidden = false;
+  renderRunCenter();
+  syncNavigation();
+  runTitle.focus();
+}
+
+runChoice.addEventListener("change", () => {
+  if (runCenter.hidden || navigationBlocked()) return;
+  const entry = availableLaunchExamples().find(item => item.id === runChoice.value);
+  runExampleId = entry?.id ?? null;
+  renderRunSelection();
+});
+
+runStart.addEventListener("click", () => {
+  if (runCenter.hidden || navigationBlocked() || runStart.disabled) return;
+  const entry = availableLaunchExamples().find(item => item.id === runExampleId);
+  if (!entry) return;
+  runFeedback.textContent = "已演示启动「" + entry.name + "」。未启动任何真实程序。";
 });
 
 function registerCompletedExamples() {
