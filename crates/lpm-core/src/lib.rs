@@ -21,6 +21,7 @@ mod volume_preview;
 pub mod shallow_projects;
 mod shallow_project_preview;
 pub use shallow_project_preview::preview_shallow_projects;
+pub mod volume_project_preview;
 pub use volume_preview::preview_volumes;
 mod root_exclusions;
 mod manual_pin;

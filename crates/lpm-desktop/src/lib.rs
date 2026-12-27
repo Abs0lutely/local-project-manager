@@ -3,6 +3,7 @@
 //! access selected by the renderer.
 pub mod navigation;
 pub mod volume_preview_host;
+pub mod qualification_projects;
 
 use serde::Deserialize;
 use serde_json::{json, Value};

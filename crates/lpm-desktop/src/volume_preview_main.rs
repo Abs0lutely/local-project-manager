@@ -1,21 +1,22 @@
 //! Opt-in qualification host; separate from the production desktop binary.
+use lpm_desktop::qualification_projects::QualificationProjects;
 use lpm_desktop::volume_preview_host::{
     is_preview_location, profile_directory, PREVIEW_PAGE, PREVIEW_WINDOW,
 };
 use serde_json::{json, Value};
+use std::sync::Arc;
 use tauri::{webview::NewWindowResponse, WebviewUrl, WebviewWindowBuilder};
 
 #[tauri::command]
-async fn rpc(request: Value) -> Result<Value, String> {
-    // The R1 narrow bridge validates the envelope, exact method and empty
-    // parameters; no DesktopContext or catalogue path can be supplied.
+async fn rpc(
+    request: Value,
+    session: tauri::State<'_, Arc<QualificationProjects>>,
+) -> Result<Value, String> {
+    // Only the opt-in host's two-method session, never DesktopContext.
+    let session = Arc::clone(session.inner());
     let id = request.get("id").cloned().unwrap_or(Value::Null);
     Ok(
-        match tauri::async_runtime::spawn_blocking(move || {
-            lpm_desktop::dispatch_volume_preview(request)
-        })
-        .await
-        {
+        match tauri::async_runtime::spawn_blocking(move || session.dispatch(request)).await {
             Ok(reply) => reply,
             Err(_) => json!({
                 "jsonrpc":"2.0","id":id,
@@ -37,6 +38,7 @@ fn main() {
         }
     };
     let result = tauri::Builder::default()
+        .manage(Arc::new(QualificationProjects::default()))
         .setup(move |app| {
             WebviewWindowBuilder::new(app, PREVIEW_WINDOW, WebviewUrl::App(PREVIEW_PAGE.into()))
                 .title("盘点 · 本机盘符只读资格预览")

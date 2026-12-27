@@ -1,7 +1,7 @@
 //! Explicit catalogue-independent R4 → R5 project-name preview.
 use crate::{err, shallow_projects::ProjectCandidateCollector, CoreError};
 use pandian_scanner::shallow_inventory::{
-    enumerate, CoverageReason, CoverageStatus, InventoryEvent,
+    enumerate, enumerate_expected_root, CoverageReason, CoverageStatus, InventoryEvent,
 };
 use serde_json::{json, Value};
 use std::{io, path::Path};
@@ -44,6 +44,18 @@ fn reason_name(reason: CoverageReason) -> &'static str {
 /// Inspect one explicitly supplied ordinary local directory. No catalogue
 /// argument, database operation, file payload read, execution or persistence.
 pub fn preview_shallow_projects(root: &Path) -> Result<Value, CoreError> {
+    preview_inner(root, None)
+}
+
+pub(crate) fn preview_expected_root(
+    root: &Path,
+    identity: &Value,
+    instance: &str,
+) -> Result<Value, CoreError> {
+    preview_inner(root, Some((identity, instance)))
+}
+
+fn preview_inner(root: &Path, expected: Option<(&Value, &str)>) -> Result<Value, CoreError> {
     let root_path = root
         .to_str()
         .filter(|_| root.is_absolute())
@@ -51,7 +63,7 @@ pub fn preview_shallow_projects(root: &Path) -> Result<Value, CoreError> {
     let mut collector = ProjectCandidateCollector::new()
         .map_err(|_| err("ERR_INTERNAL", "内置项目名称条件不可用。"))?;
     let mut boundaries = Vec::new();
-    let summary = enumerate(root, |event| {
+    let observe = |event| {
         if let InventoryEvent::Coverage(coverage) = &event {
             let status = match coverage.status {
                 CoverageStatus::Complete => None,
@@ -67,7 +79,11 @@ pub fn preview_shallow_projects(root: &Path) -> Result<Value, CoreError> {
             }
         }
         collector.observe(event);
-    })
+    };
+    let summary = match expected {
+        Some((identity, instance)) => enumerate_expected_root(root, identity, instance, observe),
+        None => enumerate(root, observe),
+    }
     .map_err(io_error)?;
     let projects = collector
         .finish(&summary)

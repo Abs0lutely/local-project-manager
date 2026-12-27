@@ -1,0 +1,172 @@
+//! Only the opt-in qualification host uses this bridge; production dispatch
+//! and its catalogue claim remain unchanged.
+use super::{fault, rpc_code, valid_id, Request};
+use lpm_core::volume_project_preview::VolumeProjectSession;
+use serde_json::{json, Value};
+use std::sync::{Mutex, TryLockError};
+
+#[derive(Default)]
+pub struct QualificationProjects {
+    session: Mutex<VolumeProjectSession>,
+}
+
+impl QualificationProjects {
+    pub fn dispatch(&self, raw: Value) -> Value {
+        let id = raw
+            .get("id")
+            .filter(|v| valid_id(v))
+            .cloned()
+            .unwrap_or(Value::Null);
+        let explicit_params = raw.get("params").is_some();
+        let req = match serde_json::from_value::<Request>(raw) {
+            Ok(r) if r.jsonrpc == "2.0" && valid_id(&r.id) => r,
+            _ => return fault(id, -32600, "ERR_VALIDATION", "请求不是有效 JSON-RPC 信封。"),
+        };
+        let selected = match req.method.as_str() {
+            "scope.preview_volumes" if explicit_params && req.params == json!({}) => None,
+            "scope.preview_volumes" => {
+                return fault(req.id, -32602, "ERR_VALIDATION", "盘符预览不接受参数。")
+            }
+            "scope.preview_volume_projects" if explicit_params => {
+                match selected_volume(&req.params) {
+                    Some(value) => Some(value),
+                    None => {
+                        return fault(
+                            req.id,
+                            -32602,
+                            "ERR_VALIDATION",
+                            "须使用已显示的固定盘符及卷身份。",
+                        )
+                    }
+                }
+            }
+            "scope.preview_volume_projects" => {
+                return fault(req.id, -32602, "ERR_VALIDATION", "缺少固定盘选择。")
+            }
+            _ => return fault(req.id, -32601, "ERR_VALIDATION", "未知只读预览方法。"),
+        };
+        // Keep enumeration and scan mutually exclusive without blocking the
+        // WebView or queuing an accidental repeated request.
+        let mut session = match self.session.try_lock() {
+            Ok(guard) => guard,
+            Err(TryLockError::WouldBlock) => {
+                return fault(req.id, -32000, "ERR_BUSY", "已有只读预览正在进行，请稍候。")
+            }
+            Err(TryLockError::Poisoned(_)) => {
+                return fault(
+                    req.id,
+                    -32603,
+                    "ERR_INTERNAL",
+                    "预览状态不可用，请重启独立资格窗口。",
+                )
+            }
+        };
+        let result = match selected {
+            None => session.read_volumes(),
+            Some((letter, id)) => session.preview_projects(letter, id),
+        };
+        match result {
+            Ok(data) => json!({"jsonrpc":"2.0","id":req.id,"result":data}),
+            Err(err) => fault(req.id, rpc_code(err.code), err.code, &err.message),
+        }
+    }
+}
+
+fn selected_volume(params: &Value) -> Option<(char, &str)> {
+    let fields = params.as_object()?;
+    if fields.len() != 2 {
+        return None;
+    }
+    let letter = fields.get("letter")?.as_str()?;
+    let volume_id = fields.get("volume_id")?.as_str()?;
+    if letter.len() != 1
+        || !letter.as_bytes()[0].is_ascii_uppercase()
+        || volume_id.len() != 12
+        || !volume_id.starts_with("win-")
+        || !volume_id[4..]
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    {
+        return None;
+    }
+    Some((letter.as_bytes()[0] as char, volume_id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn rpc(method: &str, params: Value) -> Value {
+        json!({"jsonrpc":"2.0","id":7,"method":method,"params":params})
+    }
+
+    #[test]
+    fn narrow_rpc_contract_and_busy() {
+        let host = QualificationProjects::default();
+        for params in [
+            json!({}),
+            json!(null),
+            json!({"letter":"C:","volume_id":"win-12345678"}),
+            json!({"letter":"c","volume_id":"win-12345678"}),
+            json!({"letter":"C","volume_id":"arbitrary"}),
+            json!({"letter":"C","volume_id":"win-12345678","path":"C:\\"}),
+            json!({"letter":"C","volume_id":"win-12345678","catalog":"C:\\"}),
+        ] {
+            assert_eq!(
+                host.dispatch(rpc("scope.preview_volume_projects", params))["error"]["code"],
+                -32602
+            );
+        }
+        let request = rpc(
+            "scope.preview_volume_projects",
+            json!({"letter":"C","volume_id":"win-12345678"}),
+        );
+        let mut missing = request.clone();
+        missing.as_object_mut().unwrap().remove("params");
+        assert_eq!(host.dispatch(missing)["error"]["code"], -32602);
+        let mut invalid = request.clone();
+        invalid["path"] = json!("D:\\");
+        assert_eq!(host.dispatch(invalid)["error"]["code"], -32600);
+        for method in [
+            "discovery.prepare",
+            "scope.save",
+            "catalog.initialize",
+            "scope.preview_volume_projects ",
+        ] {
+            assert_eq!(
+                host.dispatch(rpc(method, json!({})))["error"]["code"],
+                -32601
+            );
+        }
+        let guard = host.session.lock().unwrap();
+        assert_eq!(
+            host.dispatch(request.clone())["error"]["data"]["internal_code"],
+            "ERR_BUSY"
+        );
+        assert_eq!(
+            host.dispatch(rpc("scope.preview_volumes", json!({})))["error"]["data"]
+                ["internal_code"],
+            "ERR_BUSY"
+        );
+        drop(guard);
+        assert_eq!(
+            host.dispatch(request)["error"]["data"]["internal_code"],
+            "ERR_STALE_REVISION"
+        );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn unsupported_real_host_does_not_offer_volume() {
+        let host = QualificationProjects::default();
+        let data = host.dispatch(rpc("scope.preview_volumes", json!({})));
+        assert_eq!(data["result"]["state"], "unsupported");
+        let reply = host.dispatch(rpc(
+            "scope.preview_volume_projects",
+            json!({"letter":"C","volume_id":"win-12345678"}),
+        ));
+        assert_eq!(
+            reply["error"]["data"]["internal_code"],
+            "ERR_STALE_REVISION"
+        );
+    }
+}

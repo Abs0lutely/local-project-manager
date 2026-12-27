@@ -305,6 +305,29 @@ fn planned_pruning(
 /// sorted or chunk-capped. Only directory depth is bounded, not entry count or
 /// elapsed time. This is the metadata primitive, not a UI scan job.
 pub fn enumerate(root: &Path, emit: impl FnMut(InventoryEvent)) -> io::Result<InventorySummary> {
+    enumerate_inner(root, None, emit)
+}
+
+/// Optional qualification-host guard; checked on the established root before
+/// emitting even the root entry. Existing unguarded enumeration is unchanged.
+pub fn enumerate_expected_root(
+    root: &Path,
+    expected_identity: &Value,
+    expected_volume_instance: &str,
+    emit: impl FnMut(InventoryEvent),
+) -> io::Result<InventorySummary> {
+    enumerate_inner(
+        root,
+        Some((expected_identity, expected_volume_instance)),
+        emit,
+    )
+}
+
+fn enumerate_inner(
+    root: &Path,
+    expected: Option<(&Value, &str)>,
+    emit: impl FnMut(InventoryEvent),
+) -> io::Result<InventorySummary> {
     let pinned_root = Dir::chain(root)?;
     let root_dir = pinned_root
         .last()
@@ -325,6 +348,14 @@ pub fn enumerate(root: &Path, emit: impl FnMut(InventoryEvent)) -> io::Result<In
             "root volume instance unavailable",
         )
     })?;
+    if let Some((identity, instance)) = expected {
+        if &root_identity != identity || !volume_instance.eq_ignore_ascii_case(instance) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "selected root identity changed before shallow enumeration",
+            ));
+        }
+    }
     let mut walker = Walk {
         emit,
         summary: InventorySummary {
@@ -789,5 +820,38 @@ mod tests {
             CoverageStatus::Gap,
             CoverageReason::ChangedDuringEnumeration
         ));
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod guarded_root_tests {
+    use super::*;
+    #[test]
+    fn guard_rejects_before_any_event_and_preserves_existing_observations() {
+        let temp = tempfile::tempdir().unwrap();
+        fs::write(temp.path().join("Cargo.toml"), b"not read").unwrap();
+        let pin = Dir::chain(temp.path()).unwrap();
+        let root = pin.last().unwrap();
+        let identity = root.identity().unwrap();
+        let instance = root.volume_instance().unwrap();
+        let mut count = 0;
+        assert!(
+            enumerate_expected_root(temp.path(), &serde_json::json!({}), &instance, |_| count +=
+                1)
+            .is_err()
+        );
+        assert!(
+            enumerate_expected_root(temp.path(), &identity, "wrong-instance", |_| count += 1)
+                .is_err()
+        );
+        assert_eq!(count, 0);
+        let mut baseline = Vec::new();
+        let ordinary = enumerate(temp.path(), |e| baseline.push(e)).unwrap();
+        let mut qualified = Vec::new();
+        let guarded =
+            enumerate_expected_root(temp.path(), &identity, &instance, |e| qualified.push(e))
+                .unwrap();
+        assert_eq!(ordinary, guarded);
+        assert_eq!(baseline, qualified);
     }
 }

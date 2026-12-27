@@ -1,0 +1,288 @@
+//! Session-owned identity for the isolated qualification host only. Nothing
+//! here accepts a catalogue or a renderer-supplied file path.
+use crate::{err, volume_preview::preview_with, CoreError};
+use pandian_m1_scopes::{self as scopes, Directory, DriveKind, Platform, Windows};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+
+#[derive(Default)]
+pub struct VolumeProjectSession {
+    offered: BTreeMap<char, Directory>,
+}
+
+fn changed() -> CoreError {
+    err(
+        "ERR_STALE_REVISION",
+        "盘符状态或身份已变化，请重新读取本机盘符。",
+    )
+}
+
+fn fixed_root(platform: &impl Platform, letter: char) -> Option<Directory> {
+    if !letter.is_ascii_uppercase() || platform.drive_kind(letter) != DriveKind::Fixed {
+        return None;
+    }
+    let path = format!("{letter}:\\");
+    let mut chain = platform.chain(&path).ok()?;
+    if chain.len() != 1 || platform.drive_kind(letter) != DriveKind::Fixed {
+        return None;
+    }
+    let root = chain.pop()?;
+    (root.path == path
+        && !root.identity.volume_id.is_empty()
+        && !root.identity.file_id.is_empty()
+        && root
+            .identity
+            .volume_instance
+            .as_deref()
+            .is_some_and(|s| !s.is_empty()))
+    .then_some(root)
+}
+
+fn snapshot(platform: &impl Platform) -> BTreeMap<char, Directory> {
+    platform
+        .drive_letters()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|letter| {
+            let letter = letter.to_ascii_uppercase();
+            fixed_root(platform, letter).map(|root| (letter, root))
+        })
+        .collect()
+}
+
+fn observed_identity(root: &Directory) -> Value {
+    json!({"volume_id":root.identity.volume_id,"file_id":root.identity.file_id})
+}
+
+impl VolumeProjectSession {
+    pub fn read_volumes(&mut self) -> Result<Value, CoreError> {
+        self.read_with(&Windows)
+    }
+
+    fn read_with(&mut self, platform: &impl Platform) -> Result<Value, CoreError> {
+        self.offered.clear();
+        let before = snapshot(platform);
+        let data = preview_with(platform)?;
+        let after = snapshot(platform);
+        for row in data["volumes"].as_array().into_iter().flatten() {
+            if row["kind"] != "fixed" || row["available"] != true {
+                continue;
+            }
+            let Some(letter) = row["letter"].as_str().and_then(|s| s.chars().next()) else {
+                continue;
+            };
+            if let Some(root) = before.get(&letter) {
+                if after.get(&letter) == Some(root)
+                    && row["volume_id"] == root.identity.volume_id
+                    && row["path"] == root.path
+                {
+                    self.offered.insert(letter, root.clone());
+                }
+            }
+        }
+        Ok(data)
+    }
+
+    pub fn preview_projects(&mut self, letter: char, volume_id: &str) -> Result<Value, CoreError> {
+        self.preview_with(&Windows, letter, volume_id, scan_native)
+    }
+
+    fn preview_with(
+        &mut self,
+        platform: &impl Platform,
+        letter: char,
+        volume_id: &str,
+        scan: impl FnOnce(&Directory) -> Result<Value, CoreError>,
+    ) -> Result<Value, CoreError> {
+        let selected = self
+            .offered
+            .get(&letter)
+            .filter(|root| root.identity.volume_id == volume_id)
+            .cloned()
+            .ok_or_else(changed)?;
+        let volumes = scopes::enumerate_volumes(platform).map_err(|_| changed())?;
+        let still_available = volumes.iter().any(|v| {
+            v.letter == letter
+                && v.path == selected.path
+                && v.kind == DriveKind::Fixed
+                && v.available
+                && v.volume_id.as_deref() == Some(volume_id)
+        });
+        if !still_available || fixed_root(platform, letter).as_ref() != Some(&selected) {
+            self.offered.remove(&letter);
+            return Err(changed());
+        }
+        let report = scan(&selected);
+        if fixed_root(platform, letter).as_ref() != Some(&selected) {
+            self.offered.remove(&letter);
+            return Err(changed());
+        }
+        let report = report?;
+        if report["root_path"] != selected.path
+            || report["inventory"]["root_identity"] != observed_identity(&selected)
+            || report["projects"]["root_identity"] != observed_identity(&selected)
+        {
+            self.offered.remove(&letter);
+            return Err(changed());
+        }
+        Ok(report)
+    }
+}
+
+#[cfg(windows)]
+fn scan_native(root: &Directory) -> Result<Value, CoreError> {
+    // Hold the existing physical GUID lease while the guarded R4 entry
+    // establishes its root, then recheck the letter/identity after the walk.
+    // The scanner's existing Windows path-based enumeration is not atomic
+    // against transient DOS mapping changes; see the qualification contract.
+    let lease = scopes::lease(&root.path).map_err(|_| changed())?;
+    if lease.directories.as_slice() != [root.clone()] {
+        return Err(changed());
+    }
+    let instance = root
+        .identity
+        .volume_instance
+        .as_deref()
+        .ok_or_else(changed)?;
+    let instance = format!("\\\\?\\Volume{{{instance}}}\\");
+    crate::shallow_project_preview::preview_expected_root(
+        std::path::Path::new(&root.path),
+        &observed_identity(root),
+        &instance,
+    )
+}
+
+#[cfg(not(windows))]
+fn scan_native(_: &Directory) -> Result<Value, CoreError> {
+    Err(err("ERR_IO", "当前平台不支持原生 Windows 固定盘预览。"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scopes::{Capacity, Identity, R};
+    use std::cell::{Cell, RefCell};
+
+    struct Fake {
+        root: RefCell<Directory>,
+        kind: Cell<DriveKind>,
+        accessible: Cell<bool>,
+    }
+    impl Fake {
+        fn new() -> Self {
+            Self {
+                root: RefCell::new(Directory {
+                    path: "C:\\".into(),
+                    identity: Identity {
+                        volume_id: "win-12345678".into(),
+                        file_id: "0000000000000012".into(),
+                        volume_instance: Some("aabb".into()),
+                    },
+                }),
+                kind: Cell::new(DriveKind::Fixed),
+                accessible: Cell::new(true),
+            }
+        }
+    }
+    impl Platform for Fake {
+        fn drive_letters(&self) -> R<Vec<char>> {
+            Ok(vec!['C'])
+        }
+        fn drive_kind(&self, _: char) -> DriveKind {
+            self.kind.get()
+        }
+        fn chain(&self, _: &str) -> R<Vec<Directory>> {
+            if self.accessible.get() {
+                Ok(vec![self.root.borrow().clone()])
+            } else {
+                Err(scopes::Error::AccessDenied)
+            }
+        }
+        fn capacity(&self, _: &str) -> Capacity {
+            Capacity {
+                label: None,
+                free: None,
+                total: None,
+            }
+        }
+    }
+    fn report(root: &Directory) -> Value {
+        json!({"root_path":root.path,"inventory":{"root_identity":observed_identity(root)},"projects":{"root_identity":observed_identity(root)}})
+    }
+    #[test]
+    fn only_offered_fixed_identity_and_recheck_before_scan() {
+        let fake = Fake::new();
+        let mut session = VolumeProjectSession::default();
+        let id = "win-12345678";
+        assert!(session
+            .preview_with(&fake, 'C', id, |_| panic!("never scanned"))
+            .is_err());
+        let volumes = session.read_with(&fake).unwrap();
+        assert_eq!(volumes["volumes"][0]["volume_id"], id);
+        assert!(session
+            .preview_with(&fake, 'D', id, |_| panic!("never scanned"))
+            .is_err());
+        assert!(session
+            .preview_with(&fake, 'C', "wrong", |_| panic!("never scanned"))
+            .is_err());
+        assert!(session
+            .preview_with(&fake, 'C', id, |root| Ok(report(root)))
+            .is_ok());
+        for field in ["guid", "file"] {
+            session.read_with(&fake).unwrap();
+            if field == "guid" {
+                fake.root.borrow_mut().identity.volume_instance = Some("different".into());
+            } else {
+                fake.root.borrow_mut().identity.file_id = "different".into();
+            }
+            assert!(session
+                .preview_with(&fake, 'C', id, |_| panic!("never scanned"))
+                .is_err());
+        }
+        session.read_with(&fake).unwrap();
+        fake.kind.set(DriveKind::Removable);
+        assert!(session
+            .preview_with(&fake, 'C', id, |_| panic!("never scanned"))
+            .is_err());
+        session.read_with(&fake).unwrap();
+        assert!(session
+            .preview_with(&fake, 'C', id, |_| panic!("never scanned"))
+            .is_err());
+        fake.kind.set(DriveKind::Fixed);
+        session.read_with(&fake).unwrap();
+        fake.accessible.set(false);
+        assert!(session
+            .preview_with(&fake, 'C', id, |_| panic!("never scanned"))
+            .is_err());
+    }
+    #[test]
+    fn changed_during_scan_or_wrong_result_never_displayed() {
+        let fake = Fake::new();
+        let mut session = VolumeProjectSession::default();
+        session.read_with(&fake).unwrap();
+        let error = session
+            .preview_with(&fake, 'C', "win-12345678", |root| {
+                fake.root.borrow_mut().identity.volume_instance = Some("flipped".into());
+                Ok(report(root))
+            })
+            .unwrap_err();
+        assert_eq!(error.code, "ERR_STALE_REVISION");
+        assert!(session
+            .preview_with(&fake, 'C', "win-12345678", |_| panic!("never scanned"))
+            .is_err());
+        session.read_with(&fake).unwrap();
+        let error = session
+            .preview_with(&fake, 'C', "win-12345678", |_| {
+                Ok(json!({"root_path":"D:\\"}))
+            })
+            .unwrap_err();
+        assert_eq!(error.code, "ERR_STALE_REVISION");
+    }
+    #[cfg(not(windows))]
+    #[test]
+    fn unsupported_platform_never_offers_scan() {
+        let mut session = VolumeProjectSession::default();
+        assert_eq!(session.read_volumes().unwrap()["state"], "unsupported");
+        assert!(session.preview_projects('C', "win-12345678").is_err());
+    }
+}

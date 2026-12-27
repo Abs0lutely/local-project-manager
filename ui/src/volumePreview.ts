@@ -1,7 +1,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import "./volumePreview.css";
 
-// This isolated entry has exactly one read-only native method. It never
+// This isolated entry has exactly two read-only native methods. It never
 // supplies a catalogue path, writes scope settings, or fabricates metadata.
 const kinds = {
   fixed: "固定磁盘", removable: "可移动磁盘", optical: "光驱", ram_disk: "内存盘",
@@ -91,6 +91,15 @@ const status = document.querySelector<HTMLParagraphElement>("#status")!;
 const suggestion = document.querySelector<HTMLParagraphElement>("#suggestion")!;
 const list = document.querySelector<HTMLUListElement>("#volumes")!;
 const panel = document.querySelector<HTMLElement>("#preview")!;
+const projectPanel = document.querySelector<HTMLElement>("#project-preview")!;
+const projectStatus = document.querySelector<HTMLParagraphElement>("#project-status")!;
+const projectReport = document.querySelector<HTMLElement>("#project-report")!;
+const projectSummary = document.querySelector<HTMLParagraphElement>("#project-summary")!;
+const projectCandidates = document.querySelector<HTMLUListElement>("#project-candidates")!;
+const projectDeferred = document.querySelector<HTMLParagraphElement>("#project-deferred")!;
+const projectCoverage = document.querySelector<HTMLDetailsElement>("#project-coverage")!;
+const projectCoverageTitle = document.querySelector<HTMLElement>("#project-coverage-title")!;
+const projectCoverageList = document.querySelector<HTMLUListElement>("#project-coverage-list")!;
 
 const native = isTauri();
 if (!native) {
@@ -175,6 +184,15 @@ function display(value: Preview): void {
     field(group, "可用容量", amount(row.free_bytes));
     field(group, "建议", row.suggested_selected ? "浅查 3 层" : "不作为默认范围");
     item.append(heading, group);
+    if (row.available && row.kind === "fixed" && row.volume_id !== null && /^win-[0-9a-f]{8}$/.test(row.volume_id)) {
+      const scan = document.createElement("button");
+      scan.type = "button";
+      scan.className = "preview-projects";
+      scan.textContent = "预览项目";
+      scan.setAttribute("aria-label", "预览项目 " + row.path);
+      scan.addEventListener("click", () => { void previewProjects(row, scan); });
+      item.append(scan);
+    }
     list.append(item);
   }
   list.hidden = false;
@@ -187,6 +205,7 @@ button.addEventListener("click", async () => {
   panel.setAttribute("aria-busy", "true");
   button.textContent = "正在读取…";
   status.textContent = "正在读取本机盘符信息…";
+  clearProjects();
   list.replaceChildren();
   list.hidden = true;
   suggestion.hidden = true;
@@ -202,3 +221,142 @@ button.addEventListener("click", async () => {
     button.disabled = false;
   }
 });
+
+const coverageReasons = {
+  configured_depth: "已到浅查深度", dependency_boundary: "依赖目录未进入", system_boundary: "系统目录未进入",
+  link_or_reparse: "链接或重解析点未进入", special_entry: "特殊条目未读取", cross_volume: "其他卷未进入",
+  ancestor_cycle: "循环目录未进入", unrepresentable_name: "名称无法表示", changed_during_enumeration: "读取期间发生变化",
+  identity_unavailable: "目录身份无法确认", entry_changed_or_unsafe: "条目发生变化或不可安全读取",
+  permission_denied: "无读取权限", missing: "条目不再存在", offline_or_nonlocal: "离线或非本机位置",
+  unsupported_platform: "平台不支持", io: "读取失败",
+} as const;
+type Boundary = { relative_path: string; status: "planned_boundary" | "gap"; reason: keyof typeof coverageReasons };
+type CandidateRow = { relative_root: string; evidence: { relative_path: string }[]; direct_coverage: string; observed_gap_in_subtree: boolean };
+type ProjectReport = {
+  root_path: string;
+  inventory: { configured_depth: number; root_identity: Record<string, unknown>; entries_enumerated: number;
+    entry_records: number; directories_completed: number; planned_boundaries: number; gaps: number; scope_complete: boolean };
+  coverage: Boundary[];
+  projects: { root_identity: Record<string, unknown>; inventory_scope_complete: boolean; candidates: CandidateRow[]; deferred: unknown[] };
+};
+const markerKinds = ["manifest_name", "engineering_file_name", "workspace_file_name", "entry_name", "unverified_git_directory", "possible_git_worktree_file"];
+const deferredReasons = ["no_project_name_combination", "dependency_or_environment_context", "planned_unentered_boundary", "root_not_observed_ordinary_directory", "inconsistent_marker_evidence"];
+
+function relativePath(value: unknown): value is string {
+  return typeof value === "string" && (value === "." || (value.length > 0
+    && value.split("/").every(part => part.length > 0 && part !== "." && part !== ".." && !/[\\:<>"|*?\u0000-\u001f\u007f]/.test(part))));
+}
+function count(value: unknown): value is number { return typeof value === "number" && Number.isSafeInteger(value) && value >= 0; }
+function identity(value: unknown, row: Row): value is Record<string, unknown> {
+  return object(value) && exact(value, ["volume_id", "file_id"]) && value.volume_id === row.volume_id
+    && typeof value.file_id === "string" && /^[0-9a-f]{16}$/.test(value.file_id);
+}
+function nameEvidence(value: unknown): boolean {
+  return object(value) && exact(value, ["relative_path", "kind", "size_bytes", "matched_name"])
+    && relativePath(value.relative_path) && markerKinds.includes(value.kind as string)
+    && bytes(value.size_bytes) && relativePath(value.matched_name);
+}
+function candidateRow(value: unknown): value is CandidateRow {
+  return object(value) && exact(value, ["relative_root", "evidence", "evidence_state", "builtin_name_references",
+    "independent_project_verified", "direct_coverage", "observed_gap_in_subtree", "nested_candidate_ancestor", "possible_embedded_layout_name"])
+    && relativePath(value.relative_root) && Array.isArray(value.evidence) && value.evidence.length > 0 && value.evidence.every(nameEvidence)
+    && ["single_observed_marker_kind", "multiple_observed_marker_kinds"].includes(value.evidence_state as string)
+    && Array.isArray(value.builtin_name_references) && value.builtin_name_references.every(ref => typeof ref === "string")
+    && value.independent_project_verified === false && ["completed", "gap_or_incomplete"].includes(value.direct_coverage as string)
+    && typeof value.observed_gap_in_subtree === "boolean" && (value.nested_candidate_ancestor === null || relativePath(value.nested_candidate_ancestor))
+    && typeof value.possible_embedded_layout_name === "boolean";
+}
+function deferredRow(value: unknown): boolean {
+  return object(value) && exact(value, ["relative_root", "evidence", "reason", "context_evidence_paths"])
+    && relativePath(value.relative_root) && Array.isArray(value.evidence) && value.evidence.length > 0 && value.evidence.every(nameEvidence)
+    && deferredReasons.includes(value.reason as string) && Array.isArray(value.context_evidence_paths) && value.context_evidence_paths.every(relativePath);
+}
+function boundary(value: unknown): value is Boundary {
+  return object(value) && exact(value, ["relative_path", "status", "reason"]) && relativePath(value.relative_path)
+    && ["planned_boundary", "gap"].includes(value.status as string) && member(coverageReasons, value.reason);
+}
+function validProjects(value: unknown, row: Row): value is ProjectReport {
+  if (!object(value) || !exact(value, ["root_path", "inventory", "coverage", "projects"]) || value.root_path !== row.path
+      || !object(value.inventory) || !object(value.projects) || !Array.isArray(value.coverage) || !value.coverage.every(boundary)) return false;
+  const inv=value.inventory, projects=value.projects;
+  if (!exact(inv, ["configured_depth", "root_identity", "entries_enumerated", "entry_records", "directories_completed",
+      "planned_boundaries", "gaps", "scope_complete"]) || inv.configured_depth!==3 || !identity(inv.root_identity,row)
+      || !count(inv.entries_enumerated) || !count(inv.entry_records) || inv.entry_records<1 || !count(inv.directories_completed)
+      || !count(inv.planned_boundaries) || !count(inv.gaps) || inv.scope_complete!==(inv.gaps===0)
+      || inv.planned_boundaries!==value.coverage.filter(c=>c.status==="planned_boundary").length
+      || inv.gaps!==value.coverage.filter(c=>c.status==="gap").length) return false;
+  if (!exact(projects, ["root_identity","inventory_scope_complete","candidates","deferred"]) || !identity(projects.root_identity,row)
+      || projects.root_identity.file_id!==inv.root_identity.file_id || projects.inventory_scope_complete!==inv.scope_complete
+      || !Array.isArray(projects.candidates) || !projects.candidates.every(candidateRow) || !Array.isArray(projects.deferred)
+      || !projects.deferred.every(deferredRow)) return false;
+  const roots = projects.candidates.map(c=>c.relative_root);
+  return new Set(roots).size===roots.length;
+}
+async function readProjects(id: number, row: Row): Promise<ProjectReport> {
+  const response: unknown = await invoke("rpc", { request: { jsonrpc:"2.0", id, method:"scope.preview_volume_projects",
+    params:{letter:row.letter,volume_id:row.volume_id} } });
+  if (!object(response) || response.jsonrpc!=="2.0" || response.id!==id) throw new PreviewFailure(malformed);
+  if (exact(response,["jsonrpc","id","error"])) {
+    const error=response.error;
+    if (!object(error) || typeof error.code!=="number" || !Number.isInteger(error.code)
+        || typeof error.message!=="string" || !object(error.data) || typeof error.data.internal_code!=="string") throw new PreviewFailure(malformed);
+    throw new PreviewFailure(error.data.internal_code==="ERR_STALE_REVISION"
+      ? "盘符状态或身份可能已变化，请重新读取本机盘符。"
+      : error.data.internal_code==="ERR_BUSY" ? "已有预览正在进行，请稍候重试。" : "无法预览该盘，尚未生成候选。请重试。");
+  }
+  if (!exact(response,["jsonrpc","id","result"]) || !validProjects(response.result,row)) throw new PreviewFailure(malformed);
+  return response.result;
+}
+function clearProjects(): void {
+  projectPanel.hidden=true;
+  projectReport.hidden=true;
+  projectCoverage.hidden=true;
+  projectCoverage.open=false;
+  projectCandidates.replaceChildren();
+  projectCoverageList.replaceChildren();
+  projectStatus.textContent="";
+}
+function appendText(target: HTMLUListElement, text: string): void {
+  const item=document.createElement("li");item.textContent=text;target.append(item);
+}
+function displayProjects(report: ProjectReport): void {
+  const inv=report.inventory;
+  projectStatus.textContent=inv.scope_complete ? `${report.root_path} 浅层查找完成：${report.projects.candidates.length} 个名称候选。`
+    : `${report.root_path} 有部分位置未完整读取：已见 ${report.projects.candidates.length} 个名称候选。`;
+  projectSummary.textContent=`范围：盘根为第 0 层，浅查 3 层目录及其直接文件。共完成读取 ${inv.directories_completed} 个目录；${inv.planned_boundaries} 项按计划未进入，${inv.gaps} 项读取缺口。不是全盘深查。`;
+  if (report.projects.candidates.length===0) appendText(projectCandidates,"本轮没有观察到符合名称条件的候选，不表示该盘没有项目。");
+  for (const row of report.projects.candidates) {
+    const label=row.relative_root==="." ? "盘根" : row.relative_root;
+    const incomplete=row.direct_coverage!=="completed" || row.observed_gap_in_subtree ? "；有读取缺口" : "";
+    appendText(projectCandidates,`${label}（${row.evidence.length} 项名称线索${incomplete}）`);
+  }
+  projectDeferred.textContent=`另有 ${report.projects.deferred.length} 组名称线索暂不足以列为项目候选。`;
+  if (report.coverage.length>0) {
+    projectCoverageTitle.textContent=`查看未进入范围及读取缺口（${report.coverage.length} 项）`;
+    for (const row of report.coverage) appendText(projectCoverageList,
+      `${row.relative_path==="." ? "盘根" : row.relative_path}：${row.status==="gap" ? "读取缺口" : "计划边界"} · ${coverageReasons[row.reason]}`);
+    projectCoverage.hidden=false;
+  }
+  projectReport.hidden=false;
+}
+async function previewProjects(row: Row, clicked: HTMLButtonElement): Promise<void> {
+  if (!native || busy || !row.available || row.kind!=="fixed") return;
+  busy=true;
+  clearProjects();
+  projectPanel.hidden=false;
+  projectPanel.setAttribute("aria-busy","true");
+  button.disabled=true;
+  const scans=Array.from(list.querySelectorAll<HTMLButtonElement>(".preview-projects"));
+  for (const scan of scans) scan.disabled=true;
+  clicked.textContent="正在预览…";
+  projectStatus.textContent=`正在浅查 ${row.path} 的目录和文件名称，请稍候…`;
+  try { displayProjects(await readProjects(++nextId,row)); }
+  catch(error) { projectStatus.textContent=error instanceof PreviewFailure ? error.message : "预览失败，请重试。"; }
+  finally {
+    busy=false;button.disabled=false;
+    for (const scan of scans) scan.disabled=false;
+    clicked.textContent="预览项目";
+    projectPanel.setAttribute("aria-busy","false");
+  }
+  projectPanel.scrollIntoView({block:"nearest"});
+}

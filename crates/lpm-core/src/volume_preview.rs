@@ -11,7 +11,7 @@ pub fn preview_volumes(params: &Value) -> R<Value> {
     preview_with(&scopes::Windows)
 }
 
-fn preview_with(platform: &impl Platform) -> R<Value> {
+pub(super) fn preview_with(platform: &impl Platform) -> R<Value> {
     let volumes = match scopes::enumerate_volumes(platform) {
         Ok(volumes) => volumes,
         Err(Error::Unsupported) => {
