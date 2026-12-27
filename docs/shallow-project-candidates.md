@@ -1,0 +1,7 @@
+# R5：从浅层事实提出开发项目名称证据（无分类写入）
+- 纯 Rust lpm_core::shallow_projects::ProjectCandidateCollector::new()，将 R4 单根 InventoryEvent 逐项传入 observe(event)，最后 finish(&InventorySummary)。不再访问文件系统、不打开清单/README或Git内容、不执行程序、不调用完整旧recognizer、旧台账、UI、规则学习或登记。只索引相关名称及普通目录/覆盖；无全根文件列表和旧150k recognizer输入上限。每根单独 collector，输出保R4根身份及scope_complete，只代表该策略范围。
+- 从既有 rules.json 的 project.manifest-and-entry / project.manifest-review / project.repository-with-entry 提取正向文件名/工程glob，复用既有glob编译；引用这些规则的正名称局部，不评价其负向条件或真实service/Git信号，不继承0.87等数字置信。普通同名manifest（包括空文件）是未验证名称标记，不是有效格式、源码或独立项目的证明；只检索旧固定名5与工程glob3。保已有scanner的 go.work 名称哨兵为未验证工作区提示。
+- 每个实际观察普通目录聚合一次：有manifest/工程或go.work名称证据，或普通.git目录/文件标记+旧repo-entry精确名，才产生开发项目根候选提示。入口只指既有同根名称模式（包括精确src/main.rs），不声称可启动。README、普通exe、入口only、.git-only不生成项目候选；孤立入口/Git标记可出现在deferred。同根多个manifest合并，无重复项目；单/多种观察标记性质，不是概率或独立归属；independent_project_verified 恒false，真实确认/后续判定另做。.git目录不称已验证repo，.git普通文件仅可能工作树标记，不读取其指向。其他类型（目录冒充manifest、链接/FIFO/未知）不是正文件标记。
+- R4计划未进入边界及已知依赖/环境名称上下文中发现的提示保为deferred；观测到普通pyvenv.cfg/conda-meta/history仅作既有environment name sentinel下延迟判定，保实际context marker路径。build/dist/target不因通用名称被阻；嵌套保各自候选，仅提示最近候选祖先路径，resources/*.asar.unpacked路径仅名称谨慎提示。不存在所有权/部署/版本/实际入口/跨根合并。普通同名项目、附属、多交付都不能仅靠路径强并。
+- 候选即使总体partial亦只保已见正证。每候选显示直接coverage状态及子树gap是否观察到，missing、深层或不可查看不是非项目，也不生成缺失/删除结论。finish核R4根/记录及coverage计数/状态，拒不完整stream。这里不要求用户逐条审批：未来简易模式可将未证实候选自动列为未分类，本切片既不自动归类也不写库。
+- 实际验证限Linux合成真实文件树及Windows GNU crate check；真实Windows项目、独立身份/版本/入口/关系、识别召回准确率、自动台账和用户UI旅程仍待实测。

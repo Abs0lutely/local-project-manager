@@ -3,6 +3,7 @@ mod extract;
 pub mod simulation;
 pub mod suite_declaration;
 pub mod source_declaration;
+pub mod shallow_project_names;
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

@@ -18,6 +18,7 @@ mod library_locations;
 mod registered_browse;
 mod scope_routes;
 mod volume_preview;
+pub mod shallow_projects;
 pub use volume_preview::preview_volumes;
 mod root_exclusions;
 mod manual_pin;
