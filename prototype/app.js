@@ -27,6 +27,8 @@ const returnToLibrary = document.getElementById("return-library");
 const correctCategory = document.getElementById("correct-category");
 const undoCategory = document.getElementById("undo-category");
 const undoCategoryHint = document.getElementById("undo-category-hint");
+const toggleIgnored = document.getElementById("toggle-ignored");
+const ignoredHint = document.getElementById("ignored-hint");
 const categoryDialog = document.getElementById("category-dialog");
 const categoryChoice = document.getElementById("category-choice");
 const categoryPreview = document.getElementById("category-preview");
@@ -66,6 +68,7 @@ let forwardExampleId = null;
 let detailExampleId = null;
 const categoryOverrides = new Map();
 const previousCategories = new Map();
+const ignoredProjects = new Set();
 
 function originalCategory(item) {
   return classifiedCategories.has(item.category) ? item.category : "未分类";
@@ -98,6 +101,7 @@ function renderLibrary() {
   const query = nameSearch.value.trim().toLowerCase();
   let selectedRowVisible = false;
   for (const item of exampleLedger.values()) {
+    if (ignoredProjects.has(item.id) !== (selectedCategory === "ignored")) continue;
     const locationMatches = typeof item.location === "string" && item.location.toLowerCase().includes(query);
     if (query && !item.name.toLowerCase().includes(query) && !locationMatches) continue;
     if (selectedDrive !== "all" && exampleDrives.get(item.id) !== selectedDrive) continue;
@@ -105,7 +109,7 @@ function renderLibrary() {
     const fields = projectFields(item);
     const matches = selectedCategory === "classified"
       ? fields.category !== "未分类"
-      : selectedCategory === "all" || selectedCategory === fields.category;
+      : selectedCategory === "all" || selectedCategory === "ignored" || selectedCategory === fields.category;
     if (!matches) continue;
 
     const row = libraryRows.insertRow();
@@ -198,6 +202,11 @@ function renderDetail(item) {
   undoCategoryHint.textContent = available
     ? "可撤销最近一次更正：" + fields.category + " → " + previous
     : "暂无可撤销的更正";
+  const ignored = ignoredProjects.has(item.id);
+  toggleIgnored.textContent = ignored ? "恢复管理" : "忽略项目";
+  ignoredHint.textContent = ignored
+    ? "已忽略：仅在「已忽略」中显示，可随时恢复。"
+    : "忽略只影响本次会话展示，不删除文件或项目数据。";
 }
 
 function applyCategory(item, next) {
@@ -252,6 +261,19 @@ undoCategory.addEventListener("click", () => {
   previousCategories.delete(item.id);
   applyCategory(item, previous);
   correctCategory.focus();
+});
+
+toggleIgnored.addEventListener("click", () => {
+  const item = exampleLedger.get(detailExampleId);
+  if (projectDetail.hidden || categoryDialog.open || !item) return;
+
+  if (ignoredProjects.has(item.id)) {
+    ignoredProjects.delete(item.id);
+  } else {
+    ignoredProjects.add(item.id);
+  }
+  renderDetail(item);
+  renderLibrary();
 });
 
 libraryRows.addEventListener("dblclick", event => {

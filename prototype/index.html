@@ -67,6 +67,7 @@
           <option data-category>资料与资源</option>
           <option data-category>安装包及归档</option>
           <option>未分类</option>
+          <option value="ignored">已忽略</option>
         </select>
       </div>
       <div class="library-filter">
@@ -117,6 +118,8 @@
       <button id="undo-category" class="library-nav" type="button" disabled aria-describedby="undo-category-hint">撤销更正</button>
       <p id="undo-category-hint" class="library-description" role="status">暂无可撤销的更正</p>
       <p class="library-description">仅修改本次会话的示例分类，刷新后不保留。</p>
+      <button id="toggle-ignored" class="library-nav" type="button" aria-describedby="ignored-hint">忽略项目</button>
+      <p id="ignored-hint" class="library-description" role="status">忽略只影响本次会话展示，不删除文件或项目数据。</p>
     </div>
   </main>
   <dialog id="category-dialog" class="category-dialog" aria-labelledby="category-dialog-title" aria-describedby="category-note">
