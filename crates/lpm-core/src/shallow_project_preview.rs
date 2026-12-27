@@ -44,7 +44,19 @@ fn reason_name(reason: CoverageReason) -> &'static str {
 /// Inspect one explicitly supplied ordinary local directory. No catalogue
 /// argument, database operation, file payload read, execution or persistence.
 pub fn preview_shallow_projects(root: &Path) -> Result<Value, CoreError> {
-    preview_inner(root, None)
+    observe_shallow_report(root).map(TrustedShallowReport::into_json)
+}
+
+// No public JSON-to-report constructor: consumers must generate the observation
+// from the actual R4 stream, never accept a caller-supplied report.
+pub(crate) struct TrustedShallowReport(Value);
+
+impl TrustedShallowReport {
+    pub(crate) fn into_json(self) -> Value { self.0 }
+}
+
+pub(crate) fn observe_shallow_report(root: &Path) -> Result<TrustedShallowReport, CoreError> {
+    preview_inner(root, None).map(TrustedShallowReport)
 }
 
 pub(crate) fn preview_expected_root(

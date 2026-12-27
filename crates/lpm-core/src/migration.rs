@@ -3,7 +3,7 @@ use super::*;
 use rusqlite::{backup::{Backup,StepResult},ErrorCode};
 use std::{io::Write,path::PathBuf,time::Instant};
 
-pub(super) const CURRENT:i64=9;
+pub(super) const CURRENT:i64=10;
 pub(super) const DDL2:&str=include_str!("../../../migrations/002.sql");
 pub(super) const DDL3:&str=include_str!("../../../migrations/003.sql");
 pub(super) const DDL4:&str=include_str!("../../../migrations/004.sql");
@@ -12,6 +12,7 @@ pub(super) const DDL6:&str=include_str!("../../../migrations/006.sql");
 pub(super) const DDL7:&str=include_str!("../../../migrations/007.sql");
 pub(super) const DDL8:&str=include_str!("../../../migrations/008.sql");
 pub(super) const DDL9:&str=include_str!("../../../migrations/009.sql");
+pub(super) const DDL10:&str=include_str!("../../../migrations/010.sql");
 
 fn db_error(e:rusqlite::Error)->CoreError{
     match e.sqlite_error_code(){
@@ -34,7 +35,7 @@ pub(super) fn validate_header(c:&Connection)->R<i64>{
     let mut q=c.prepare("SELECT version,name,applied_at FROM schema_migrations ORDER BY version").map_err(db_error)?;
     let rows=q.query_map([],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?)))
         .map_err(db_error)?.collect::<rusqlite::Result<Vec<_>>>().map_err(db_error)?;
-    let expected=vec![(1,"initial"),(2,"active_asset_search_index"),(3,"physical_resource_identity"),(4,"archive_package_health"),(5,"deployment_size_observations"),(6,"entry_runtime_intent"),(7,"user_output_backup_token"),(8,"asset_merge_token"),(9,"deployment_split_token")].into_iter().take(v as usize).collect::<Vec<_>>();
+    let expected=vec![(1,"initial"),(2,"active_asset_search_index"),(3,"physical_resource_identity"),(4,"archive_package_health"),(5,"deployment_size_observations"),(6,"entry_runtime_intent"),(7,"user_output_backup_token"),(8,"asset_merge_token"),(9,"deployment_split_token"),(10,"provisional_shallow_library")].into_iter().take(v as usize).collect::<Vec<_>>();
     if rows.len()!=expected.len() || rows.iter().zip(expected).any(|(a,b)|a.0!=b.0||a.1!=b.1||a.2.trim().is_empty()){
         return Err(schema_error("迁移版本日志与库版本不一致；不会补写。"));
     }
@@ -75,6 +76,14 @@ pub(super) fn validate_header(c:&Connection)->R<i64>{
         }
     }
     if v>=7{let expected=expected_schema(v)?.into_iter().find(|r|r.0=="table"&&r.1=="confirm_tokens").ok_or_else(||schema_error("缺少确认令牌定义"))?;let actual:Option<String>=c.query_row("SELECT sql FROM sqlite_schema WHERE name='confirm_tokens' AND type='table'",[],|r|r.get(0)).optional().map_err(db_error)?;if actual.as_ref()!=Some(&expected.3){return Err(schema_error("确认令牌结构不符；不修补"))}}
+    if v>=10 {
+        let comparison=expected_schema(10)?;
+        for name in ["provisional_shallow_reports","provisional_shallow_candidates","idx_provisional_shallow_reports_root"] {
+            let expected=comparison.iter().find(|r|r.1==name).ok_or_else(||schema_error("缺少暂定库迁移定义"))?;
+            let found:Option<String>=c.query_row("SELECT sql FROM sqlite_schema WHERE name=?",[name],|r|r.get(0)).optional().map_err(db_error)?;
+            if found.as_ref()!=Some(&expected.3){return Err(schema_error("暂定库结构缺失或不符；不会修补受损库。"))}
+        }
+    }
     revision(c)?;
     Ok(v)
 }
@@ -109,6 +118,7 @@ fn expected_schema_with_picker(v:i64,picker:bool)->R<Schema>{
     if v>=7{c.execute_batch(DDL7).map_err(db_error)?}
     if v>=8{c.execute_batch(DDL8).map_err(db_error)?}
     if v>=9{c.execute_batch(DDL9).map_err(db_error)?}
+    if v>=10{c.execute_batch(DDL10).map_err(db_error)?}
     if picker{pandian_m1_scopes::install_schema(&mut c).map_err(|_|schema_error("扫描范围辅助表定义无法核验"))?;}
     schema(&c)
 }
@@ -271,7 +281,8 @@ fn migrate_bound_impl(dir:&Path,bound:Option<&StartupMigrationPlan>,after_ddl:im
         if v<6{tx.execute_batch(DDL6).map_err(db_error)?;}
         if v<7{tx.execute_batch(DDL7).map_err(db_error)?;}
         if v<8{tx.execute_batch(DDL8).map_err(db_error)?;}
-        tx.execute_batch(DDL9).map_err(db_error)?;
+        if v<9{tx.execute_batch(DDL9).map_err(db_error)?;}
+        tx.execute_batch(DDL10).map_err(db_error)?;
         after_ddl(&tx)?;
         if tx.execute("UPDATE catalog_meta SET global_revision=global_revision+1,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=1 AND global_revision=?",[old_revision]).map_err(db_error)?!=1{
             return Err(schema_error("迁移修订号异常。"))

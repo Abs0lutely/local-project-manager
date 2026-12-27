@@ -2,7 +2,7 @@ use serde_json::{json, Value};
 use std::{env, io::{self, Write}, path::PathBuf, process::ExitCode};
 const HELP: &str = "运行（仅Windows短时前台）：launch entries | launch review-preview JSON | launch review-apply JSON | launch start-preview JSON | launch start JSON | run ID --wait --confirm --revision N --digest SHA256 | ps | launch reconcile\n组合启动配置（不执行）：launch groups JSON | launch group-choices JSON | launch group-get JSON | launch group-plan JSON | launch group-preview JSON | launch group-apply JSON | run --group ID（明确拒启动）\nlpm [--json] [--data-dir PATH] search [QUERY] [--kind K] [--location VOL] [--tag T] [--page N] [--page-size N]\nlpm [--json] [--data-dir PATH] asset show ID\nlpm [--json] --data-dir PATH health\nlpm [--json] --data-dir PATH init\nlpm [--json] --data-dir PATH upgrade --confirm\n定位现有记录：asset locate ABS_LOCAL_PATH（只定位，不执行或扫描）\n发现：root add ABS [--depth N] | root list | discovery scan ROOT_ID --confirm | discovery query JSON\n逐根预算：discovery prepare ROOT [ROOT...] --confirm [--root-budgets JSON] [--batch-max-entries N] [--segmented [--revalidation-max-ms N]]\n分段：discovery pending-segments | discovery step TASK | discovery continue TASK | discovery scoped-preview TASK | discovery deepen TASK --confirm | discovery retry-local TASK --confirm\n分类锁：review pin-preview JSON | review pin-apply JSON | review undo JSON\n本轮跨页分类：review classify-preview JSON | review classify-apply JSON | review classify-undo JSON\n匿名同轮观察：discovery query JSON (discovery.observations)；精确本机核对：discovery observations-join（从 stdin 读 JSON）
 逐条排除依据：discovery query JSON (discovery.exclusions)；下次扫描排除：root exclusions ID | root set-exclusions JSON\n规则：rules list | rules import-preview FILE | rules import FILE --revision N --digest SHA256 --confirm（仅存禁用） | rules activation-preview JSON | rules set-enabled JSON | rules simulate --pack FILE --root-id ID [--root-id ID]\n个人草案（仅禁用）：rules personal-list | rules personal-preview JSON | rules personal-save JSON | rules personal-simulate JSON | rules personal-withdraw-preview JSON | rules personal-withdraw JSON\n个人待审建议：rules personal-advice-preview JSON | rules personal-advice-apply JSON | discovery query JSON (discovery.personal_advice)，仅普通单根，不自动归属\n空间：space analyze JSON | space run TASK | tasks get TASK | tasks cancel TASK | space active | space recover JSON（仅同物理台账失联任务标失败未知，不终止进程）
-只读盘符预览：scope preview-volumes（不创建台账或扫描）\n只读项目名称预览：discovery preview-projects --root ABS_LOCAL_PATH（单根浅层，不需要台账）\n其他命令：backup create --catalog | backup list | restore preview ID --isolated-trial | restore apply TOKEN | journal list | asset edit ID REV PATCH_JSON";
+只读盘符预览：scope preview-volumes（不创建台账或扫描）\n只读项目名称预览：discovery preview-projects --root ABS_LOCAL_PATH（单根浅层，不需要台账）\n暂定库（未分类）：--data-dir EXISTING discovery import-shallow --root ABS_LOCAL_PATH | discovery provisional-list | discovery provisional-report SHA256（名称证据，不登记正式资产）\n其他命令：backup create --catalog | backup list | restore preview ID --isolated-trial | restore apply TOKEN | journal list | asset edit ID REV PATCH_JSON";
 
 fn next(args:&[String], i:&mut usize, flag:&str)->Result<String,String>{
     *i+=1;
@@ -66,6 +66,9 @@ fn parse(args: &[String])->Result<(&'static str,Value),String>{
           let depth=if args.len()==5{args[4].parse::<u8>().map_err(|_|"深度无效")?}else{6};
           Ok(("roots.add",json!({"path":args[2],"depth":depth})))
         },
+        Some("discovery") if args.len()==4&&args[1]=="import-shallow"&&args[2]=="--root"&&PathBuf::from(&args[3]).is_absolute()=>Ok(("discovery.import_shallow",json!({"root":args[3]}))),
+        Some("discovery") if args==["discovery","provisional-list"]=>Ok(("discovery.provisional_list",json!({}))),
+        Some("discovery") if args.len()==3&&args[1]=="provisional-report"=>Ok(("discovery.provisional_report",json!({"report_digest":args[2]}))),
         Some("discovery") if args.len()>=4&&args[1]=="prepare"=>{
           let (mut confirmed,mut installation,mut menu)=(false,false,false);let mut ids=vec![];
           let mut root_budgets=None;let mut batch_max_entries=None;let mut segmented=false;let mut validate_ms=None;let mut expected_revision=None;let mut single_root=None;let mut it=args[2..].iter();
@@ -312,6 +315,12 @@ fn main()->ExitCode {
                 }
             }
         };
+    }
+    if args.first().map(String::as_str)==Some("discovery") && args.get(1).is_some_and(|s|matches!(s.as_str(),"import-shallow"|"provisional-list"|"provisional-report")) {
+        let data_flags=raw.iter().filter(|s|s.as_str()=="--data-dir"||s.starts_with("--data-dir=")).count();
+        if !raw_os.iter().all(|arg|arg.to_str().is_some()) || data_flags!=1 {
+            return output(machine,quiet,"discovery",Value::Null,json!({"code":"ERR_VALIDATION","message":"暂定库须明确指定一个可无损表示的 --data-dir。"}),2);
+        }
     }
     let cmd=if args.first().map(String::as_str)==Some("rules") && args.get(1).map(String::as_str)==Some("simulate"){"rules simulate"}else if args.first().map(String::as_str)==Some("asset") && args.get(1).map(String::as_str)==Some("show"){"asset show"}else if args.first().map(String::as_str)==Some("asset") && args.get(1).map(String::as_str)==Some("locate"){"asset locate"}else{args.first().map(String::as_str).unwrap_or("")};
     let parsed=if let Some(e)=error {Err(e)} else if help || args.is_empty() {

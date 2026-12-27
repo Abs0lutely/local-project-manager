@@ -234,7 +234,7 @@ fn publish_tx(t:&rusqlite::Transaction,a:Scope<'_>,session:&str,scan_status:&str
  if !word(a.root_id)||!word(a.volume_id)||a.depth>32||!abs(a.canonical_root)||!["low","balanced","turbo"].contains(&a.resource_tier)||a.rule_hash.len()!=64||!a.rule_hash.bytes().all(|b|b.is_ascii_hexdigit())||!word(session)||!["completed","failed","offline","limited","canceled"].contains(&scan_status){return Err(err("invalid scope"))}
  let mut raw=recognition["candidates"].as_array().ok_or_else(||err("missing typed output"))?.clone();if coverage.len()>200000||raw.len()>100000{return Err(err("staging budget exceeded"))}
  let foreign:i64=t.pragma_query_value(None,"foreign_keys",|r|r.get(0)).map_err(bad)?;let version:i64=t.pragma_query_value(None,"user_version",|r|r.get(0)).map_err(bad)?;
- if foreign!=1||!matches!(version,2|3|4|5|6|7|8|9){return Err(err("an initialized v2/v3/v4/v5/v6/v7/v8/v9 catalog with foreign keys enabled is required"))}
+ if foreign!=1||!matches!(version,2|3|4|5|6|7|8|9|10){return Err(err("an initialized v2/v3/v4/v5/v6/v7/v8/v9/v10 catalog with foreign keys enabled is required"))}
  let rev:i64=t.query_row("SELECT global_revision FROM catalog_meta WHERE id=1",[],|r|r.get(0)).map_err(bad)?;if rev!=revision{return Err(err("ERR_STALE_REVISION"))}
  recheck_rules(t,&recognition["rule_snapshot_v85"],a.rule_hash)?;
  let prior:Option<(String,Option<String>,Option<String>)>=t.query_row("SELECT path,volume_id,last_baseline_scan_id FROM scan_roots WHERE id=?",[a.root_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(bad)?;

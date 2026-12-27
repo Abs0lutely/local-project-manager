@@ -1,0 +1,329 @@
+//! Durable, explicitly unclassified name observations. These are not formal
+//! assets, deployments, entrypoints, review decisions, or verified ownership.
+use crate::{
+    connection, err, migration,
+    shallow_project_preview::{observe_shallow_report, TrustedShallowReport},
+    R,
+};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
+
+fn invalid_report() -> crate::CoreError {
+    err("ERR_INTERNAL", "浅查观察报告结构不一致；未保存任何候选。")
+}
+fn invalid_request() -> crate::CoreError {
+    err("ERR_VALIDATION", "暂定库请求字段无效。")
+}
+fn required_text<'a>(v: &'a Value, field: &str) -> R<&'a str> {
+    v[field]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(invalid_report)
+}
+fn digest(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+fn decode(text: &str) -> R<Value> {
+    serde_json::from_str(text).map_err(|_| err("ERR_DB_INCOMPATIBLE", "已保存的暂定观察格式无效。"))
+}
+
+fn current_catalog(data: &Path, write: bool) -> R<Connection> {
+    let c = connection(data, write)?;
+    if migration::version(&c)? != migration::CURRENT {
+        return Err(err("ERR_DB_INCOMPATIBLE", "暂定库需要先明确升级现有台账。"));
+    }
+    Ok(c)
+}
+
+#[derive(Debug)]
+struct Group {
+    family: &'static str,
+    relative_root: String,
+    evidence: Value,
+}
+
+/// Both group and member evidence derive only from the internal collector.
+/// If grouping was withheld, keep the full original report but don't invent
+/// a fallback group. Verify normal group coverage against its source rows.
+fn observed_groups(report: &Value, root: &Value) -> R<Vec<Group>> {
+    let mut result = Vec::new();
+    for (family, raw_key, groups_key) in [
+        ("project_names", "projects", "project_groups"),
+        ("software_names", "software_candidates", "software_groups"),
+    ] {
+        let raw = &report[raw_key];
+        let projected = &report[groups_key];
+        if raw["root_identity"] != *root
+            || projected["root_identity"] != *root
+            || raw["inventory_scope_complete"] != report["inventory"]["scope_complete"]
+            || !raw["deferred"].is_array()
+        {
+            return Err(invalid_report());
+        }
+        let entries = raw["candidates"].as_array().ok_or_else(invalid_report)?;
+        let groups = projected["groups"].as_array().ok_or_else(invalid_report)?;
+        if projected["observed_candidate_count"].as_u64() != Some(entries.len() as u64) {
+            return Err(invalid_report());
+        }
+        match projected["state"].as_str() {
+            Some("unavailable") if groups.is_empty() => continue,
+            Some("grouped") => {}
+            _ => return Err(invalid_report()),
+        }
+        if projected["group_count"].as_u64() != Some(groups.len() as u64)
+            || projected["nested_candidate_count"].as_u64()
+                != entries.len().checked_sub(groups.len()).map(|n| n as u64)
+        {
+            return Err(invalid_report());
+        }
+        let mut by_path = BTreeMap::new();
+        for candidate in entries {
+            let path = required_text(candidate, "relative_root")?;
+            if by_path.insert(path, candidate).is_some() {
+                return Err(invalid_report());
+            }
+        }
+        let mut seen = BTreeSet::new();
+        for group in groups {
+            let path = required_text(group, "relative_root")?;
+            let members = group["members"].as_array().ok_or_else(invalid_report)?;
+            let mut observations = Vec::with_capacity(members.len());
+            let mut has_root = false;
+            for member in members {
+                let member_path = required_text(member, "relative_root")?;
+                let candidate = by_path.get(member_path).ok_or_else(invalid_report)?;
+                if !seen.insert(member_path) {
+                    return Err(invalid_report());
+                }
+                has_root |= member_path == path;
+                observations.push(*candidate);
+            }
+            if !has_root {
+                return Err(invalid_report());
+            }
+            result.push(Group {
+                family,
+                relative_root: path.to_owned(),
+                evidence: json!({
+                    "group":group,
+                    "observed_members":observations,
+                    "boundary_policy":projected.get("boundary_policy")
+                }),
+            });
+        }
+        if seen.len() != entries.len() {
+            return Err(invalid_report());
+        }
+    }
+    Ok(result)
+}
+
+/// Atomically persist the actual fresh R4-derived report, plus one provisional
+/// row per group and source. No public deserializing constructor accepts a
+/// report from CLI/renderer input. History is content-addressed; incomplete
+/// and empty observations may update/add evidence, never erase unseen rows.
+fn persist(data: &Path, observed: TrustedShallowReport) -> R<Value> {
+    let report = observed.into_json();
+    let identity = &report["inventory"]["root_identity"];
+    let volume = required_text(identity, "volume_id")?;
+    let file = required_text(identity, "file_id")?;
+    let root_path = required_text(&report, "root_path")?;
+    if report["inventory"]["scope_complete"].as_bool().is_none() || !report["coverage"].is_array() {
+        return Err(invalid_report());
+    }
+    let groups = observed_groups(&report, identity)?;
+    let text = report.to_string();
+    let report_digest = digest(text.as_bytes());
+    let mut c = current_catalog(data, true)?;
+    let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let previous: i64 = tx.query_row(
+        "SELECT global_revision FROM catalog_meta WHERE id=1",
+        [],
+        |r| r.get(0),
+    )?;
+    let revision = previous
+        .checked_add(1)
+        .ok_or_else(|| err("ERR_DB_INCOMPATIBLE", "台账修订号越界。"))?;
+    let seen: String = tx.query_row("SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')", [], |r| {
+        r.get(0)
+    })?;
+    let stored = tx.execute(
+        "INSERT INTO provisional_shallow_reports(report_digest,root_volume_id,root_file_id,root_path,report_json,first_seen,last_seen,last_seen_revision)
+         VALUES(?1,?2,?3,?4,?5,?6,?6,?7)
+         ON CONFLICT(report_digest) DO UPDATE SET last_seen=excluded.last_seen,last_seen_revision=excluded.last_seen_revision
+         WHERE root_volume_id=excluded.root_volume_id AND root_file_id=excluded.root_file_id
+           AND root_path=excluded.root_path AND report_json=excluded.report_json",
+        params![report_digest, volume, file, root_path, text, seen, revision],
+    )?;
+    if stored != 1 {
+        return Err(invalid_report());
+    }
+    let mut inserted = 0;
+    let mut revisited = 0;
+    for g in &groups {
+        // Exact path within one physical observation root and one source
+        // family, not a claim that a product persists there. Project and
+        // executable-name evidence never become one silently merged entity.
+        let provisional_id = digest(
+            json!([volume, file, g.family, g.relative_root])
+                .to_string()
+                .as_bytes(),
+        );
+        let added = tx.execute(
+            "INSERT INTO provisional_shallow_candidates(provisional_id,root_volume_id,root_file_id,source_family,relative_group_path,group_evidence_json,last_report_digest,first_seen,last_seen,last_seen_revision)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?8,?9)
+             ON CONFLICT(root_volume_id,root_file_id,source_family,relative_group_path) DO NOTHING",
+            params![provisional_id, volume, file, g.family, g.relative_root, g.evidence.to_string(), report_digest, seen, revision],
+        )?;
+        if added == 1 {
+            inserted += 1;
+        } else {
+            // Never rewrite classification, original identity or first_seen.
+            // No manual-edit method exists for provisional rows in R17.
+            let n = tx.execute(
+                "UPDATE provisional_shallow_candidates SET group_evidence_json=?1,last_report_digest=?2,last_seen=?3,last_seen_revision=?4
+                 WHERE root_volume_id=?5 AND root_file_id=?6 AND source_family=?7 AND relative_group_path=?8 AND provisional_id=?9",
+                params![g.evidence.to_string(),report_digest,seen,revision,volume,file,g.family,g.relative_root,provisional_id],
+            )?;
+            if n != 1 {
+                return Err(invalid_report());
+            }
+            revisited += 1;
+        }
+    }
+    if tx.execute("UPDATE catalog_meta SET global_revision=?1,updated_at=?2 WHERE id=1 AND global_revision=?3",
+                  params![revision,seen,previous])? != 1 {
+        return Err(err("ERR_STALE_REVISION", "暂定观察保存时台账修订号已改变。"));
+    }
+    tx.commit()?;
+    Ok(json!({
+        "report_digest":report_digest,
+        "root_identity":identity,
+        "root_path":root_path,
+        "scope_complete":report["inventory"]["scope_complete"],
+        "candidates_observed":groups.len(),
+        "inserted":inserted,
+        "revisited":revisited,
+        "category":"unclassified",
+        "global_revision":revision,
+        "formal_assets_registered":0
+    }))
+}
+
+fn import_shallow(data: &Path, p: &Value) -> R<Value> {
+    crate::scan_jobs::object(p, &["root"])?;
+    let root = p["root"]
+        .as_str()
+        .map(Path::new)
+        .filter(|p| p.is_absolute())
+        .ok_or_else(invalid_request)?;
+    // Refuse absent/old catalogue before scanning. No implicit creation or
+    // upgrade. The writable open is checked again after the read-only scan.
+    drop(current_catalog(data, false)?);
+    persist(data, observe_shallow_report(root)?)
+}
+
+fn list(data: &Path, p: &Value) -> R<Value> {
+    crate::scan_jobs::object(p, &[])?;
+    let mut c = current_catalog(data, false)?;
+    // One SQLite read transaction, so candidate pointers and report summaries
+    // cannot be observed at different revisions.
+    let tx = c.transaction()?;
+    let items = {
+        let mut q = tx.prepare(
+            "SELECT provisional_id,root_volume_id,root_file_id,source_family,relative_group_path,category,group_evidence_json,last_report_digest,first_seen,last_seen,last_seen_revision
+             FROM provisional_shallow_candidates ORDER BY root_volume_id,root_file_id,source_family,relative_group_path"
+        )?;
+        let mut rows = q.query([])?;
+        let mut out = Vec::new();
+        while let Some(r) = rows.next()? {
+            let evidence: String = r.get(6)?;
+            out.push(json!({
+                "provisional_id":r.get::<_,String>(0)?,
+                "root_identity":{"volume_id":r.get::<_,String>(1)?,"file_id":r.get::<_,String>(2)?},
+                "source_family":r.get::<_,String>(3)?,
+                "relative_group_path":r.get::<_,String>(4)?,
+                "category":r.get::<_,String>(5)?,
+                "group_evidence":decode(&evidence)?,
+                "last_report_digest":r.get::<_,String>(7)?,
+                "first_seen":r.get::<_,String>(8)?,"last_seen":r.get::<_,String>(9)?,
+                "last_seen_revision":r.get::<_,i64>(10)?
+            }));
+        }
+        out
+    };
+    let reports = {
+        let mut q = tx.prepare(
+            "SELECT report_digest,root_volume_id,root_file_id,root_path,report_json,first_seen,last_seen,last_seen_revision
+             FROM provisional_shallow_reports ORDER BY last_seen_revision DESC,report_digest"
+        )?;
+        let mut rows = q.query([])?;
+        let mut out = Vec::new();
+        while let Some(r) = rows.next()? {
+            let evidence: String = r.get(4)?;
+            let original = decode(&evidence)?;
+            out.push(json!({
+                "report_digest":r.get::<_,String>(0)?,
+                "root_identity":{"volume_id":r.get::<_,String>(1)?,"file_id":r.get::<_,String>(2)?},
+                "root_path":r.get::<_,String>(3)?,
+                "inventory":original["inventory"],
+                "project_groups":original["project_groups"]["group_count"],
+                "software_groups":original["software_groups"]["group_count"],
+                "project_deferred":original["projects"]["deferred"].as_array().map(Vec::len),
+                "software_deferred":original["software_candidates"]["deferred"].as_array().map(Vec::len),
+                "first_seen":r.get::<_,String>(5)?,"last_seen":r.get::<_,String>(6)?,
+                "last_seen_revision":r.get::<_,i64>(7)?
+            }));
+        }
+        out
+    };
+    let revision: i64 = tx.query_row(
+        "SELECT global_revision FROM catalog_meta WHERE id=1",
+        [],
+        |r| r.get(0),
+    )?;
+    tx.commit()?;
+    Ok(json!({"items":items,"reports":reports,"global_revision":revision}))
+}
+
+fn read_report(data: &Path, p: &Value) -> R<Value> {
+    crate::scan_jobs::object(p, &["report_digest"])?;
+    let key = p["report_digest"]
+        .as_str()
+        .filter(|s| {
+            s.len() == 64
+                && s.bytes()
+                    .all(|c| c.is_ascii_digit() || matches!(c, b'a'..=b'f'))
+        })
+        .ok_or_else(invalid_request)?;
+    let c = current_catalog(data, false)?;
+    let original: String = c
+        .query_row(
+            "SELECT report_json FROM provisional_shallow_reports WHERE report_digest=?1",
+            [key],
+            |r| r.get(0),
+        )
+        .optional()?
+        .ok_or_else(|| err("ERR_NOT_FOUND", "没有找到该暂定观察报告。"))?;
+    if digest(original.as_bytes()) != key {
+        return Err(err("ERR_DB_INCOMPATIBLE", "已保存观察报告的摘要不一致。"));
+    }
+    Ok(json!({"report_digest":key,"report":decode(&original)?}))
+}
+
+pub(crate) fn route(data: &Path, method: &str, p: &Value) -> R<Value> {
+    match method {
+        "discovery.import_shallow" => import_shallow(data, p),
+        "discovery.provisional_list" => list(data, p),
+        "discovery.provisional_report" => read_report(data, p),
+        _ => Err(invalid_request()),
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -12,7 +12,7 @@ fn invalid()->String{"ERR_VALIDATION".into()}
 fn nonce()->R<String>{let mut b=[0;16];getrandom::getrandom(&mut b).map_err(|_|"ERR_RANDOM")?;Ok(b.iter().map(|n|format!("{n:02x}")).collect())}
 fn tok(s:&str)->bool{!s.is_empty()&&s.len()<=128&&s.bytes().all(|b|b.is_ascii_alphanumeric()||b".:_-".contains(&b))}
 fn relative(s:&str)->bool{s=="."||!s.is_empty()&&s.len()<=32760&&s.split('/').all(|part|!part.is_empty()&&part!="."&&part!=".."&&!part.contains([':', '\\','<','>','*','?','|','"'])&&!part.chars().any(char::is_control))}
-fn current(c:&Connection)->R<i64>{if c.pragma_query_value(None,"foreign_keys",|r|r.get::<_,i64>(0)).map_err(db)?!=1||!matches!(c.pragma_query_value(None,"user_version",|r|r.get::<_,i64>(0)).map_err(db)?,2|3|4|5|6|7|8|9){return Err("ERR_DB_INCOMPATIBLE".into())}c.query_row("SELECT global_revision FROM catalog_meta WHERE id=1",[],|r|r.get(0)).map_err(db)}
+fn current(c:&Connection)->R<i64>{if c.pragma_query_value(None,"foreign_keys",|r|r.get::<_,i64>(0)).map_err(db)?!=1||!matches!(c.pragma_query_value(None,"user_version",|r|r.get::<_,i64>(0)).map_err(db)?,2|3|4|5|6|7|8|9|10){return Err("ERR_DB_INCOMPATIBLE".into())}c.query_row("SELECT global_revision FROM catalog_meta WHERE id=1",[],|r|r.get(0)).map_err(db)}
 fn check(c:&Connection,expected:i64)->R<()> {if current(c)?!=expected||expected==i64::MAX{return Err("ERR_STALE_REVISION".into())}Ok(())}
 fn bump(c:&Connection,old:i64)->R<()> {if c.execute("UPDATE catalog_meta SET global_revision=global_revision+1,updated_at=datetime('now') WHERE id=1 AND global_revision=?",[old]).map_err(db)?!=1{return Err("ERR_STALE_REVISION".into())}Ok(())}
 struct Item{id:String,state:String,change:String,prior:Option<String>,prop:V,root:String,volume:String,covered:bool,pinned_exe_mode:&'static str}

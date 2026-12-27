@@ -78,7 +78,7 @@ pub fn validate_saved_filter(p:&Value)->Result<Value>{
 /// touch the filesystem, or change a SQLite row; caller must use its own local catalog ACL.
 pub fn search(c: &Connection, p: &Value) -> Result<Value> {
     let version=c.pragma_query_value(None,"user_version",|r|r.get::<_,i64>(0)).map_err(storage)?;
-    if !matches!(version,2|3|4|5|6|7|8|9) {return Err("ERR_DB_INCOMPATIBLE".into());}
+    if !matches!(version,2|3|4|5|6|7|8|9|10) {return Err("ERR_DB_INCOMPATIBLE".into());}
     let mut resolved=parse(p)?;
     if let Some(id)=resolved["saved_view_id"].as_str() {
         let raw:Option<String>=c.query_row("SELECT filter_json FROM saved_views WHERE id=?1 AND length(filter_json)<=65536",[id],|r|r.get(0)).optional().map_err(storage)?;
