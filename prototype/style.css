@@ -31,7 +31,7 @@ body { margin: 0; background: var(--bg); color: var(--ink); font-size: 14px; lin
   background: var(--accent2); color: var(--ink); font-size: 12px; font-weight: 600;
   border-radius: 5px; padding: 4px 8px; text-align: center;
 }
-.home, .library, .project-detail, .run-center, .settings { max-width: 980px; margin: 42px auto 0; padding: 0 27px; }
+.home, .library, .project-detail, .run-center, .rules, .settings { max-width: 980px; margin: 42px auto 0; padding: 0 27px; }
 .home-hero {
   display: grid; grid-template-columns: minmax(0, 1fr) 240px; gap: 24px;
   align-items: center; padding: 32px 0 39px; border-bottom: 1px solid var(--line);
@@ -55,7 +55,7 @@ h1 { font-size: 35px; max-width: 520px; font-weight: 650; line-height: 1.25; mar
 .lens { fill: var(--accent2); stroke: var(--accent); stroke-width: 4; }
 .lens-handle { stroke: var(--accent); stroke-width: 6; stroke-linecap: round; }
 @media (max-width: 700px) {
-  .home, .library, .project-detail, .run-center, .settings { margin-top: 16px; padding: 0 20px; }
+  .home, .library, .project-detail, .run-center, .rules, .settings { margin-top: 16px; padding: 0 20px; }
   .home-hero { display: block; padding: 26px 0; }
   h1 { font-size: 28px; }
   .home-art { display: none; }
@@ -197,13 +197,21 @@ h1 { font-size: 35px; max-width: 520px; font-weight: 650; line-height: 1.25; mar
 .run-start { margin-top: 20px; }
 .appearance-field { margin-top: 20px; }
 .appearance-choice { width: min(100%, 240px); }
-@media (max-width: 480px) {
-  .shell-nav-button { min-width: 0; gap: 5px; padding-inline: 5px; font-size: 13px; }
+@media (max-width: 560px) {
+  .shell-nav-button { min-width: 0; flex-direction: column; gap: 2px; padding: 5px; font-size: 13px; white-space: nowrap; }
   .shell-nav-button svg { width: 17px; height: 17px; }
 }
-@media (max-width: 420px) {
-  .shell-nav-button { flex-direction: column; gap: 2px; padding-block: 5px; white-space: nowrap; }
+@media (max-width: 380px) {
+  .shell-nav-button { padding-inline: 0; font-size: 12px; }
 }
+
+.rules-overview-title { margin: 20px 0 0; font-size: 21px; }
+.rules-table { width: 100%; max-width: 700px; border-collapse: collapse; table-layout: fixed; }
+.rules-table :is(th, td) { padding: 9px 8px; text-align: start; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.rules-table thead { color: var(--muted); }
+.rules-table thead th:first-child { width: 40%; }
+.rules-table tbody th { font-weight: 600; }
+.rules-ignored { display: block; color: var(--muted); font-size: 13px; font-weight: 400; }
 
 .detail-launch { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 12px; }
 .detail-launch[hidden] { display: none; }

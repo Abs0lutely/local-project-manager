@@ -26,6 +26,10 @@
         <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M8 5v14l12-7Z"/></svg>
         <span>运行中心</span>
       </button>
+      <button id="nav-rules" class="shell-nav-button" type="button" aria-controls="rules">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 3h10l4 4v14H5zM15 3v5h4M8 11h8m-8 4h8m-8 3h5"/></svg>
+        <span>识别规则</span>
+      </button>
       <button id="nav-settings" class="shell-nav-button" type="button" aria-controls="settings">
         <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M10 3h4l.7 2.5 2 .9 2.4-1 2 3.5-1.7 1.9v2.4l1.7 1.9-2 3.5-2.4-1-2 .9L14 21h-4l-.7-2.5-2-.9-2.4 1-2-3.5 1.7-1.9v-2.4L2.9 8.9l2-3.5 2.4 1 2-.9Z"/><circle cx="12" cy="12" r="3"/></svg>
         <span>设置</span>
@@ -165,6 +169,16 @@
     <button id="run-start" class="primary run-start" type="button" disabled>模拟启动</button>
     <p id="run-empty" class="library-description" role="status"></p>
     <p id="run-feedback" class="feedback" role="status"></p>
+  </main>
+  <main class="rules" id="rules" aria-labelledby="rules-title" hidden>
+    <h1 id="rules-title" tabindex="-1">识别规则</h1>
+    <h2 class="rules-overview-title" id="rules-overview-title">个人更正总览</h2>
+    <p class="library-description">更正仅适用于对应项目和本次会话。未进行自动规则学习。</p>
+    <p class="library-description" id="rules-empty">本次会话暂无个人更正。</p>
+    <table class="rules-table" id="rules-table" aria-labelledby="rules-overview-title" hidden>
+      <thead><tr><th scope="col">项目</th><th scope="col">原始类别</th><th scope="col">当前类别</th></tr></thead>
+      <tbody id="rules-rows"></tbody>
+    </table>
   </main>
   <main class="settings" id="settings" aria-labelledby="settings-title" hidden>
     <h1 id="settings-title" tabindex="-1">设置</h1>

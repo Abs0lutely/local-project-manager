@@ -59,6 +59,12 @@ const returnHome = document.getElementById("return-home");
 const navHome = document.getElementById("nav-home");
 const navLibrary = document.getElementById("nav-library");
 const navRun = document.getElementById("nav-run");
+const navRules = document.getElementById("nav-rules");
+const rules = document.getElementById("rules");
+const rulesTitle = document.getElementById("rules-title");
+const rulesTable = document.getElementById("rules-table");
+const rulesRows = document.getElementById("rules-rows");
+const rulesEmpty = document.getElementById("rules-empty");
 const navSettings = document.getElementById("nav-settings");
 const settings = document.getElementById("settings");
 const settingsTitle = document.getElementById("settings-title");
@@ -526,21 +532,24 @@ function navigationBlocked() {
 }
 
 function syncNavigation() {
-  const current = !home.hidden ? navHome : !runCenter.hidden ? navRun : !settings.hidden ? navSettings : navLibrary;
-  for (const button of [navHome, navLibrary, navRun, navSettings]) {
+  const current = !home.hidden ? navHome : !runCenter.hidden ? navRun
+    : !rules.hidden ? navRules : !settings.hidden ? navSettings : navLibrary;
+  for (const button of [navHome, navLibrary, navRun, navRules, navSettings]) {
     if (button === current) button.setAttribute("aria-current", "page");
     else button.removeAttribute("aria-current");
   }
   navLibrary.disabled = running || resultDialog.open;
   navRun.disabled = running || resultDialog.open;
+  navRules.disabled = navLibrary.disabled;
   navSettings.disabled = navLibrary.disabled;
 }
 
 function showLibrary() {
-  if ((home.hidden && runCenter.hidden && settings.hidden) || running || navigationBlocked()) return;
+  if ((home.hidden && runCenter.hidden && rules.hidden && settings.hidden) || running || navigationBlocked()) return;
   renderLibrary();
   home.hidden = true;
   runCenter.hidden = true;
+  rules.hidden = true;
   settings.hidden = true;
   library.hidden = false;
   syncNavigation();
@@ -550,10 +559,11 @@ function showLibrary() {
 openLibrary.addEventListener("click", showLibrary);
 
 function showHome() {
-  if ((library.hidden && runCenter.hidden && settings.hidden) || navigationBlocked()) return;
+  if ((library.hidden && runCenter.hidden && rules.hidden && settings.hidden) || navigationBlocked()) return;
   if (batchMode) setBatchMode(false);
   library.hidden = true;
   runCenter.hidden = true;
+  rules.hidden = true;
   settings.hidden = true;
   home.hidden = false;
   syncNavigation();
@@ -577,6 +587,45 @@ navRun.addEventListener("click", () => {
   showRunCenter();
 });
 
+function renderRulesOverview() {
+  rulesRows.replaceChildren();
+  for (const [id, category] of categoryOverrides) {
+    const item = exampleLedger.get(id);
+    if (!item) continue;
+
+    const row = rulesRows.insertRow();
+    row.dataset.exampleId = id;
+    const project = document.createElement("th");
+    project.scope = "row";
+    project.textContent = item.name;
+    if (ignoredProjects.has(id)) {
+      const badge = document.createElement("span");
+      badge.className = "rules-ignored";
+      badge.textContent = "已忽略";
+      project.append(badge);
+    }
+    row.append(project);
+    row.insertCell().textContent = originalCategory(item);
+    row.insertCell().textContent = category;
+  }
+  rulesTable.hidden = rulesRows.rows.length === 0;
+  rulesEmpty.hidden = !rulesTable.hidden;
+}
+
+navRules.addEventListener("click", () => {
+  if (!rules.hidden || running || navigationBlocked()) return;
+  if (!projectDetail.hidden) returnFromDetail();
+  if (batchMode) setBatchMode(false);
+  home.hidden = true;
+  library.hidden = true;
+  runCenter.hidden = true;
+  settings.hidden = true;
+  rules.hidden = false;
+  renderRulesOverview();
+  syncNavigation();
+  rulesTitle.focus();
+});
+
 navSettings.addEventListener("click", () => {
   if (!settings.hidden || running || navigationBlocked()) return;
   if (!projectDetail.hidden) returnFromDetail();
@@ -584,6 +633,7 @@ navSettings.addEventListener("click", () => {
   home.hidden = true;
   library.hidden = true;
   runCenter.hidden = true;
+  rules.hidden = true;
   settings.hidden = false;
   syncNavigation();
   settingsTitle.focus();
@@ -625,10 +675,11 @@ function renderRunCenter() {
 }
 
 function showRunCenter() {
-  if (!runCenter.hidden || (home.hidden && library.hidden && settings.hidden) || running || navigationBlocked()) return;
+  if (!runCenter.hidden || (home.hidden && library.hidden && rules.hidden && settings.hidden) || running || navigationBlocked()) return;
   if (batchMode) setBatchMode(false);
   home.hidden = true;
   library.hidden = true;
+  rules.hidden = true;
   settings.hidden = true;
   runCenter.hidden = false;
   renderRunCenter();
