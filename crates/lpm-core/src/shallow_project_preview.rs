@@ -91,7 +91,27 @@ fn is_windows_drive_root(_: &Path) -> bool {
 #[cfg(all(test, windows))]
 mod drive_root_path_tests;
 
+type Witness<'a> = &'a mut dyn FnMut(&str, &Value);
+
+#[cfg(any(windows, all(test, target_os = "linux")))]
+pub(crate) fn observe_expected_root_with_installations(
+    root: &Path, identity: &Value, instance: &str, witness: Witness<'_>,
+) -> Result<TrustedShallowReport, CoreError> {
+    preview_with_witness(root, Some((identity, instance)), Some(witness)).map(TrustedShallowReport)
+}
+
+#[cfg(any(windows,test))]
+impl TrustedShallowReport {
+    pub(crate) fn attach_installed_classification(&mut self, result: Value) {
+        self.0["automatic_installed_classification"] = result;
+    }
+}
+
 fn preview_inner(root: &Path, expected: Option<(&Value, &str)>) -> Result<Value, CoreError> {
+    preview_with_witness(root, expected, None)
+}
+
+fn preview_with_witness(root: &Path, expected: Option<(&Value, &str)>, witness: Option<Witness<'_>>) -> Result<Value, CoreError> {
     let root_path = root
         .to_str()
         .filter(|_| root.is_absolute())
@@ -116,9 +136,11 @@ fn preview_inner(root: &Path, expected: Option<(&Value, &str)>) -> Result<Value,
         }
         collector.observe(event);
     };
-    let summary = match expected {
-        Some((identity, instance)) => enumerate_expected_root(root, identity, instance, observe),
-        None => enumerate(root, observe),
+    let summary = match (expected, witness) {
+        (Some((identity, instance)), Some(witness)) =>
+            pandian_scanner::shallow_inventory::enumerate_expected_root_with_witness(root, identity, instance, observe, witness),
+        (Some((identity, instance)), None) => enumerate_expected_root(root, identity, instance, observe),
+        (None, _) => enumerate(root, observe),
     }
     .map_err(io_error)?;
     // Both reports are derived from this one R4 observation stream; the

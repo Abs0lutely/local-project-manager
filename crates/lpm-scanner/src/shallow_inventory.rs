@@ -83,7 +83,10 @@ pub struct InventorySummary {
     pub scope_complete: bool,
 }
 
-struct Walk<F> {
+type DirectoryWitness<'a> = &'a mut dyn FnMut(&str, &Value);
+
+struct Walk<'a, F> {
+    witness: Option<DirectoryWitness<'a>>,
     emit: F,
     summary: InventorySummary,
     volume_instance: String,
@@ -91,7 +94,7 @@ struct Walk<F> {
     root_is_volume_root: bool,
 }
 
-impl<F: FnMut(InventoryEvent)> Walk<F> {
+impl<F: FnMut(InventoryEvent)> Walk<'_, F> {
     fn entry(&mut self, path: &str, depth: u8, kind: EntryKind, size_bytes: Option<u64>) {
         self.summary.entry_records += 1;
         (self.emit)(InventoryEvent::Entry(InventoryEntry {
@@ -241,6 +244,9 @@ impl<F: FnMut(InventoryEvent)> Walk<F> {
             }
         }
         if direct_complete {
+            if let Some(witness) = &mut self.witness {
+                if let Some(identity) = self.ancestors.last() { witness(relative, identity); }
+            }
             self.coverage(
                 relative,
                 CoverageStatus::Complete,
@@ -305,7 +311,7 @@ fn planned_pruning(
 /// sorted or chunk-capped. Only directory depth is bounded, not entry count or
 /// elapsed time. This is the metadata primitive, not a UI scan job.
 pub fn enumerate(root: &Path, emit: impl FnMut(InventoryEvent)) -> io::Result<InventorySummary> {
-    enumerate_inner(root, None, emit)
+    enumerate_inner(root, None, emit, None)
 }
 
 /// Optional qualification-host guard; checked on the established root before
@@ -320,13 +326,27 @@ pub fn enumerate_expected_root(
         root,
         Some((expected_identity, expected_volume_instance)),
         emit,
+        None,
     )
+}
+
+/// Internal-evidence variant of the same walk, yielding the identity of a
+/// directly completed directory from its already pinned handle.
+pub fn enumerate_expected_root_with_witness(
+    root: &Path,
+    expected_identity: &Value,
+    expected_volume_instance: &str,
+    emit: impl FnMut(InventoryEvent),
+    witness: DirectoryWitness<'_>,
+) -> io::Result<InventorySummary> {
+    enumerate_inner(root, Some((expected_identity, expected_volume_instance)), emit, Some(witness))
 }
 
 fn enumerate_inner(
     root: &Path,
     expected: Option<(&Value, &str)>,
     emit: impl FnMut(InventoryEvent),
+    witness: Option<DirectoryWitness<'_>>,
 ) -> io::Result<InventorySummary> {
     let pinned_root = Dir::chain(root)?;
     let root_dir = pinned_root
@@ -357,6 +377,7 @@ fn enumerate_inner(
         }
     }
     let mut walker = Walk {
+        witness,
         emit,
         summary: InventorySummary {
             configured_depth: DEFAULT_DEPTH,

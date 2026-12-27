@@ -36,6 +36,7 @@ impl QualificationProjects {
         };
         let selected = match req.method.as_str() {
             "scope.preview_volumes" if explicit_params && req.params == json!({}) => None,
+            "scope.begin_classified_volumes" if self.classify_projects && explicit_params && req.params == json!({}) => None,
             "scope.preview_volumes" => {
                 return fault(req.id, -32602, "ERR_VALIDATION", "盘符预览不接受参数。")
             }
@@ -79,6 +80,10 @@ impl QualificationProjects {
             }
         };
         let result = match (req.method.as_str(), selected) {
+            ("scope.begin_classified_volumes", None) => session.begin_classified().map(|mut data| {
+                data["provisional_save_enabled"] = json!(true);
+                data
+            }),
             ("scope.preview_volumes", None) => session.read_volumes().map(|mut data| {
                 if self.catalog.is_some() { data["provisional_save_enabled"]=json!(true); }
                 data

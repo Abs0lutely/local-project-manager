@@ -13,6 +13,21 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub(crate) const INSTALLED_POLICY: &str = "windows_installed_directory_v1";
+pub(crate) const INSTALLED_VERIFIED: &str = "verified_install_registration_and_directory";
+
+fn verified_installation_proof(proof: &Value, root: &Value) -> bool {
+    let directory = &proof["directory_identity"];
+    directory["volume_id"] == root["volume_id"]
+        && required_text(directory, "file_id").is_ok()
+        && directory["file_id"] != root["file_id"]
+        && required_text(directory, "volume_instance").is_ok()
+        && ["display_name", "publisher", "version"].iter().all(|field|
+            required_text(proof, field).is_ok_and(|value| value.len() <= 256 && !value.chars().any(char::is_control)))
+        && proof["registration_digests"].as_array().is_some_and(|ids| !ids.is_empty() && ids.iter().all(|id|
+            id.as_str().is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f')))))
+}
+
 fn invalid_report() -> crate::CoreError {
     err("ERR_INTERNAL", "浅查观察报告结构不一致；未保存任何候选。")
 }
@@ -161,10 +176,57 @@ fn persist(data: &Path, observed: &TrustedShallowReport, guard: Option<&std::fs:
         }
         if !by_path.is_empty(){return Err(invalid_report());}
     }
+    let mut installed_instance = None;
+    if let Some(classification) = report.get("automatic_installed_classification") {
+        let instance = required_text(classification, "root_volume_instance")?;
+        installed_instance = Some(instance);
+        if classification["policy"] != INSTALLED_POLICY
+            || !classification["registry_complete"].is_boolean()
+            || !classification["registry_fields_complete"].is_boolean()
+            || !classification["registry_counts"].is_object()
+            || !classification["scope_counts"].is_object()
+        {
+            return Err(invalid_report());
+        }
+        let mut by_path = BTreeMap::new();
+        for row in classification["groups"].as_array().ok_or_else(invalid_report)? {
+            let path = required_text(row, "relative_root")?;
+            let reason = required_text(row, "reason")?;
+            let valid = match row["category"].as_str() {
+                Some("installed") => classification["registry_complete"] == true
+                    && reason == INSTALLED_VERIFIED && verified_installation_proof(&row["proof"], identity)
+                    && row["proof"]["directory_identity"]["volume_instance"] == instance,
+                Some("unclassified") => reason != INSTALLED_VERIFIED && row["proof"].is_null(),
+                _ => false,
+            };
+            if !valid || by_path.insert(path, row).is_some() { return Err(invalid_report()); }
+        }
+        for group in groups.iter_mut().filter(|g| g.family == "software_names") {
+            let mut bound = by_path.remove(group.relative_root.as_str()).ok_or_else(invalid_report)?.clone();
+            bound["policy"] = json!(INSTALLED_POLICY);
+            bound["basis_report_digest"] = json!(report_digest);
+            group.evidence["automatic_installed_classification"] = bound;
+        }
+        if !by_path.is_empty() { return Err(invalid_report()); }
+    }
     if let Some(guard) = guard { migration::verify_path(data, guard)?; }
     let mut c = current_catalog(data, true)?;
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if let Some(guard) = guard { migration::verify_path(data, guard)?; }
+    if let Some(instance) = installed_instance {
+        // v10's stable keys predate GUID evidence. Refuse a colliding physical
+        // volume rather than overwrite or merge a previously witnessed scope.
+        let collision: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM provisional_shallow_reports
+               WHERE root_volume_id=?1 AND root_file_id=?2
+               AND json_extract(report_json,'$.automatic_installed_classification.root_volume_instance')
+                   <> ?3 COLLATE NOCASE)",
+            params![volume,file,instance], |row|row.get(0),
+        )?;
+        if collision {
+            return Err(err("ERR_STALE_REVISION", "盘符物理卷与已有暂定观察冲突；未合并或覆盖。"));
+        }
+    }
     let previous: i64 = tx.query_row(
         "SELECT global_revision FROM catalog_meta WHERE id=1",
         [],
@@ -212,13 +274,18 @@ fn persist(data: &Path, observed: &TrustedShallowReport, guard: Option<&std::fs:
             // the original proof-report digest, not falsely as new evidence.
             // A new normal classified report explicitly replaces only the
             // automatic observation, never the category/first_seen or formal data.
-            if g.family=="project_names" && g.evidence.get("automatic_classification").is_none() {
+            let proof_key = if g.family == "project_names" {
+                "automatic_classification"
+            } else {
+                "automatic_installed_classification"
+            };
+            if g.evidence.get(proof_key).is_none() {
                 let text:String=tx.query_row(
                     "SELECT group_evidence_json FROM provisional_shallow_candidates WHERE provisional_id=?1",
                     params![provisional_id],|r|r.get(0))?;
                 let old=decode(&text)?;
-                if let Some(proof)=old.get("automatic_classification") {
-                    g.evidence["automatic_classification"]=proof.clone();
+                if let Some(proof)=old.get(proof_key) {
+                    g.evidence[proof_key]=proof.clone();
                 }
             }
             let n = tx.execute(
@@ -402,3 +469,6 @@ mod tests;
 
 #[cfg(test)]
 mod qualification_tests;
+
+#[cfg(all(test,target_os="linux"))]
+mod installed_tests;

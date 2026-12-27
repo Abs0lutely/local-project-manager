@@ -55,7 +55,7 @@ pub fn read_uninstall_registry()->Result<UninstallInventory,ProbeError> {
 /// The typed allowlist prevents querying command, icon, or arbitrary value names.
 #[cfg(any(windows,test))]
 #[derive(Clone,Copy,Debug,Eq,PartialEq,Hash)]
-enum Field { DisplayName, Publisher, DisplayVersion, InstallLocation, SystemComponent, WindowsInstaller }
+enum Field { DisplayName, Publisher, DisplayVersion, InstallLocation, SystemComponent, WindowsInstaller, ParentKeyName, ReleaseType }
 #[cfg(any(windows,test))]
 impl Field {
     fn max_bytes(self)->usize {match self {Self::SystemComponent|Self::WindowsInstaller=>4,_=>16_384}}
@@ -63,6 +63,7 @@ impl Field {
     fn name(self)->&'static str {match self {
         Self::DisplayName=>"DisplayName",Self::Publisher=>"Publisher",Self::DisplayVersion=>"DisplayVersion",
         Self::InstallLocation=>"InstallLocation",Self::SystemComponent=>"SystemComponent",Self::WindowsInstaller=>"WindowsInstaller",
+        Self::ParentKeyName=>"ParentKeyName",Self::ReleaseType=>"ReleaseType",
     }}
 }
 #[cfg(any(windows,test))]
@@ -107,7 +108,7 @@ fn boolean(raw:RawValue)->Result<Option<bool>,u32> {
 fn field<P:RegistryProvider,T>(
     provider:&mut P,key:&P::Key,name:Field,
     decode:impl FnOnce(RawValue)->Result<Option<T>,u32>,
-    issue:&mut impl FnMut(&'static str,u32),
+    issue:&mut (impl FnMut(&'static str,u32) + ?Sized),
 )->Option<T>{
     match provider.value(key,name){
         Ok(None)=>None, // A value is optional unless DisplayName is required for a record.
@@ -119,45 +120,62 @@ fn field<P:RegistryProvider,T>(
     }
 }
 #[cfg(any(windows,test))]
-fn collect<P:RegistryProvider>(provider:&mut P)->UninstallInventory{
-    let mut out=UninstallInventory::default();
-    for hive in [RegistryHive::CurrentUser,RegistryHive::LocalMachine]{
-        for view in [RegistryView::Wow32,RegistryView::Wow64]{
-            let mut issue=|phase,status|out.issues.push(RegistryIssue{hive,view,phase,status});
-            let main=match provider.open_view(hive,view){
-                Ok(k)=>k,
-                Err(e)=>{issue(if matches!(e,FILE_NOT_FOUND|PATH_NOT_FOUND){"view_missing"}else{"view_unavailable"},e);continue}
-            };
-            let mut idx=0u32;
-            loop{
-                let name=match provider.next_key(&main,idx){
-                    Ok(Some(name))=>name,Ok(None)=>break,
-                    Err(e)=>{issue("enumerate",e);break}
-                };
-                let Some(next)=idx.checked_add(1) else {issue("enumerate",MORE_DATA);break};
-                idx=next;
-                // An enum result is precisely one child. Never treat its name
-                // as a registry path or allow embedded NUL truncation.
-                if name.is_empty()||name.len()>255||name.iter().any(|w|*w==0||*w==u16::from(b'\\')){
-                    issue("key_name_invalid",INVALID_DATA);continue
+fn visit<P: RegistryProvider>(
+    provider: &mut P, limit: u32, mut issue: impl FnMut(RegistryIssue),
+    mut read: impl FnMut(&mut P, &P::Key, (RegistryHive, RegistryView), &[u16], &mut dyn FnMut(&'static str, u32)),
+) {
+    for hive in [RegistryHive::CurrentUser, RegistryHive::LocalMachine] {
+        for view in [RegistryView::Wow32, RegistryView::Wow64] {
+            let mut issue = |phase, status| issue(RegistryIssue { hive, view, phase, status });
+            let main = match provider.open_view(hive, view) {
+                Ok(key) => key,
+                Err(e) => {
+                    issue(if matches!(e, FILE_NOT_FOUND | PATH_NOT_FOUND) { "view_missing" } else { "view_unavailable" }, e);
+                    continue;
                 }
-                let child=match provider.open_key(&main,&name){Ok(k)=>k,Err(e)=>{issue("key_open",e);continue}};
-                // A missing, blank or malformed display name is not inventory.
-                let Some(display_name)=field(provider,&child,Field::DisplayName,text,&mut issue) else {continue};
-                let publisher=field(provider,&child,Field::Publisher,text,&mut issue);
-                let display_version=field(provider,&child,Field::DisplayVersion,text,&mut issue);
-                // Raw display hints only: no expansion, file probing, commands,
-                // or automatic identity inference from a path or display name.
-                let install_location=field(provider,&child,Field::InstallLocation,text,&mut issue);
-                let system_component=field(provider,&child,Field::SystemComponent,boolean,&mut issue);
-                let windows_installer=field(provider,&child,Field::WindowsInstaller,boolean,&mut issue);
-                out.records.push(UninstallRecord{hive,view,display_name,publisher,display_version,
-                    install_location,system_component,windows_installer});
+            };
+            for index in 0..=limit {
+                let name = match provider.next_key(&main, index) {
+                    Ok(Some(_)) if index == limit => {
+                        issue(if limit == u32::MAX { "enumerate" } else { "enumerate_budget" }, MORE_DATA);
+                        break;
+                    }
+                    Ok(Some(name)) => name,
+                    Ok(None) => break,
+                    Err(e) => { issue("enumerate", e); break; }
+                };
+                if name.is_empty() || name.len() > 255 || name.iter().any(|w| *w == 0 || *w == u16::from(b'\\')) {
+                    issue("key_name_invalid", INVALID_DATA);
+                    continue;
+                }
+                let child = match provider.open_key(&main, &name) {
+                    Ok(key) => key,
+                    Err(e) => { issue("key_open", e); continue; }
+                };
+                read(provider, &child, (hive, view), &name, &mut issue);
             }
         }
     }
+}
+#[cfg(any(windows,test))]
+fn collect<P:RegistryProvider>(provider:&mut P)->UninstallInventory {
+    let mut out=UninstallInventory::default();
+    visit(provider, u32::MAX, |issue| out.issues.push(issue), |provider, child, (hive, view), _, issue| {
+        let Some(display_name)=field(provider,child,Field::DisplayName,text,issue) else {return};
+        let publisher=field(provider,child,Field::Publisher,text,issue);
+        let display_version=field(provider,child,Field::DisplayVersion,text,issue);
+        let install_location=field(provider,child,Field::InstallLocation,text,issue);
+        let system_component=field(provider,child,Field::SystemComponent,boolean,issue);
+        let windows_installer=field(provider,child,Field::WindowsInstaller,boolean,issue);
+        out.records.push(UninstallRecord{hive,view,display_name,publisher,display_version,
+            install_location,system_component,windows_installer});
+    });
     out
 }
+
+#[path = "registry_installation.rs"]
+mod installation;
+pub use installation::{read_installation_registry, InstallationSnapshot, InstallationObservation, ProductRegistration};
 
 #[cfg(windows)]
 mod native {

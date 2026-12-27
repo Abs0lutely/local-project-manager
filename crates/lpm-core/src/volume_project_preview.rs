@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 #[derive(Default)]
 pub struct VolumeProjectSession {
     offered: BTreeMap<char, Directory>,
+    installations: Option<lpm_os_win::InstallationSnapshot>,
 }
 
 fn changed() -> CoreError {
@@ -56,7 +57,17 @@ fn observed_identity(root: &Directory) -> Value {
 
 impl VolumeProjectSession {
     pub fn read_volumes(&mut self) -> Result<Value, CoreError> {
+        self.installations = None;
         self.read_with(&Windows)
+    }
+
+    /// Only the normal product explicitly starts a registered-installation batch.
+    pub fn begin_classified(&mut self) -> Result<Value, CoreError> {
+        let data = self.read_volumes()?;
+        if !self.offered.is_empty() {
+            self.installations = Some(lpm_os_win::read_installation_registry().unwrap_or_default());
+        }
+        Ok(data)
     }
 
     fn read_with(&mut self, platform: &impl Platform) -> Result<Value, CoreError> {
@@ -102,7 +113,11 @@ impl VolumeProjectSession {
     /// check and catalogue transaction.
     pub fn import_projects_classified(&mut self, letter:char, volume_id:&str, catalog:&QualificationCatalog)->Result<Value,CoreError>{
         catalog.ensure_current()?;
-        let report=self.verified_with(&Windows,letter,volume_id,scan_native_classified,TrustedShallowReport::as_json)?;
+        let installations = self.installations.take().ok_or_else(changed)?;
+        let scanned = self.verified_with(&Windows, letter, volume_id,
+            |root| scan_native_with(root, Some(&installations)), TrustedShallowReport::as_json);
+        self.installations = Some(installations);
+        let report = scanned?;
         let saved=catalog.save(&report)?;
         Ok(json!({"report":report.into_json(),"saved":saved}))
     }
@@ -163,16 +178,11 @@ impl VolumeProjectSession {
 
 #[cfg(windows)]
 fn scan_native(root: &Directory) -> Result<TrustedShallowReport, CoreError> {
-    scan_native_with(root,false)
+    scan_native_with(root, None)
 }
 
 #[cfg(windows)]
-fn scan_native_classified(root:&Directory)->Result<TrustedShallowReport,CoreError>{
-    scan_native_with(root,true)
-}
-
-#[cfg(windows)]
-fn scan_native_with(root: &Directory, classify:bool) -> Result<TrustedShallowReport, CoreError> {
+fn scan_native_with(root: &Directory, installations: Option<&lpm_os_win::InstallationSnapshot>) -> Result<TrustedShallowReport, CoreError> {
     // Hold the existing physical GUID lease while the guarded R4 entry
     // establishes its root, then recheck the letter/identity after the walk.
     // The scanner's existing Windows path-based enumeration is not atomic
@@ -188,8 +198,30 @@ fn scan_native_with(root: &Directory, classify:bool) -> Result<TrustedShallowRep
         .ok_or_else(changed)?;
     let instance = format!("\\\\?\\Volume{{{instance}}}\\");
     let path=std::path::Path::new(&root.path);
-    let mut report=crate::shallow_project_preview::observe_expected_root(path,&observed_identity(root),&instance)?;
-    if classify { report.classify_python_projects(path,Some(&instance)); }
+    let Some(installations) = installations else {
+        return crate::shallow_project_preview::observe_expected_root(path, &observed_identity(root), &instance);
+    };
+    let pinned = crate::automatic_installed_classification::pin(installations, root, |location| {
+        let lease = scopes::lease(location).ok()?;
+        Some((lease.directories.clone(), lease))
+    });
+    let mut witnessed = BTreeMap::<String, Value>::new();
+    let mut report = crate::shallow_project_preview::observe_expected_root_with_installations(
+        path, &observed_identity(root), &instance, &mut |relative, identity| {
+            if pinned.wants(relative) {
+                if let Some(prior) = witnessed.get_mut(relative) {
+                    if prior != identity { *prior = Value::Null; }
+                } else {
+                    witnessed.insert(relative.into(), identity.clone());
+                }
+            }
+        },
+    )?;
+    report.classify_python_projects(path, Some(&instance));
+    let installed = pinned.classify(report.as_json(), &witnessed, |location| {
+        scopes::lease(location).ok().map(|lease| lease.directories)
+    });
+    report.attach_installed_classification(installed);
     Ok(report)
 }
 
@@ -198,7 +230,7 @@ fn scan_native(_: &Directory) -> Result<TrustedShallowReport, CoreError> {
     Err(err("ERR_IO", "当前平台不支持原生 Windows 固定盘预览。"))
 }
 #[cfg(not(windows))]
-fn scan_native_classified(root:&Directory)->Result<TrustedShallowReport,CoreError>{
+fn scan_native_with(root:&Directory,_:Option<&lpm_os_win::InstallationSnapshot>)->Result<TrustedShallowReport,CoreError>{
     scan_native(root)
 }
 

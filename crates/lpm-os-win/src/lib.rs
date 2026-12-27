@@ -204,6 +204,7 @@ mod locks;
 pub use locks::{try_instance_mutex,try_default_window_mutex,try_operation_lock,try_runtime_guard,try_metadata_guard,InstanceGuard,OperationGuard,RuntimeGuard,LockError};
 
 mod registry;
+pub use registry::{read_installation_registry, InstallationSnapshot, InstallationObservation, ProductRegistration};
 pub use registry::{read_uninstall_registry,UninstallInventory,UninstallRecord,RegistryIssue,RegistryHive,RegistryView};
 pub mod installed_software_candidates;
 pub use installed_software_candidates::{read_installed_software_candidates,project_installed_software_candidates,InstalledSoftwareInventory,InstalledSoftwareCandidate,ComponentHint,LocationHint,PatchHint,RegistrationIdentity,SourceCoverage};

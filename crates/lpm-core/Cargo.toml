@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+lpm-os-win={path='../lpm-os-win'}
 pandian-m1-library-query={path="../lpm-library-query"}
 pandian-m1-session-evidence={package="pandian-m1-evidence-v5",path="../lpm-session-evidence"}
 pandian-m1-scopes={path="../lpm-scopes"}
@@ -28,9 +29,6 @@ fixture-lab = ["dep:tempfile"]
 [dependencies.tempfile]
 version = "3"
 optional = true
-
-[target.'cfg(windows)'.dependencies]
-lpm-os-win={path='../lpm-os-win'}
 
 [target.'cfg(unix)'.dependencies]
 libc="0.2"

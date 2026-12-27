@@ -116,7 +116,7 @@ impl SimpleInventory {
             }
         }
         let shared_method = match method {
-            "scope.simple_begin" => "scope.preview_volumes",
+            "scope.simple_begin" => "scope.begin_classified_volumes",
             "scope.simple_import" => "scope.import_volume_provisional",
             "scope.simple_list" => "scope.provisional_list",
             _ => unreachable!(),
@@ -130,7 +130,16 @@ impl SimpleInventory {
             let value = &result["result"];
             let automatic=value["report"]["automatic_project_classification"]["groups"]
                 .as_array().map_or(0,|groups|groups.iter().filter(|row|row["category"]=="project").count());
-            let summary=json!({"saved":value["saved"],"gaps":value["report"]["inventory"]["gaps"],"automatic_project_groups":automatic});
+            let installed = value["report"]["automatic_installed_classification"]["groups"]
+                .as_array().map_or(0, |groups| groups.iter().filter(|row|row["category"]=="installed").count());
+            let coverage = &value["report"]["automatic_installed_classification"];
+            let registry_partial = coverage["registry_complete"] != true
+                || coverage["registry_fields_complete"] != true;
+            let position_limited = ["positions_over_budget","position_unavailable","position_identity_mismatch","position_identity_changed","registration_position_uncertain"]
+                .iter().any(|key| coverage["scope_counts"][*key].as_u64().is_some_and(|count| count > 0));
+            let summary=json!({"saved":value["saved"],"gaps":value["report"]["inventory"]["gaps"],
+                "automatic_project_groups":automatic,"automatic_installed_groups":installed,
+                "installation_coverage":{"registry_partial":registry_partial,"position_limited":position_limited}});
             result["result"] = summary;
         }
         result

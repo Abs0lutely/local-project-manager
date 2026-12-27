@@ -22,6 +22,8 @@ pub mod shallow_projects;
 pub mod shallow_software;
 pub mod project_groups;
 mod shallow_project_preview;
+#[cfg(any(windows,test))]
+mod automatic_installed_classification;
 mod automatic_python_classification;
 mod provisional_library;
 pub use shallow_project_preview::preview_shallow_projects;
