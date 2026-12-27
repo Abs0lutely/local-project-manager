@@ -4,6 +4,17 @@ use serde_json::{json,Value};
 use std::{io::{Read,Seek,SeekFrom},path::Path};
 
 pub fn observe(root:&Path,identity:&Value,instance:&str,rel:&str,expected_size:u64)->Option<Value>{
+    observe_format(root, identity, instance, rel, expected_size, "zip",
+        "zip_header_and_directory_bounds_v1", zip_structure)
+}
+
+pub fn observe_msi(root:&Path,identity:&Value,instance:&str,rel:&str,expected_size:u64)->Option<Value>{
+    observe_format(root, identity, instance, rel, expected_size, "msi",
+        "msi_installer_database_structure_v1", crate::shallow_msi_format::check)
+}
+
+fn observe_format(root:&Path,identity:&Value,instance:&str,rel:&str,expected_size:u64,
+    format:&'static str, reason:&'static str, check:impl FnOnce(&mut std::fs::File,u64)->FormatCheck)->Option<Value>{
     if !clean_absolute(root)||!relative(rel)||rel=="." {return None}
     let roots=Dir::chain(root).ok()?;
     let anchor=roots.last()?;
@@ -20,7 +31,7 @@ pub fn observe(root:&Path,identity:&Value,instance:&str,rel:&str,expected_size:u
     let outcome=match dir.regular(name){
         Ok(mut f)=>{
             if stable_stamp(&f,false).ok()?!=first{return None}
-            let result=zip_structure(&mut f,expected_size);
+            let result=check(&mut f,expected_size);
             if stable_stamp(&f,false).ok()?!=first{return None}
             result
         },
@@ -30,12 +41,12 @@ pub fn observe(root:&Path,identity:&Value,instance:&str,rel:&str,expected_size:u
        Dir::chain(root).ok()?.last()?.identity().as_ref()!=Some(identity)||
        !anchor.volume_instance()?.eq_ignore_ascii_case(instance){return None}
     let (status,reason,checked)=match outcome{
-        FormatCheck::Verified(n)=>("verified","zip_header_and_directory_bounds_v1",Some(n)),
+        FormatCheck::Verified(n)=>("verified",reason,Some(n)),
         FormatCheck::Pending(reason)=>("pending",reason,None),
-        FormatCheck::Rejected=>("rejected","non_zip_signature",None),
+        FormatCheck::Rejected(reason)=>("rejected",reason,None),
     };
     Some(json!({"file_identity":first["identity"],"size_bytes":expected_size,
-        "status":status,"reason":reason,"format":if status=="verified"{"zip"}else{"unknown"},
+        "status":status,"reason":reason,"format":if status=="verified"{format}else{"unknown"},
         "metadata_stamp":first,"bytes_checked":checked,
         "payload_verified":false,"installer_verified":false}))
 }
@@ -43,7 +54,7 @@ fn u16_at(b:&[u8],n:usize)->Option<u16>{Some(u16::from_le_bytes(b.get(n..n+2)?.t
 fn u32_at(b:&[u8],n:usize)->Option<u32>{Some(u32::from_le_bytes(b.get(n..n+4)?.try_into().ok()?))}
 /// Support ordinary single-disk non-ZIP64 ZIPs, with up to 4096-byte comment.
 /// Read at most 4118 tail bytes, 4 first bytes and 46 central header bytes.
-enum FormatCheck{Verified(u64),Pending(&'static str),Rejected}
+pub(crate) enum FormatCheck{Verified(u64),Pending(&'static str),Rejected(&'static str)}
 fn zip_structure(f:&mut (impl Read+Seek),size:u64)->FormatCheck{
     match check_structure(f,size){
         Ok(result)=>result,
@@ -57,7 +68,7 @@ fn check_structure(f:&mut (impl Read+Seek),size:u64)->std::io::Result<FormatChec
     let plausible=[b"PK\x03\x04",b"PK\x05\x06",b"PK\x07\x08",b"PK\x06\x06"].iter()
         .any(|sig|sig.starts_with(&head[..initial]));
     if initial>=2&&&head[..2]==b"MZ"{return Ok(FormatCheck::Pending("zip_structure_unsupported"))}
-    if initial==0||!plausible{return Ok(FormatCheck::Rejected)}
+    if initial==0||!plausible{return Ok(FormatCheck::Rejected("non_zip_signature"))}
     if size<22{return Ok(FormatCheck::Pending("zip_structure_unconfirmed"))}
     // A matching leading signature without bounded directory proof is not a
     // verified archive; keep the actual file as unclassified evidence.

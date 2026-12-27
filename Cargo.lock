@@ -2280,6 +2280,7 @@ name = "pandian-scanner"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "cfb",
  "flate2",
  "libc",
  "pandian-m1-win-providers",

@@ -1,0 +1,1 @@
+Synthetic inert fixture for format tests only.

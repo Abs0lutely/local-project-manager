@@ -1,54 +1,128 @@
-//! First archival type: ordinary ZIP containers observed by the one R4 stream.
-//! Other archive and installer formats remain outside this slice.
-use pandian_scanner::shallow_inventory::{EntryKind,InventoryEvent};
-use serde_json::{json,Value};
-use std::{collections::{BTreeMap,BTreeSet},path::Path};
-pub(crate) const POLICY:&str="shallow_zip_container_v1";
-pub(crate) fn extension_hint(path:&str)->Option<&'static str>{
-    let name=path.rsplit('/').next()?.to_ascii_lowercase();
-    [(".zip","zip"),(".msix","msix_name"),(".appx","appx_name"),
-     (".msixbundle","msix_bundle_name"),(".appxbundle","appx_bundle_name")]
-        .iter().find_map(|(suffix,kind)|name.ends_with(suffix).then_some(*kind))
+//! Bounded ZIP and MSI file evidence from the one R4 stream.
+use pandian_scanner::shallow_inventory::{EntryKind, InventoryEvent};
+use serde_json::{json, Value};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
+
+pub(crate) const POLICY: &str = "shallow_zip_container_v1";
+
+pub(crate) fn extension_hint(path: &str) -> Option<&'static str> {
+    let name = path.rsplit('/').next()?.to_ascii_lowercase();
+    [
+        (".zip", "zip"),
+        (".msix", "msix_name"),
+        (".appx", "appx_name"),
+        (".msixbundle", "msix_bundle_name"),
+        (".appxbundle", "appx_bundle_name"),
+        (".msi", "msi"),
+    ]
+    .iter()
+    .find_map(|(suffix, kind)| name.ends_with(suffix).then_some(*kind))
 }
+
+#[derive(Default)]
+struct Counts {
+    seen: usize,
+    withheld: usize,
+    unverified: usize,
+    rejected: usize,
+}
+
+impl Counts {
+    fn summary(&self) -> Value {
+        json!({"name_candidates":self.seen,"withheld":self.withheld,
+            "unverified":self.unverified,"rejected":self.rejected})
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Collector {
-    files:Vec<(String,u64)>,
-    seen:usize,
-    withheld:usize,
+    files: Vec<(String, u64, &'static str)>,
+    counts: [Counts; 2],
 }
-impl Collector{
-    pub(crate) fn observe(&mut self,e:&InventoryEvent){
-        let InventoryEvent::Entry(row)=e else{return};
-        if row.kind!=EntryKind::File||extension_hint(&row.relative_path).is_none(){return}
-        self.seen+=1;
-        if let Some(size)=row.size_bytes{
-            self.files.push((row.relative_path.clone(),size));
-        }else{self.withheld+=1}
+
+impl Collector {
+    pub(crate) fn observe(&mut self, event: &InventoryEvent) {
+        let InventoryEvent::Entry(row) = event else {
+            return;
+        };
+        if row.kind != EntryKind::File {
+            return;
+        }
+        let Some(hint) = extension_hint(&row.relative_path) else {
+            return;
+        };
+        let count = &mut self.counts[usize::from(hint == "msi")];
+        count.seen += 1;
+        if let Some(size) = row.size_bytes {
+            self.files.push((row.relative_path.clone(), size, hint));
+        } else {
+            count.withheld += 1;
+        }
     }
-    pub(crate) fn finish(mut self,root:&Path,identity:&Value,instance:&str)->Value{
+
+    pub(crate) fn finish(mut self, root: &Path, identity: &Value, instance: &str) -> Value {
         self.files.sort_unstable();
-        let mut groups=BTreeMap::<String,Value>::new();
-        let mut conflicted=BTreeSet::new();
-        let mut unverified=0;
-        let mut rejected=0;
-        for (rel,size) in self.files{
-            let Some(proof)=pandian_scanner::shallow_zip_format::observe(root,identity,instance,&rel,size) else {unverified+=1;continue};
-            if proof["status"]=="rejected"{rejected+=1;continue}
-            let Some(id)=proof["file_identity"]["file_id"].as_str()else{unverified+=1;continue};
-            let id=id.to_owned();
-            if conflicted.contains(&id){unverified+=1;continue}
-            let alias=json!({"relative_path":rel,"name_hint":extension_hint(&rel)});
-            if let Some(row)=groups.get_mut(&id){
-                if row["proof"]!=proof{
-                    unverified+=1+row["aliases"].as_array().map_or(0,Vec::len);
-                    groups.remove(&id);conflicted.insert(id);
-                }else{row["aliases"].as_array_mut().expect("collector array").push(alias);}
-            }else{
-                groups.insert(id,json!({"relative_path":rel,"proof":proof,"aliases":[alias]}));
+        let mut groups = BTreeMap::<String, Value>::new();
+        let mut conflicted = BTreeSet::new();
+        for (relative, size, hint) in self.files {
+            let msi = hint == "msi";
+            let slot = usize::from(msi);
+            let observe = if msi {
+                pandian_scanner::shallow_zip_format::observe_msi
+            } else {
+                pandian_scanner::shallow_zip_format::observe
+            };
+            let Some(proof) = observe(root, identity, instance, &relative, size) else {
+                self.counts[slot].unverified += 1;
+                continue;
+            };
+            if proof["status"] == "rejected" {
+                self.counts[slot].rejected += 1;
+                continue;
+            }
+            let Some(id) = proof["file_identity"]["file_id"].as_str() else {
+                self.counts[slot].unverified += 1;
+                continue;
+            };
+            if conflicted.contains(id) {
+                self.counts[slot].unverified += 1;
+                continue;
+            }
+            let alias = json!({"relative_path":relative,"name_hint":hint});
+            if let Some(row) = groups.get_mut(id) {
+                if row["proof"] != proof {
+                    for previous in row["aliases"].as_array().expect("collector array") {
+                        self.counts[usize::from(previous["name_hint"] == "msi")].unverified += 1;
+                    }
+                    self.counts[slot].unverified += 1;
+                    groups.remove(id);
+                    conflicted.insert(id.to_owned());
+                } else {
+                    row["aliases"]
+                        .as_array_mut()
+                        .expect("collector array")
+                        .push(alias);
+                }
+            } else {
+                groups.insert(
+                    id.to_owned(),
+                    json!({"relative_path":relative,"proof":proof,"aliases":[alias]}),
+                );
             }
         }
-        json!({"policy":POLICY,"root_identity":identity,"volume_instance":instance.to_ascii_lowercase(),
-            "name_candidates":self.seen,"withheld":self.withheld,"unverified":unverified,"rejected":rejected,
-            "items":groups.into_values().collect::<Vec<_>>()})
+        // Preserve the original ZIP counters and policy. MSI counters are
+        // separate, while both formats use the same physical-file items.
+        let mut report = self.counts[0].summary();
+        report["policy"] = json!(POLICY);
+        report["root_identity"] = identity.clone();
+        report["volume_instance"] = json!(instance.to_ascii_lowercase());
+        report["items"] = json!(groups.into_values().collect::<Vec<_>>());
+        if self.counts[1].seen != 0 {
+            report["msi"] = self.counts[1].summary();
+        }
+        report
     }
 }

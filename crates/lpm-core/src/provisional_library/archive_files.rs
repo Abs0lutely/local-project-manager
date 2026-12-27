@@ -14,7 +14,7 @@ pub(super) fn validated(report:&Value,root:&Value)->R<Option<(String,Vec<Value>)
     if files["policy"]!=crate::shallow_archive_files::POLICY||files["root_identity"]!=*root||
         ["name_candidates","withheld","unverified","rejected"].iter().any(|key|files[*key].as_u64().is_none()){return Err(invalid_report())}
     let mut identities=BTreeSet::new();
-    let mut paths=BTreeSet::new();let mut aliases_seen=0;
+    let mut paths=BTreeSet::new();let mut aliases_seen=[0u64;2];
     for item in items{
         let path=required_text(item,"relative_path")?;
         let proof=&item["proof"];
@@ -29,18 +29,37 @@ pub(super) fn validated(report:&Value,root:&Value)->R<Option<(String,Vec<Value>)
         for alias in aliases{
             let rel=required_text(alias,"relative_path")?;
             if !valid_relative(rel)||!paths.insert(rel)||crate::shallow_archive_files::extension_hint(rel).is_none_or(|h|alias["name_hint"]!=h){return Err(invalid_report())}
-            aliases_seen+=1;
+            let msi = alias["name_hint"] == "msi";
+            if proof["status"]=="verified" && (proof["format"]=="msi")!=msi {return Err(invalid_report())}
+            if proof["status"]=="pending" && proof["reason"]!="content_unavailable" &&
+                (matches!(proof["reason"].as_str(),Some("msi_database_unconfirmed"|"msi_metadata_budget")))!=msi {
+                return Err(invalid_report());
+            }
+            aliases_seen[usize::from(msi)]+=1;
         }
     }
-    if Some(aliases_seen as u64)!=files["name_candidates"].as_u64().and_then(|n|n.checked_sub(files["withheld"].as_u64()?)?.checked_sub(files["unverified"].as_u64()?)?.checked_sub(files["rejected"].as_u64()?)){return Err(invalid_report())}
+    let observed_aliases = |counts:&Value| {
+        counts["name_candidates"].as_u64()?
+            .checked_sub(counts["withheld"].as_u64()?)?
+            .checked_sub(counts["unverified"].as_u64()?)?
+            .checked_sub(counts["rejected"].as_u64()?)
+    };
+    if Some(aliases_seen[0])!=observed_aliases(files)||
+        files.get("msi").map_or(Some(0),observed_aliases)!=Some(aliases_seen[1]) {return Err(invalid_report())}
     Ok(Some((instance.to_owned(),items.clone())))
 }
 fn valid_format(proof:&Value)->bool{
     match proof["status"].as_str(){
-        Some("verified")=>proof["format"]=="zip"&&proof["reason"]=="zip_header_and_directory_bounds_v1"&&
-            proof["bytes_checked"].as_u64().is_some_and(|n|n>0&&n<=4168),
+        Some("verified")=>{
+            let cap = match (proof["format"].as_str(),proof["reason"].as_str()){
+                (Some("zip"),Some("zip_header_and_directory_bounds_v1"))=>4168,
+                (Some("msi"),Some("msi_installer_database_structure_v1"))=>pandian_scanner::shallow_msi_format::MAX_BYTES_CHECKED,
+                _=>return false,
+            };
+            proof["bytes_checked"].as_u64().is_some_and(|n|n>0&&n<=cap)
+        },
         Some("pending")=>proof["format"]=="unknown"&&proof["bytes_checked"].is_null()&&
-            matches!(proof["reason"].as_str(),Some("content_unavailable"|"zip_structure_unconfirmed"|"zip_structure_unsupported")),
+            matches!(proof["reason"].as_str(),Some("content_unavailable"|"zip_structure_unconfirmed"|"zip_structure_unsupported"|"msi_database_unconfirmed"|"msi_metadata_budget")),
         _=>false
     }
 }
@@ -227,3 +246,6 @@ mod tests{
         assert_eq!(c.query_row("SELECT global_revision FROM catalog_meta",[],|r|r.get::<_,i64>(0)).unwrap(),1);
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod msi_tests;

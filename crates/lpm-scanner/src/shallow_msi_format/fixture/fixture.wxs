@@ -1,0 +1,21 @@
+<?xml version="1.0"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="11111111-2222-4333-8444-555555555555" Name="Pandian S1b Synthetic Fixture"
+           Language="1033" Version="1.2.3" Manufacturer="Synthetic Fixture"
+           UpgradeCode="21111111-2222-4333-8444-555555555555">
+    <Package InstallerVersion="200" InstallScope="perMachine" Compressed="yes"/>
+    <Media Id="1" Cabinet="marker.cab" EmbedCab="yes"/>
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramFilesFolder">
+        <Directory Id="INSTALLDIR" Name="PandianS1bSyntheticFixture">
+          <Component Id="Marker" Guid="31111111-2222-4333-8444-555555555555">
+            <File Id="MarkerFile" Source="marker.txt" KeyPath="yes"/>
+          </Component>
+        </Directory>
+      </Directory>
+    </Directory>
+    <Feature Id="Main" Title="Synthetic fixture" Level="1">
+      <ComponentRef Id="Marker"/>
+    </Feature>
+  </Product>
+</Wix>
