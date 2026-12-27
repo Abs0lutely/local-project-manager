@@ -205,6 +205,8 @@ pub use locks::{try_instance_mutex,try_default_window_mutex,try_operation_lock,t
 
 mod registry;
 pub use registry::{read_uninstall_registry,UninstallInventory,UninstallRecord,RegistryIssue,RegistryHive,RegistryView};
+pub mod installed_software_candidates;
+pub use installed_software_candidates::{read_installed_software_candidates,project_installed_software_candidates,InstalledSoftwareInventory,InstalledSoftwareCandidate,ComponentHint,LocationHint,PatchHint,RegistrationIdentity,SourceCoverage};
 
 mod shortcut;
 pub use shortcut::{read_shortcut,ShortcutError,ShortcutFields};
