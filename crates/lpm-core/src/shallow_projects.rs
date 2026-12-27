@@ -20,6 +20,9 @@ pub enum MarkerKind {
     EntryName,
     UnverifiedGitDirectory,
     PossibleGitWorktreeFile,
+    PythonRequirementsName,
+    PythonReadmeName,
+    PythonEntryName,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -112,6 +115,9 @@ impl Markers {
 pub struct ProjectCandidateCollector {
     policy: ProjectNamePolicy,
     groups: BTreeMap<String, Markers>,
+    // Keep weak clues separate until all three same-directory name roles
+    // are observed. Partial weak clues do not alter the original projection.
+    python_markers: BTreeMap<String, Markers>,
     directories: BTreeSet<String>,
     completed: BTreeSet<String>,
     gap_paths: BTreeSet<String>,
@@ -184,6 +190,20 @@ fn dependency_context(path: &str) -> bool {
     false
 }
 
+// Additional environment/cache names apply to the new weak combination
+// only. Existing positive manifest/repository projections are not demoted.
+fn weak_python_context(path: &str) -> bool {
+    path.split('/').any(|part| {
+        ["site-packages", "conda-meta", ".cache", "cache"]
+            .iter()
+            .any(|name| part.eq_ignore_ascii_case(name))
+    })
+}
+
+fn python_direct_entry(name: &str) -> bool {
+    matches!(name, "main.py" | "app.py" | "server.py")
+}
+
 fn possible_embedded_layout(path: &str) -> bool {
     let mut resources = false;
     for part in path.split('/') {
@@ -228,6 +248,7 @@ impl ProjectCandidateCollector {
         Ok(Self {
             policy: ProjectNamePolicy::from_builtin()?,
             groups: BTreeMap::new(),
+            python_markers: BTreeMap::new(),
             directories: BTreeSet::new(),
             completed: BTreeSet::new(),
             gap_paths: BTreeSet::new(),
@@ -288,7 +309,14 @@ impl ProjectCandidateCollector {
                 } else {
                     base == ".git"
                 };
-                let relevant = git_name
+                let python_kind = match base {
+                    "requirements.txt" => Some(MarkerKind::PythonRequirementsName),
+                    "README.md" => Some(MarkerKind::PythonReadmeName),
+                    "web.py" => Some(MarkerKind::PythonEntryName),
+                    _ => None,
+                };
+                let relevant = python_kind.is_some()
+                    || git_name
                     || self.policy.is_manifest_name(base)
                     || self.policy.is_engineering_name(base)
                     || base == "go.work"
@@ -317,6 +345,17 @@ impl ProjectCandidateCollector {
                         );
                     }
                 } else if row.kind == EntryKind::File {
+                    if let Some(kind) = python_kind {
+                        self.python_markers
+                            .entry(owner.into())
+                            .or_default()
+                            .add(NameEvidence {
+                                relative_path: path.into(),
+                                kind,
+                                size_bytes: row.size_bytes,
+                                matched_name: base.into(),
+                            });
+                    }
                     // Existing scanner environment name sentinels are evidence
                     // to defer, not proof of environment identity or ownership.
                     let environment_root = if base == "pyvenv.cfg" {
@@ -405,7 +444,7 @@ impl ProjectCandidateCollector {
     }
 
     pub fn finish(
-        self,
+        mut self,
         summary: &InventorySummary,
     ) -> Result<ProjectCandidateReport, &'static str> {
         if self.invalid_stream
@@ -418,6 +457,49 @@ impl ProjectCandidateCollector {
             || summary.scope_complete != (summary.gaps == 0)
         {
             return Err("incomplete or inconsistent shallow inventory stream");
+        }
+        let mut python_combinations = BTreeSet::new();
+        for (root, weak) in self.python_markers {
+            let weak_evidence: Vec<_> = weak
+                .evidence
+                .into_values()
+                .flat_map(|by_kind| by_kind.into_values())
+                .collect();
+            let has = |kind| weak_evidence.iter().any(|m| m.kind == kind);
+            let old_evidence = self
+                .groups
+                .get(&root)
+                .into_iter()
+                .flat_map(|markers| markers.evidence.values())
+                .flat_map(|by_kind| by_kind.values());
+            let old_entry = old_evidence.clone().any(|m| {
+                m.kind == MarkerKind::EntryName
+                    && python_direct_entry(&m.matched_name)
+                    && parent(&m.relative_path) == root
+            });
+            let git = old_evidence.clone().any(|m| {
+                matches!(
+                    m.kind,
+                    MarkerKind::UnverifiedGitDirectory | MarkerKind::PossibleGitWorktreeFile
+                )
+            });
+            // Conflicting weak observations cannot promote or downgrade any
+            // existing candidate. The unchanged old marker checks still run.
+            if weak.conflict
+                || weak_evidence
+                    .iter()
+                    .any(|m| self.conflicted_marker_paths.contains(&m.relative_path))
+                || !has(MarkerKind::PythonRequirementsName)
+                || !(old_entry || has(MarkerKind::PythonEntryName))
+                || !(git || has(MarkerKind::PythonReadmeName))
+            {
+                continue;
+            }
+            let group = self.groups.entry(root.clone()).or_default();
+            for marker in weak_evidence {
+                group.add(marker);
+            }
+            python_combinations.insert(root);
         }
         let mut candidates = Vec::new();
         let mut deferred = Vec::new();
@@ -464,11 +546,16 @@ impl ProjectCandidateCollector {
                 m.kind == MarkerKind::EntryName
                     && self.policy.is_repository_entry_path(&m.matched_name)
             });
+            let legacy_candidate = descriptor || (git && repo_entry);
+            let python_combination = python_combinations.contains(&root);
             let why = if !self.directories.contains(&root) {
                 Some(DeferredReason::RootNotObservedOrdinaryDirectory)
             } else if contained_in(&self.planned, &root) {
                 Some(DeferredReason::PlannedUnenteredBoundary)
-            } else if dependency_context(&root) || !context_evidence_paths.is_empty() {
+            } else if dependency_context(&root)
+                || !context_evidence_paths.is_empty()
+                || (python_combination && !legacy_candidate && weak_python_context(&root))
+            {
                 Some(DeferredReason::DependencyOrEnvironmentContext)
             } else if markers.conflict
                 || evidence
@@ -476,7 +563,7 @@ impl ProjectCandidateCollector {
                     .any(|m| self.conflicted_marker_paths.contains(&m.relative_path))
             {
                 Some(DeferredReason::InconsistentMarkerEvidence)
-            } else if !(descriptor || (git && repo_entry)) {
+            } else if !(legacy_candidate || python_combination) {
                 Some(DeferredReason::NoProjectNameCombination)
             } else {
                 None
@@ -512,7 +599,7 @@ impl ProjectCandidateCollector {
             let kinds = u8::from(descriptor) + u8::from(entry) + u8::from(git);
             candidates.push(ProjectCandidate {
                 evidence,
-                evidence_state: if kinds > 1 {
+                evidence_state: if python_combination || kinds > 1 {
                     EvidenceState::MultipleObservedMarkerKinds
                 } else {
                     EvidenceState::SingleObservedMarkerKind
@@ -932,5 +1019,176 @@ mod tests {
         assert_eq!(rows.keys().copied().collect::<Vec<_>>(), ["project"]);
         assert_eq!(rows["project"].evidence.len(), 2);
         assert!(report.deferred.is_empty());
+    }
+
+    #[test]
+    fn r12_python_names_require_three_roles_in_the_same_direct_directory() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path();
+        for path in [
+            "web/requirements.txt",
+            "web/web.py",
+            "web/README.md",
+            "git/requirements.txt",
+            "git/web.py",
+            "git/.git",
+            "normal/requirements.txt",
+            "normal/main.py",
+            "normal/README.md",
+            "app/requirements.txt",
+            "app/app.py",
+            "app/README.md",
+            "server/requirements.txt",
+            "server/server.py",
+            "server/README.md",
+            "strong/pyproject.toml",
+            "strong/requirements.txt",
+            "strong/web.py",
+            "strong/README.md",
+            "missing-entry/requirements.txt",
+            "missing-entry/README.md",
+            "missing-entry/random.py",
+            "missing-context/requirements.txt",
+            "missing-context/web.py",
+            "missing-req/web.py",
+            "missing-req/README.md",
+            "split/requirements.txt",
+            "split/web.py",
+            "split/sub/README.md",
+            "cache/requirements.txt",
+            "cache/web.py",
+            "cache/README.md",
+            "venv-root/pyvenv.cfg",
+            "venv-root/project/requirements.txt",
+            "venv-root/project/web.py",
+            "venv-root/project/README.md",
+            "a/b/c/requirements.txt",
+            "a/b/c/web.py",
+            "a/b/c/README.md",
+            "a/b/c/deep/requirements.txt",
+            "a/b/c/deep/web.py",
+            "a/b/c/deep/README.md",
+        ] {
+            marker_file(root, path);
+        }
+        fs::create_dir_all(root.join("git-dir/.git")).unwrap();
+        marker_file(root, "git-dir/requirements.txt");
+        marker_file(root, "git-dir/web.py");
+        let report = collect(root);
+        let rows = candidates(&report);
+        assert_eq!(
+            rows.keys().copied().collect::<Vec<_>>(),
+            ["a/b/c", "app", "git", "git-dir", "normal", "server", "strong", "web"]
+        );
+        for row in rows.values() {
+            assert!(!row.independent_project_verified);
+            assert_eq!(
+                row.evidence_state,
+                EvidenceState::MultipleObservedMarkerKinds
+            );
+            assert!(row
+                .evidence
+                .iter()
+                .any(|m| m.kind == MarkerKind::PythonRequirementsName));
+        }
+        assert!(rows["web"].builtin_name_references.is_empty());
+        assert!(rows["normal"]
+            .evidence
+            .iter()
+            .any(|m| m.kind == MarkerKind::EntryName));
+        assert!(rows["strong"]
+            .builtin_name_references
+            .contains(&MANIFEST_REVIEW));
+        assert!(!rows["strong"]
+            .builtin_name_references
+            .contains(&MANIFEST_AND_ENTRY));
+        assert_eq!(rows["git"].evidence.len(), 3);
+        assert_eq!(rows["git-dir"].evidence.len(), 3);
+        assert_eq!(
+            deferred(&report)["cache"].reason,
+            DeferredReason::DependencyOrEnvironmentContext
+        );
+        assert_eq!(
+            deferred(&report)["venv-root/project"].reason,
+            DeferredReason::DependencyOrEnvironmentContext
+        );
+        assert_eq!(rows["a/b/c"].direct_coverage, DirectCoverage::Completed);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn r12_weak_python_names_ignore_linked_or_directory_markers_and_keep_old_strong_projection() {
+        use std::os::unix::fs::symlink;
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("root");
+        let outside = t.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        marker_file(&outside, "requirements.txt");
+        marker_file(&root, "linked/web.py");
+        marker_file(&root, "linked/README.md");
+        symlink(
+            outside.join("requirements.txt"),
+            root.join("linked/requirements.txt"),
+        )
+        .unwrap();
+        marker_file(&root, "dir-req/web.py");
+        marker_file(&root, "dir-req/README.md");
+        fs::create_dir(root.join("dir-req/requirements.txt")).unwrap();
+        marker_file(&root, "strong/package.json");
+        marker_file(&root, "strong/web.py");
+        marker_file(&root, "strong/README.md");
+        let mut events = Vec::new();
+        let mut summary = shallow_inventory::enumerate(&root, |event| events.push(event)).unwrap();
+        let mut collector = ProjectCandidateCollector::new().unwrap();
+        for event in events {
+            collector.observe(event);
+        }
+        collector.observe(InventoryEvent::Entry(InventoryEntry {
+            relative_path: "strong/requirements.txt".into(),
+            depth: 2,
+            kind: EntryKind::File,
+            size_bytes: Some(1),
+        }));
+        collector.observe(InventoryEvent::Entry(InventoryEntry {
+            relative_path: "strong/requirements.txt".into(),
+            depth: 2,
+            kind: EntryKind::LinkOrReparse,
+            size_bytes: None,
+        }));
+        summary.entry_records += 2;
+        let report = collector.finish(&summary).unwrap();
+        let rows = candidates(&report);
+        assert_eq!(rows.keys().copied().collect::<Vec<_>>(), ["strong"]);
+        assert_eq!(rows["strong"].evidence.len(), 1);
+        assert_eq!(rows["strong"].evidence[0].kind, MarkerKind::ManifestName);
+    }
+
+    #[test]
+    fn r12_full_python_combination_context_defers_executable_without_claiming_ownership() {
+        use crate::shallow_software::SoftwareCandidateCollector;
+        let t = tempfile::tempdir().unwrap();
+        for path in [
+            "python/requirements.txt",
+            "python/web.py",
+            "python/README.md",
+            "python/bin/executable.exe",
+            "plain/requirements.txt",
+            "plain/executable.exe",
+        ] {
+            marker_file(t.path(), path);
+        }
+        let mut collector = SoftwareCandidateCollector::new().unwrap();
+        let summary = shallow_inventory::enumerate(t.path(), |e| collector.observe(e)).unwrap();
+        let (projects, software) = collector.finish_with_projects(&summary).unwrap();
+        assert_eq!(projects.candidates.len(), 1);
+        assert_eq!(software.candidates.len(), 1);
+        assert_eq!(software.candidates[0].relative_root, "plain");
+        assert_eq!(software.deferred.len(), 1);
+        assert_eq!(software.deferred[0].relative_root, "python/bin");
+        assert_eq!(
+            software.deferred[0].context_evidence_paths,
+            ["python/requirements.txt"]
+        );
+        assert!(!software.deferred[0].ownership_verified);
     }
 }

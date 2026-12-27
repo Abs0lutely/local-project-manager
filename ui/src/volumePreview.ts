@@ -262,7 +262,8 @@ type SoftwareCandidateReport = {
   root_identity: Record<string, unknown>; inventory_scope_complete: boolean;
   candidates: SoftwareCandidateRow[]; deferred: SoftwareCandidateRow[];
 };
-const markerKinds = ["manifest_name", "engineering_file_name", "workspace_file_name", "entry_name", "unverified_git_directory", "possible_git_worktree_file"];
+const markerKinds = ["manifest_name", "engineering_file_name", "workspace_file_name", "entry_name", "unverified_git_directory", "possible_git_worktree_file",
+  "python_requirements_name", "python_readme_name", "python_entry_name"];
 const deferredReasons = ["no_project_name_combination", "dependency_or_environment_context", "planned_unentered_boundary", "root_not_observed_ordinary_directory", "inconsistent_marker_evidence"];
 
 function relativePath(value: unknown): value is string {
@@ -438,6 +439,8 @@ const markerLabels: Record<string,string> = {
   manifest_name:"清单名称", engineering_file_name:"工程文件名称", workspace_file_name:"工作区名称",
   entry_name:"入口文件名称（未验证）", unverified_git_directory:"Git 目录名称（未验证）",
   possible_git_worktree_file:"Git 工作树文件名称（未验证）",
+  python_requirements_name:"Python 依赖文件名称（未验证）", python_readme_name:"说明文件名称",
+  python_entry_name:"Python 入口文件名称（未验证）",
 };
 function rootLabel(path: string): string {return path==="." ? "盘根" : path;}
 function candidateDetail(target: HTMLUListElement,row: CandidateRow): void {

@@ -197,6 +197,8 @@ fn project_context_paths(evidence: &[NameEvidence]) -> impl Iterator<Item = &str
                 | MarkerKind::WorkspaceFileName
                 | MarkerKind::UnverifiedGitDirectory
                 | MarkerKind::PossibleGitWorktreeFile
+                // Emitted only for the complete same-directory Python name combination.
+                | MarkerKind::PythonRequirementsName
         )
         .then_some(marker.relative_path.as_str())
     })
