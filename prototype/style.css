@@ -154,3 +154,30 @@ h1 { font-size: 35px; max-width: 520px; font-weight: 650; line-height: 1.25; mar
 .batch-controls input, .batch-row-check { width: 18px; height: 18px; margin: 0 8px 0 0; accent-color: var(--accent); vertical-align: middle; cursor: pointer; }
 .batch-controls input:focus-visible, .batch-row-check:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
 .library-table tr:has(.batch-row-check:checked) { background: var(--accent2); }
+
+/* Actual navigation destinations only; sidebar turns into a compact toolbar on narrow screens. */
+.app-shell { display: grid; grid-template-columns: 176px minmax(0, 1fr); min-height: calc(100vh - 58px); }
+.app-content { min-width: 0; }
+.shell-nav {
+  display: flex; flex-direction: column; gap: 6px; padding: 20px 12px;
+  background: var(--chrome); border-inline-end: 1px solid var(--line);
+  backdrop-filter: blur(18px) saturate(135%);
+}
+.shell-nav-button {
+  display: flex; gap: 10px; align-items: center; padding: 9px 12px; min-height: 44px;
+  border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--ink);
+  font: inherit; text-align: start; cursor: pointer;
+}
+.shell-nav-button svg { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linejoin: round; }
+.shell-nav-button:not(:disabled):hover { background: var(--surface); }
+.shell-nav-button[aria-current="page"] { background: var(--accent2); border-color: var(--line); box-shadow: inset 3px 0 var(--focus); font-weight: 650; }
+.shell-nav-button:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+.shell-nav-button:disabled { color: var(--muted); opacity: .72; cursor: default; }
+@media (max-width: 760px) {
+  .app-shell { grid-template-columns: minmax(0, 1fr); min-height: 0; }
+  .shell-nav { flex-direction: row; gap: 6px; padding: 8px 12px; border-inline-end: 0; border-bottom: 1px solid var(--line); }
+  .shell-nav-button { flex: 1; justify-content: center; }
+}
+@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+  .shell-nav { backdrop-filter: none; background: var(--surface); }
+}

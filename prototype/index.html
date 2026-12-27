@@ -12,6 +12,18 @@
     <div class="brand"><span class="mark" aria-hidden="true">盘</span><strong>盘点</strong></div>
     <span class="prototype-tag">交互原型 · 示例数据</span>
   </header>
+  <div class="app-shell">
+    <nav class="shell-nav" aria-label="主导航">
+      <button id="nav-home" class="shell-nav-button" type="button" aria-controls="home" aria-current="page">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 10.5 12 3l9 7.5V21h-6v-6H9v6H3Z"/></svg>
+        <span>首页</span>
+      </button>
+      <button id="nav-library" class="shell-nav-button" type="button" aria-controls="library project-detail">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 4h16v16H4zM4 9h16M9 9v11"/></svg>
+        <span>项目库</span>
+      </button>
+    </nav>
+    <div class="app-content">
   <main class="home" id="home" aria-labelledby="home-title">
     <section class="home-hero">
       <div>
@@ -129,6 +141,8 @@
       <p id="ignored-hint" class="library-description" role="status">忽略只影响本次会话展示，不删除文件或项目数据。</p>
     </div>
   </main>
+    </div>
+  </div>
   <dialog id="category-dialog" class="category-dialog" aria-labelledby="category-dialog-title" aria-describedby="category-note">
     <div class="library-heading">
       <h2 id="category-dialog-title">更正分类</h2>

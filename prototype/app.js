@@ -53,6 +53,8 @@ const batchCategoryConfirm = document.getElementById("batch-category-confirm");
 const libraryRowHelp = document.getElementById("library-row-help");
 const openLibrary = document.getElementById("open-library");
 const returnHome = document.getElementById("return-home");
+const navHome = document.getElementById("nav-home");
+const navLibrary = document.getElementById("nav-library");
 
 // Example identifiers are fixed within this prototype, not real file identities.
 const examples = Object.freeze([
@@ -346,6 +348,7 @@ function showProjectDetail(row) {
   renderDetail(item);
   library.hidden = true;
   projectDetail.hidden = false;
+  syncNavigation();
   projectDetailTitle.focus();
 }
 
@@ -450,16 +453,19 @@ forwardButton.addEventListener("click", () => {
   if (target) showProjectDetail(target);
 });
 
-returnToLibrary.addEventListener("click", () => {
-  if (categoryDialog.open) return;
+function returnFromDetail() {
+  if (projectDetail.hidden || navigationBlocked()) return;
   projectDetail.hidden = true;
   detailExampleId = null;
   library.hidden = false;
   forwardExampleId = selectedExampleId;
   syncForwardButton();
   const selected = libraryRows.querySelector('.library-row-select[aria-pressed="true"]');
+  syncNavigation();
   (selected ?? libraryTitle).focus();
-});
+}
+
+returnToLibrary.addEventListener("click", returnFromDetail);
 
 function renderSearchStatus() {
   searchStatus.textContent = searchCategory.selected ? "名称或位置搜索已切换到「全部分类」。" : "";
@@ -488,21 +494,52 @@ resetFiltersButton.addEventListener("click", () => {
   renderLibrary();
 });
 
+function navigationBlocked() {
+  return resultDialog.open || categoryDialog.open || batchCategoryDialog.open;
+}
+
+function syncNavigation() {
+  const onHome = !home.hidden;
+  if (onHome) {
+    navHome.setAttribute("aria-current", "page");
+    navLibrary.removeAttribute("aria-current");
+  } else {
+    navHome.removeAttribute("aria-current");
+    navLibrary.setAttribute("aria-current", "page");
+  }
+  navLibrary.disabled = running || resultDialog.open;
+}
+
 function showLibrary() {
-  if (running || resultDialog.open) return;
+  if (home.hidden || running || navigationBlocked()) return;
   renderLibrary();
   home.hidden = true;
   library.hidden = false;
+  syncNavigation();
   libraryTitle.focus();
 }
 
 openLibrary.addEventListener("click", showLibrary);
 
-returnHome.addEventListener("click", () => {
+function showHome() {
+  if (library.hidden || navigationBlocked()) return;
   if (batchMode) setBatchMode(false);
   library.hidden = true;
   home.hidden = false;
+  syncNavigation();
   openLibrary.focus();
+}
+
+returnHome.addEventListener("click", showHome);
+navHome.addEventListener("click", () => {
+  if (!home.hidden || navigationBlocked()) return;
+  if (!projectDetail.hidden) returnFromDetail();
+  showHome();
+});
+navLibrary.addEventListener("click", () => {
+  if (running || navigationBlocked()) return;
+  if (!projectDetail.hidden) returnFromDetail();
+  else if (!home.hidden) showLibrary();
 });
 
 function registerCompletedExamples() {
@@ -520,6 +557,7 @@ function showCompletion(added) {
     openLibrary.disabled = true;
     resultDialog.returnValue = "";
     resultDialog.showModal();
+    syncNavigation();
     resultConfirm.focus();
   }
 }
@@ -528,6 +566,7 @@ resultConfirm.addEventListener("click", () => resultDialog.close("open-library")
 resultDialog.addEventListener("close", () => {
   if (running || resultDialog.open) return;
   openLibrary.disabled = false;
+  syncNavigation();
   if (resultDialog.returnValue === "open-library") {
     showLibrary();
     return;
@@ -554,6 +593,7 @@ function showStage(stage) {
 function finish() {
   const returnFocus = document.activeElement === stop;
   running = false;
+  syncNavigation();
   start.disabled = false;
   stop.hidden = true;
   if (returnFocus) start.focus();
@@ -580,6 +620,7 @@ function next(index, run) {
 start.addEventListener("click", () => {
   if (running || resultDialog.open) return;
   running = true;
+  syncNavigation();
   const run = ++generation;
   start.disabled = true;
   openLibrary.disabled = true;
@@ -600,3 +641,5 @@ stop.addEventListener("click", () => {
   finish();
   openLibrary.disabled = false;
 });
+
+syncNavigation();
