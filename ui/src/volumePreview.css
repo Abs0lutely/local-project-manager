@@ -80,3 +80,15 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .project-member { overflow-wrap: anywhere; margin-block: 12px; }
 .member-note { font-size: .9rem; color: var(--muted); margin: 3px 0; }
 .project-name-evidence { color: var(--muted); font-size: .9rem; }
+.candidate-category { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-bottom: 10px; }
+.candidate-category label { font-weight: 650; }
+.candidate-category select {
+  appearance: none; max-width: 100%; font: inherit; padding: 5px 11px;
+  border: 1px solid var(--accent); border-radius: 8px;
+  background: var(--surface); color: var(--foreground); cursor: pointer;
+}
+.candidate-category select:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
+#candidate-category-note { margin-bottom: 10px; }
+.project-results .software-observations { list-style: none; padding: 0; }
+.software-observations .project-group-members, .software-observations .project-name-evidence { list-style: none; }
+#software-deferred-heading { font-size: 1rem; margin: 12px 0 6px; }

@@ -97,6 +97,15 @@ const projectReport = document.querySelector<HTMLElement>("#project-report")!;
 const projectSummary = document.querySelector<HTMLParagraphElement>("#project-summary")!;
 const projectCandidates = document.querySelector<HTMLUListElement>("#project-candidates")!;
 const projectDeferred = document.querySelector<HTMLParagraphElement>("#project-deferred")!;
+const candidateHeading = document.querySelector<HTMLHeadingElement>("#candidate-heading")!;
+const candidateCategory = document.querySelector<HTMLSelectElement>("#candidate-category")!;
+const softwareOption = candidateCategory.querySelector<HTMLOptionElement>('option[value="software"]')!;
+const categoryNote = document.querySelector<HTMLParagraphElement>("#candidate-category-note")!;
+const projectResults = document.querySelector<HTMLElement>("#project-results")!;
+const softwareResults = document.querySelector<HTMLElement>("#software-results")!;
+const softwareCandidates = document.querySelector<HTMLUListElement>("#software-candidates")!;
+const softwareDeferred = document.querySelector<HTMLElement>("#software-deferred")!;
+const softwareDeferredList = document.querySelector<HTMLUListElement>("#software-deferred-list")!;
 const projectCoverage = document.querySelector<HTMLDivElement>("#project-coverage")!;
 const projectCoverageTitle = document.querySelector<HTMLButtonElement>("#project-coverage-title")!;
 const projectCoverageList = document.querySelector<HTMLUListElement>("#project-coverage-list")!;
@@ -248,7 +257,6 @@ type ProjectReport = {
   coverage: Boundary[];
   projects: { root_identity: Record<string, unknown>; inventory_scope_complete: boolean; candidates: CandidateRow[]; deferred: unknown[] };
   project_groups?: ProjectGroups;
-  // R11 compatibility only: the existing page still displays projects.
   software_candidates?: SoftwareCandidateReport;
   software_groups?: ProjectGroups;
 };
@@ -443,6 +451,19 @@ function clearProjects(): void {
   projectCoverage.hidden=true;
   setDisclosure(projectCoverageTitle,projectCoverageList,false,"查看扫描范围","未进入范围及读取缺口");
   projectCandidates.replaceChildren();
+  projectSummary.textContent="";
+  projectDeferred.textContent="";
+  softwareCandidates.replaceChildren();
+  softwareDeferredList.replaceChildren();
+  softwareDeferred.hidden=true;
+  softwareResults.hidden=true;
+  projectResults.hidden=false;
+  candidateHeading.textContent="项目候选预览";
+  candidateCategory.value="projects";
+  candidateCategory.onchange=null;
+  candidateCategory.removeAttribute("aria-describedby");
+  softwareOption.disabled=true;
+  categoryNote.hidden=true;
   projectCoverageList.replaceChildren();
   projectStatus.textContent="";
 }
@@ -484,6 +505,20 @@ function setDisclosure(trigger: HTMLButtonElement, content: HTMLElement, open: b
 function toggleDisclosure(trigger: HTMLButtonElement, content: HTMLElement, closedLabel: string, context: string): void {
   setDisclosure(trigger,content,trigger.getAttribute("aria-expanded")!=="true",closedLabel,context);
 }
+function evidenceGroup(
+  target: HTMLUListElement, id: string, title: string, context: string, closedLabel: string,
+): HTMLUListElement {
+  const item=document.createElement("li");item.className="project-group";
+  const heading=document.createElement("div");heading.className="project-group-heading";
+  const label=document.createElement("strong");label.className="project-group-label";label.textContent=title;
+  const trigger=document.createElement("button");trigger.type="button";trigger.className="disclosure-toggle";
+  const members=document.createElement("ul");members.className="project-group-members";members.id=id;
+  trigger.setAttribute("aria-controls",members.id);
+  setDisclosure(trigger,members,false,closedLabel,context);
+  trigger.addEventListener("click",()=>toggleDisclosure(trigger,members,closedLabel,context));
+  heading.append(label,trigger);item.append(heading,members);target.append(item);
+  return members;
+}
 function coverageLabel(): string { return `查看 ${projectCoverageList.children.length} 项范围说明`; }
 projectCoverageTitle.addEventListener("click",()=>{
   toggleDisclosure(projectCoverageTitle,projectCoverageList,coverageLabel(),"未进入范围及读取缺口");
@@ -502,21 +537,78 @@ function displayGroups(report: ProjectReport): void {
   }
   const byPath=new Map(candidates.map(row=>[row.relative_root,row]));
   for(const [index,group] of groupInfo.groups.entries()){
-    const item=document.createElement("li");item.className="project-group";
-    const heading=document.createElement("div");heading.className="project-group-heading";
-    const label=document.createElement("strong");label.className="project-group-label";
-    label.textContent=`${rootLabel(group.relative_root)} · ${group.members.length} 条观察（嵌套 ${group.members.length-1}）`;
-    const trigger=document.createElement("button");trigger.type="button";trigger.className="disclosure-toggle";
-    const members=document.createElement("ul");members.className="project-group-members";members.id=`project-group-members-${index+1}`;
-    trigger.setAttribute("aria-controls",members.id);
     const nested=group.members.length-1;
     const closedLabel=nested>0 ? `查看 ${nested} 项关联内容` : "查看识别依据";
     const context=rootLabel(group.relative_root);
-    setDisclosure(trigger,members,false,closedLabel,context);
-    trigger.addEventListener("click",()=>toggleDisclosure(trigger,members,closedLabel,context));
+    const members=evidenceGroup(projectCandidates,`project-group-members-${index+1}`,
+      `${context} · ${group.members.length} 条观察（嵌套 ${nested}）`,context,closedLabel);
     for(const member of group.members)candidateDetail(members,byPath.get(member.relative_root)!);
-    heading.append(label,trigger);item.append(heading,members);projectCandidates.append(item);
   }
+}
+
+const softwareHintLabels: Record<string,string> = {
+  potential_executable_name:"可能的可执行文件名", auxiliary_or_maintenance_name:"辅助或维护名称",
+  script_name:"脚本名称", empty_stem:"名称缺少主体",
+};
+const softwareDeferredLabels: Record<string,string> = {
+  root_not_observed_ordinary_directory:"尚未观察到普通目录",
+  planned_unentered_boundary:"按计划未进入该范围",
+  inconsistent_entry_evidence:"名称证据不一致",
+  project_name_context:"存在项目名称线索",
+  dependency_or_environment_context:"位于依赖或环境目录",
+  no_potential_executable_name:"未观察到可能的可执行文件名",
+};
+function softwareDetail(target: HTMLUListElement, row: SoftwareCandidateRow): void {
+  const member=document.createElement("li");member.className="project-member";
+  const name=document.createElement("strong");name.textContent=rootLabel(row.relative_root);
+  const note=document.createElement("p");note.className="member-note";
+  const ancestor=row.nearest_candidate_ancestor===null ? "无已观察候选祖先"
+    : "最近观察候选祖先："+rootLabel(row.nearest_candidate_ancestor);
+  const coverage=row.direct_coverage==="completed" ? "直接目录已读取" : "直接目录未完整读取";
+  note.textContent=`${ancestor}；${coverage}${row.observed_gap_in_subtree ? "；子树有读取缺口" : ""}；${row.evidence.length} 项名称线索。`;
+  member.append(name,note);
+  if (row.reason!==null) {
+    const reason=document.createElement("p");reason.className="member-note";
+    reason.textContent="待判断："+softwareDeferredLabels[row.reason]+"。";
+    member.append(reason);
+  }
+  const evidenceList=document.createElement("ul");evidenceList.className="project-name-evidence";
+  for (const evidence of row.evidence) {
+    appendText(evidenceList,`${evidence.relative_path} · ${evidence.kind.toUpperCase()} · ${softwareHintLabels[evidence.name_hint]}（未验证） · ${amount(evidence.size_bytes)}`);
+  }
+  for (const path of row.context_evidence_paths) appendText(evidenceList,`上下文线索：${rootLabel(path)}`);
+  member.append(evidenceList);target.append(member);
+}
+function displaySoftware(report: SoftwareCandidateReport, groups: ProjectGroups | undefined): void {
+  if (report.candidates.length===0) {
+    appendText(softwareCandidates,"本轮没有观察到符合名称条件的运行软件候选。");
+  } else if (groups?.state==="grouped") {
+    const byPath=new Map(report.candidates.map(row=>[row.relative_root,row]));
+    for (const [index,group] of groups.groups.entries()) {
+      const context=rootLabel(group.relative_root);
+      const nested=group.members.length-1;
+      const members=evidenceGroup(softwareCandidates,`software-group-members-${index+1}`,
+        `${context} · ${group.members.length} 条观察（嵌套 ${nested}）`,context,
+        nested>0 ? `查看 ${nested} 项关联内容` : "查看识别依据");
+      for (const member of group.members) softwareDetail(members,byPath.get(member.relative_root)!);
+    }
+  } else {
+    for (const [index,row] of report.candidates.entries()) {
+      const context=rootLabel(row.relative_root);
+      softwareDetail(evidenceGroup(softwareCandidates,`software-observation-${index+1}`,
+        context,context,"查看识别依据"),row);
+    }
+  }
+  for (const [index,row] of report.deferred.entries()) {
+    const context=rootLabel(row.relative_root);
+    softwareDetail(evidenceGroup(softwareDeferredList,`software-deferred-row-${index+1}`,
+      context,context,"查看识别依据"),row);
+  }
+  softwareDeferred.hidden=report.deferred.length===0;
+}
+function resultStatus(report: ProjectReport, countText: string): void {
+  projectStatus.textContent=report.inventory.scope_complete ? `${report.root_path} 浅层查找完成：${countText}`
+    : `${report.root_path} 有部分位置未完整读取：${countText}`;
 }
 function displayProjects(report: ProjectReport): void {
   const inv=report.inventory;
@@ -525,8 +617,29 @@ function displayProjects(report: ProjectReport): void {
   const countText=grouped
     ? `${groupInfo.group_count} 个候选组 / 已观察 ${groupInfo.observed_candidate_count} 个候选（嵌套 ${groupInfo.nested_candidate_count}）。`
     : `已观察 ${report.projects.candidates.length} 个名称候选（分组尚未核对）。`;
-  projectStatus.textContent=inv.scope_complete ? `${report.root_path} 浅层查找完成：${countText}`
-    : `${report.root_path} 有部分位置未完整读取：${countText}`;
+  resultStatus(report,countText);
+  const software=report.software_candidates;
+  softwareOption.disabled=software===undefined;
+  categoryNote.hidden=software!==undefined;
+  if (!software) candidateCategory.setAttribute("aria-describedby","candidate-category-note");
+  if (software) {
+    const groups=report.software_groups;
+    const softwareCount=groups?.state==="grouped"
+      ? `${groups.group_count} 个顶层候选组 / 已观察 ${groups.observed_candidate_count} 个候选（嵌套 ${groups.nested_candidate_count}）`
+      : `未分组 / 已观察 ${software.candidates.length} 个名称候选`;
+    let rendered=false;
+    candidateCategory.onchange=()=>{
+      const showSoftware=candidateCategory.value==="software";
+      if (showSoftware && !rendered) {
+        displaySoftware(software,groups);
+        rendered=true;
+      }
+      projectResults.hidden=showSoftware;
+      softwareResults.hidden=!showSoftware;
+      candidateHeading.textContent=showSoftware ? "运行软件候选预览" : "项目候选预览";
+      resultStatus(report,showSoftware ? `${softwareCount}，另有 ${software.deferred.length} 条待判断。` : countText);
+    };
+  }
   projectSummary.textContent=`范围：盘根为第 0 层，浅查 3 层目录及其直接文件。共完成读取 ${inv.directories_completed} 个目录；${inv.planned_boundaries} 项按计划未进入，${inv.gaps} 项读取缺口。不是全盘深查。`;
   displayGroups(report);
   projectDeferred.textContent=`另有 ${report.projects.deferred.length} 组名称线索暂不足以列为项目候选。`;

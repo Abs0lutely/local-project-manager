@@ -20,14 +20,32 @@
         <p id="suggestion" hidden>默认建议：仅可用固定磁盘，浅查 3 层（盘根为第 0 层）。这是建议，不是已保存的扫描范围。</p>
         <ul id="volumes" aria-label="本机盘符" hidden></ul>
       </section>
-      <section class="feedback project-results" id="project-preview" aria-label="项目候选预览" aria-busy="false" hidden>
-        <h2>项目候选预览</h2>
+      <section class="feedback project-results" id="project-preview" aria-labelledby="candidate-heading" aria-busy="false" hidden>
+        <h2 id="candidate-heading">项目候选预览</h2>
         <p id="project-status" role="status" aria-live="polite"></p>
         <div id="project-report" hidden>
+          <div class="candidate-category">
+            <label for="candidate-category">候选类别</label>
+            <select id="candidate-category">
+              <option value="projects">项目候选</option>
+              <option value="software">运行软件候选</option>
+            </select>
+          </div>
+          <p id="candidate-category-note" class="member-note" hidden>本次报告未提供运行软件候选。</p>
           <p id="project-summary"></p>
-          <p>候选组仅按已观察候选的目录层级展示，展开可看每条原始名称证据；不代表已合并、独立项目、真实归属或可启动入口，不会自动登记。</p>
-          <ul id="project-candidates" aria-label="项目候选组与原始观察"></ul>
-          <p id="project-deferred"></p>
+          <div id="project-results">
+            <p>候选组仅按已观察候选的目录层级展示，展开可看每条原始名称证据；不代表已合并、独立项目、真实归属或可启动入口，不会自动登记。</p>
+            <ul id="project-candidates" aria-label="项目候选组与原始观察"></ul>
+            <p id="project-deferred"></p>
+          </div>
+          <div id="software-results" hidden>
+            <p>候选组只表示本轮观察到的目录层级。软件是否独立、文件归属和主入口均未验证。</p>
+            <ul id="software-candidates" class="software-observations" aria-label="运行软件候选与原始观察"></ul>
+            <section id="software-deferred" aria-labelledby="software-deferred-heading" hidden>
+              <h3 id="software-deferred-heading">待判断的名称线索</h3>
+              <ul id="software-deferred-list" class="software-observations"></ul>
+            </section>
+          </div>
           <div id="project-coverage" hidden>
             <button type="button" id="project-coverage-title" class="disclosure-toggle" aria-expanded="false" aria-controls="project-coverage-list"></button>
             <ul id="project-coverage-list" hidden></ul>
