@@ -59,6 +59,10 @@ const returnHome = document.getElementById("return-home");
 const navHome = document.getElementById("nav-home");
 const navLibrary = document.getElementById("nav-library");
 const navRun = document.getElementById("nav-run");
+const navSettings = document.getElementById("nav-settings");
+const settings = document.getElementById("settings");
+const settingsTitle = document.getElementById("settings-title");
+const appearanceChoice = document.getElementById("appearance-choice");
 const runCenter = document.getElementById("run-center");
 const runTitle = document.getElementById("run-title");
 const runChoice = document.getElementById("run-choice");
@@ -522,20 +526,22 @@ function navigationBlocked() {
 }
 
 function syncNavigation() {
-  const current = !home.hidden ? navHome : !runCenter.hidden ? navRun : navLibrary;
-  for (const button of [navHome, navLibrary, navRun]) {
+  const current = !home.hidden ? navHome : !runCenter.hidden ? navRun : !settings.hidden ? navSettings : navLibrary;
+  for (const button of [navHome, navLibrary, navRun, navSettings]) {
     if (button === current) button.setAttribute("aria-current", "page");
     else button.removeAttribute("aria-current");
   }
   navLibrary.disabled = running || resultDialog.open;
   navRun.disabled = running || resultDialog.open;
+  navSettings.disabled = navLibrary.disabled;
 }
 
 function showLibrary() {
-  if ((home.hidden && runCenter.hidden) || running || navigationBlocked()) return;
+  if ((home.hidden && runCenter.hidden && settings.hidden) || running || navigationBlocked()) return;
   renderLibrary();
   home.hidden = true;
   runCenter.hidden = true;
+  settings.hidden = true;
   library.hidden = false;
   syncNavigation();
   libraryTitle.focus();
@@ -544,10 +550,11 @@ function showLibrary() {
 openLibrary.addEventListener("click", showLibrary);
 
 function showHome() {
-  if ((library.hidden && runCenter.hidden) || navigationBlocked()) return;
+  if ((library.hidden && runCenter.hidden && settings.hidden) || navigationBlocked()) return;
   if (batchMode) setBatchMode(false);
   library.hidden = true;
   runCenter.hidden = true;
+  settings.hidden = true;
   home.hidden = false;
   syncNavigation();
   openLibrary.focus();
@@ -562,12 +569,29 @@ navHome.addEventListener("click", () => {
 navLibrary.addEventListener("click", () => {
   if (running || navigationBlocked()) return;
   if (!projectDetail.hidden) returnFromDetail();
-  else if (!home.hidden || !runCenter.hidden) showLibrary();
+  else showLibrary();
 });
 navRun.addEventListener("click", () => {
   if (!runCenter.hidden || running || navigationBlocked()) return;
   if (!projectDetail.hidden) returnFromDetail();
   showRunCenter();
+});
+
+navSettings.addEventListener("click", () => {
+  if (!settings.hidden || running || navigationBlocked()) return;
+  if (!projectDetail.hidden) returnFromDetail();
+  if (batchMode) setBatchMode(false);
+  home.hidden = true;
+  library.hidden = true;
+  runCenter.hidden = true;
+  settings.hidden = false;
+  syncNavigation();
+  settingsTitle.focus();
+});
+
+appearanceChoice.addEventListener("change", () => {
+  if (settings.hidden || navigationBlocked()) return;
+  document.documentElement.dataset.appearance = appearanceChoice.value;
 });
 
 function availableLaunchExamples() {
@@ -601,10 +625,11 @@ function renderRunCenter() {
 }
 
 function showRunCenter() {
-  if (!runCenter.hidden || (home.hidden && library.hidden) || running || navigationBlocked()) return;
+  if (!runCenter.hidden || (home.hidden && library.hidden && settings.hidden) || running || navigationBlocked()) return;
   if (batchMode) setBatchMode(false);
   home.hidden = true;
   library.hidden = true;
+  settings.hidden = true;
   runCenter.hidden = false;
   renderRunCenter();
   syncNavigation();
@@ -736,4 +761,5 @@ stop.addEventListener("click", () => {
   openLibrary.disabled = false;
 });
 
+appearanceChoice.value = "system";
 syncNavigation();

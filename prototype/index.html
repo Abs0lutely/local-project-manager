@@ -26,6 +26,10 @@
         <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M8 5v14l12-7Z"/></svg>
         <span>运行中心</span>
       </button>
+      <button id="nav-settings" class="shell-nav-button" type="button" aria-controls="settings">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M10 3h4l.7 2.5 2 .9 2.4-1 2 3.5-1.7 1.9v2.4l1.7 1.9-2 3.5-2.4-1-2 .9L14 21h-4l-.7-2.5-2-.9-2.4 1-2-3.5 1.7-1.9v-2.4L2.9 8.9l2-3.5 2.4 1 2-.9Z"/><circle cx="12" cy="12" r="3"/></svg>
+        <span>设置</span>
+      </button>
     </nav>
     <div class="app-content">
   <main class="home" id="home" aria-labelledby="home-title">
@@ -161,6 +165,18 @@
     <button id="run-start" class="primary run-start" type="button" disabled>模拟启动</button>
     <p id="run-empty" class="library-description" role="status"></p>
     <p id="run-feedback" class="feedback" role="status"></p>
+  </main>
+  <main class="settings" id="settings" aria-labelledby="settings-title" hidden>
+    <h1 id="settings-title" tabindex="-1">设置</h1>
+    <div class="appearance-field">
+      <label for="appearance-choice">外观</label>
+      <select id="appearance-choice" class="appearance-choice" autocomplete="off" aria-describedby="appearance-note">
+        <option value="system" selected>跟随系统</option>
+        <option value="light">浅色</option>
+        <option value="dark">深色</option>
+      </select>
+    </div>
+    <p id="appearance-note" class="library-description">外观仅在本次会话生效，刷新后恢复跟随系统。</p>
   </main>
     </div>
   </div>
