@@ -311,6 +311,23 @@ impl SoftwareCandidateCollector {
         self,
         summary: &InventorySummary,
     ) -> Result<SoftwareCandidateReport, &'static str> {
+        self.finish_with_projects(summary)
+            .map(|(_, software)| software)
+    }
+
+    /// The R11 preview also needs the original project report already derived
+    /// by this collector. Return it directly instead of re-indexing the same
+    /// stream, without changing the standalone R9 projection.
+    pub(crate) fn finish_with_projects(
+        self,
+        summary: &InventorySummary,
+    ) -> Result<
+        (
+            crate::shallow_projects::ProjectCandidateReport,
+            SoftwareCandidateReport,
+        ),
+        &'static str,
+    > {
         let projects = self.project.finish(summary)?;
         let identity = &summary.root_identity;
         if identity.as_object().is_none_or(|v| v.len() != 2)
@@ -410,12 +427,15 @@ impl SoftwareCandidateCollector {
                 .find(|a| roots.contains(*a))
                 .map(str::to_owned);
         }
-        Ok(SoftwareCandidateReport {
-            root_identity: summary.root_identity.clone(),
-            inventory_scope_complete: summary.scope_complete,
-            candidates,
-            deferred,
-        })
+        Ok((
+            projects,
+            SoftwareCandidateReport {
+                root_identity: summary.root_identity.clone(),
+                inventory_scope_complete: summary.scope_complete,
+                candidates,
+                deferred,
+            },
+        ))
     }
 }
 

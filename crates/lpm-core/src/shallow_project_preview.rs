@@ -1,5 +1,5 @@
-//! Explicit catalogue-independent R4 → R5 project-name preview.
-use crate::{err, shallow_projects::ProjectCandidateCollector, CoreError};
+//! Explicit catalogue-independent R4 → R5/R9 project and software-name preview.
+use crate::{err, shallow_software::SoftwareCandidateCollector, CoreError};
 use pandian_scanner::shallow_inventory::{
     enumerate, enumerate_expected_root, CoverageReason, CoverageStatus, InventoryEvent,
 };
@@ -60,7 +60,7 @@ fn preview_inner(root: &Path, expected: Option<(&Value, &str)>) -> Result<Value,
         .to_str()
         .filter(|_| root.is_absolute())
         .ok_or_else(|| err("ERR_VALIDATION", "根目录须为可无损表示的本机绝对路径。"))?;
-    let mut collector = ProjectCandidateCollector::new()
+    let mut collector = SoftwareCandidateCollector::new()
         .map_err(|_| err("ERR_INTERNAL", "内置项目名称条件不可用。"))?;
     let mut boundaries = Vec::new();
     let observe = |event| {
@@ -85,8 +85,10 @@ fn preview_inner(root: &Path, expected: Option<(&Value, &str)>) -> Result<Value,
         None => enumerate(root, observe),
     }
     .map_err(io_error)?;
-    let projects = collector
-        .finish(&summary)
+    // Both reports are derived from this one R4 observation stream; the
+    // software collector already holds the unchanged R5 project projection.
+    let (projects, software_candidates) = collector
+        .finish_with_projects(&summary)
         .map_err(|_| err("ERR_INTERNAL", "观察流不完整或不一致；未生成项目候选。"))?;
     boundaries.sort_unstable();
     let coverage: Vec<_> = boundaries
@@ -113,7 +115,8 @@ fn preview_inner(root: &Path, expected: Option<(&Value, &str)>) -> Result<Value,
         },
         "coverage":coverage,
         "projects":projects,
-        "project_groups":project_groups
+        "project_groups":project_groups,
+        "software_candidates":software_candidates
     }))
 }
 
@@ -174,6 +177,64 @@ mod tests {
                 .unwrap_err()
                 .code,
             "ERR_NOT_FOUND"
+        );
+    }
+
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn r11_combined_preview_retains_both_original_projections() {
+        use crate::shallow_projects::ProjectCandidateCollector;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        for path in [
+            "Project/package.json",
+            "Project/tool.exe",
+            "Programs/App/Program.EXE",
+            "Programs/App/Other.exe",
+            "Programs/App/helper.exe",
+            "Programs/App/run.cmd",
+            "Scripts/start.ps1",
+            "Deep/a/b/c/Hidden.exe",
+        ] {
+            let file = root.join(path);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, b"unparsed inert name fixture").unwrap();
+        }
+        // Test-only oracle: both public standalone collectors and the new
+        // shared finish receive the same single R4 stream.
+        let mut r5 = ProjectCandidateCollector::new().unwrap();
+        let mut r9 = SoftwareCandidateCollector::new().unwrap();
+        let mut shared = SoftwareCandidateCollector::new().unwrap();
+        let summary = enumerate(root, |event| {
+            r5.observe(event.clone());
+            r9.observe(event.clone());
+            shared.observe(event);
+        })
+        .unwrap();
+        let expected_projects = r5.finish(&summary).unwrap();
+        let expected_software = r9.finish(&summary).unwrap();
+        let (projects, software) = shared.finish_with_projects(&summary).unwrap();
+        assert_eq!(projects, expected_projects);
+        assert_eq!(software, expected_software);
+        assert_eq!(software.candidates.len(), 1);
+        assert_eq!(software.candidates[0].relative_root, "Programs/App");
+        assert_eq!(software.candidates[0].non_auxiliary_exe_names, 2);
+        assert_eq!(software.candidates[0].evidence.len(), 4);
+        assert_eq!(software.deferred.len(), 2);
+        let report = preview_shallow_projects(root).unwrap();
+        assert_eq!(report["projects"], serde_json::to_value(projects).unwrap());
+        assert_eq!(
+            report["software_candidates"],
+            serde_json::to_value(software).unwrap()
+        );
+        assert_eq!(
+            report["inventory"]["root_identity"],
+            report["software_candidates"]["root_identity"]
+        );
+        assert_eq!(report["inventory"]["entry_records"], summary.entry_records);
+        assert_eq!(
+            report["inventory"]["planned_boundaries"],
+            summary.planned_boundaries
         );
     }
 }

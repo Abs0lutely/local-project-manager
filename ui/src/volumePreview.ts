@@ -248,6 +248,19 @@ type ProjectReport = {
   coverage: Boundary[];
   projects: { root_identity: Record<string, unknown>; inventory_scope_complete: boolean; candidates: CandidateRow[]; deferred: unknown[] };
   project_groups?: ProjectGroups;
+  // R11 compatibility only: the existing page still displays projects.
+  software_candidates?: SoftwareCandidateReport;
+};
+type SoftwareNameEvidence = { relative_path: string; kind: string; size_bytes: number | null; name_hint: string };
+type SoftwareCandidateRow = {
+  relative_root: string; evidence: SoftwareNameEvidence[]; non_auxiliary_exe_names: number;
+  independent_software_verified: false; primary_entry_verified: false; ownership_verified: false;
+  installed_state: "not_evaluated"; direct_coverage: string; observed_gap_in_subtree: boolean;
+  nearest_candidate_ancestor: string | null; context_evidence_paths: string[]; reason: string | null;
+};
+type SoftwareCandidateReport = {
+  root_identity: Record<string, unknown>; inventory_scope_complete: boolean;
+  candidates: SoftwareCandidateRow[]; deferred: SoftwareCandidateRow[];
 };
 const markerKinds = ["manifest_name", "engineering_file_name", "workspace_file_name", "entry_name", "unverified_git_directory", "possible_git_worktree_file"];
 const deferredReasons = ["no_project_name_combination", "dependency_or_environment_context", "planned_unentered_boundary", "root_not_observed_ordinary_directory", "inconsistent_marker_evidence"];
@@ -325,11 +338,59 @@ function validGroups(value: unknown, candidates: CandidateRow[], rootIdentity: R
   return seen.size===candidates.length;
 }
 
+const softwareNameKinds=["exe","bat","cmd","sh","ps1"];
+const softwareNameHints=["potential_executable_name","auxiliary_or_maintenance_name","script_name","empty_stem"];
+const softwareDeferredReasons=["root_not_observed_ordinary_directory","planned_unentered_boundary","inconsistent_entry_evidence",
+  "project_name_context","dependency_or_environment_context","no_potential_executable_name"];
+function softwareNameEvidence(value: unknown, root: string): value is SoftwareNameEvidence {
+  return object(value) && exact(value,["relative_path","kind","size_bytes","name_hint"])
+    && relativePath(value.relative_path) && value.relative_path!=="." && pathParent(value.relative_path)===root
+    && softwareNameKinds.includes(value.kind as string) && bytes(value.size_bytes) && softwareNameHints.includes(value.name_hint as string)
+    && (value.name_hint!=="potential_executable_name" || value.kind==="exe")
+    && (value.name_hint!=="script_name" || value.kind!=="exe");
+}
+function softwareRow(value: unknown, candidate: boolean): value is SoftwareCandidateRow {
+  if (!object(value) || !exact(value,["relative_root","evidence","non_auxiliary_exe_names","independent_software_verified",
+    "primary_entry_verified","ownership_verified","installed_state","direct_coverage","observed_gap_in_subtree",
+    "nearest_candidate_ancestor","context_evidence_paths","reason"])
+    || !relativePath(value.relative_root) || !Array.isArray(value.evidence) || value.evidence.length===0
+    || !count(value.non_auxiliary_exe_names)
+    || value.independent_software_verified!==false || value.primary_entry_verified!==false || value.ownership_verified!==false
+    || value.installed_state!=="not_evaluated" || !["completed","gap_or_incomplete"].includes(value.direct_coverage as string)
+    || typeof value.observed_gap_in_subtree!=="boolean"
+    || (value.nearest_candidate_ancestor!==null && !relativePath(value.nearest_candidate_ancestor))
+    || !Array.isArray(value.context_evidence_paths) || !value.context_evidence_paths.every(relativePath)
+    || (candidate ? value.reason!==null || value.non_auxiliary_exe_names===0 : !softwareDeferredReasons.includes(value.reason as string))) return false;
+  const root=value.relative_root;
+  if (!value.evidence.every((e): e is SoftwareNameEvidence=>softwareNameEvidence(e,root))) return false;
+  return new Set(value.evidence.map(e=>e.relative_path)).size===value.evidence.length
+    && value.evidence.filter(e=>e.name_hint==="potential_executable_name").length===value.non_auxiliary_exe_names;
+}
+function validSoftware(value: unknown, row: Row, rootIdentity: Record<string, unknown>, scopeComplete: boolean): value is SoftwareCandidateReport {
+  if (!object(value) || !exact(value,["root_identity","inventory_scope_complete","candidates","deferred"])
+    || !identity(value.root_identity,row) || value.root_identity.file_id!==rootIdentity.file_id
+    || value.inventory_scope_complete!==scopeComplete
+    || !Array.isArray(value.candidates) || !value.candidates.every(c=>softwareRow(c,true))
+    || !Array.isArray(value.deferred) || !value.deferred.every(c=>softwareRow(c,false))) return false;
+  const all=[...value.candidates,...value.deferred];
+  if (new Set(all.map(c=>c.relative_root)).size!==all.length) return false;
+  const roots=new Set(value.candidates.map(c=>c.relative_root));
+  for (const c of all) {
+    let at=c.relative_root, nearest: string|null=null;
+    while (at!==".") { at=pathParent(at);if(roots.has(at)){nearest=at;break;} }
+    if (c.nearest_candidate_ancestor!==nearest) return false;
+  }
+  return true;
+}
+
 function validProjects(value: unknown, row: Row): value is ProjectReport {
   if (!object(value)) return false;
   const fields=["root_path","inventory","coverage","projects"];
   const hasGroups=Object.hasOwn(value,"project_groups");
-  if (!exact(value,hasGroups?[...fields,"project_groups"]:fields) || value.root_path !== row.path
+  const hasSoftware=Object.hasOwn(value,"software_candidates");
+  if (hasGroups) fields.push("project_groups");
+  if (hasSoftware) fields.push("software_candidates");
+  if (!exact(value,fields) || value.root_path !== row.path
       || !object(value.inventory) || !object(value.projects) || !Array.isArray(value.coverage) || !value.coverage.every(boundary)) return false;
   const inv=value.inventory, projects=value.projects;
   if (!exact(inv, ["configured_depth", "root_identity", "entries_enumerated", "entry_records", "directories_completed",
@@ -343,7 +404,8 @@ function validProjects(value: unknown, row: Row): value is ProjectReport {
       || !Array.isArray(projects.candidates) || !projects.candidates.every(candidateRow) || !Array.isArray(projects.deferred)
       || !projects.deferred.every(deferredRow)) return false;
   const roots = projects.candidates.map(c=>c.relative_root);
-  return new Set(roots).size===roots.length && (!hasGroups || validGroups(value.project_groups,projects.candidates,inv.root_identity,row));
+  return new Set(roots).size===roots.length && (!hasGroups || validGroups(value.project_groups,projects.candidates,inv.root_identity,row))
+    && (!hasSoftware || validSoftware(value.software_candidates,row,inv.root_identity,inv.scope_complete as boolean));
 }
 async function readProjects(id: number, row: Row): Promise<ProjectReport> {
   const response: unknown = await invoke("rpc", { request: { jsonrpc:"2.0", id, method:"scope.preview_volume_projects",
