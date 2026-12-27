@@ -250,6 +250,7 @@ type ProjectReport = {
   project_groups?: ProjectGroups;
   // R11 compatibility only: the existing page still displays projects.
   software_candidates?: SoftwareCandidateReport;
+  software_groups?: ProjectGroups;
 };
 type SoftwareNameEvidence = { relative_path: string; kind: string; size_bytes: number | null; name_hint: string };
 type SoftwareCandidateRow = {
@@ -303,7 +304,10 @@ function pathParent(path: string): string {
   const separator=path.lastIndexOf("/");
   return separator<0 ? "." : path.slice(0,separator);
 }
-function validGroups(value: unknown, candidates: CandidateRow[], rootIdentity: Record<string, unknown>, row: Row): value is ProjectGroups {
+function validGroups<T extends { relative_root: string }>(
+  value: unknown, candidates: T[], rootIdentity: Record<string, unknown>, row: Row,
+  ancestorOf: (candidate: T) => string | null,
+): value is ProjectGroups {
   if (!object(value) || !exact(value, ["state","reason","root_identity","group_count","observed_candidate_count","nested_candidate_count","groups"])
       || !identity(value.root_identity,row) || value.root_identity.file_id!==rootIdentity.file_id
       || value.observed_candidate_count!==candidates.length || !Array.isArray(value.groups)) return false;
@@ -317,21 +321,25 @@ function validGroups(value: unknown, candidates: CandidateRow[], rootIdentity: R
   for (const c of candidates) {
     let at=c.relative_root, nearest: string|null=null;
     while (at!==".") { at=pathParent(at);if(byPath.has(at)){nearest=at;break;} }
-    if (c.nested_candidate_ancestor!==nearest) return false;
+    if (ancestorOf(c)!==nearest) return false;
   }
   const seen=new Set<string>();
   for(const group of value.groups){
     if(!object(group) || !exact(group,["relative_root","members"]) || !relativePath(group.relative_root)
         || !Array.isArray(group.members) || group.members.length===0 || !byPath.has(group.relative_root)
-        || byPath.get(group.relative_root)!.nested_candidate_ancestor!==null) return false;
+        || ancestorOf(byPath.get(group.relative_root)!)!==null) return false;
     if (!object(group.members[0]) || group.members[0].relative_root!==group.relative_root) return false;
     for (const m of group.members) {
       if(!object(m) || !exact(m,["relative_root","nearest_candidate_ancestor"]) || !relativePath(m.relative_root)
           || seen.has(m.relative_root) || !byPath.has(m.relative_root)) return false;
       const observed=byPath.get(m.relative_root)!;
-      if(m.nearest_candidate_ancestor!==observed.nested_candidate_ancestor) return false;
+      if(m.nearest_candidate_ancestor!==ancestorOf(observed)) return false;
       let top=observed.relative_root;
-      while(byPath.get(top)!.nested_candidate_ancestor!==null) top=byPath.get(top)!.nested_candidate_ancestor!;
+      let parent=ancestorOf(observed);
+      while(parent!==null) {
+        top = parent;
+        parent=ancestorOf(byPath.get(top)!);
+      }
       if(top!==group.relative_root) return false;
       seen.add(m.relative_root);
     }
@@ -389,8 +397,10 @@ function validProjects(value: unknown, row: Row): value is ProjectReport {
   const fields=["root_path","inventory","coverage","projects"];
   const hasGroups=Object.hasOwn(value,"project_groups");
   const hasSoftware=Object.hasOwn(value,"software_candidates");
+  const hasSoftwareGroups=Object.hasOwn(value,"software_groups");
   if (hasGroups) fields.push("project_groups");
   if (hasSoftware) fields.push("software_candidates");
+  if (hasSoftwareGroups) fields.push("software_groups");
   if (!exact(value,fields) || value.root_path !== row.path
       || !object(value.inventory) || !object(value.projects) || !Array.isArray(value.coverage) || !value.coverage.every(boundary)) return false;
   const inv=value.inventory, projects=value.projects;
@@ -405,8 +415,12 @@ function validProjects(value: unknown, row: Row): value is ProjectReport {
       || !Array.isArray(projects.candidates) || !projects.candidates.every(candidateRow) || !Array.isArray(projects.deferred)
       || !projects.deferred.every(deferredRow)) return false;
   const roots = projects.candidates.map(c=>c.relative_root);
-  return new Set(roots).size===roots.length && (!hasGroups || validGroups(value.project_groups,projects.candidates,inv.root_identity,row))
-    && (!hasSoftware || validSoftware(value.software_candidates,row,inv.root_identity,inv.scope_complete as boolean));
+  if (new Set(roots).size!==roots.length || (hasGroups
+      && !validGroups(value.project_groups,projects.candidates,inv.root_identity,row,c=>c.nested_candidate_ancestor))) return false;
+  if (!hasSoftware) return !hasSoftwareGroups;
+  const software = value.software_candidates;
+  return validSoftware(software,row,inv.root_identity,inv.scope_complete as boolean)
+    && (!hasSoftwareGroups || validGroups(value.software_groups,software.candidates,inv.root_identity,row,c=>c.nearest_candidate_ancestor));
 }
 async function readProjects(id: number, row: Row): Promise<ProjectReport> {
   const response: unknown = await invoke("rpc", { request: { jsonrpc:"2.0", id, method:"scope.preview_volume_projects",

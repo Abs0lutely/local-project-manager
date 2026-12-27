@@ -1,6 +1,7 @@
-//! Read-only lexical grouping of one shallow project-candidate report.
+//! Read-only lexical grouping of candidates observed under one root.
 //! Paths are references to observations, not verified ownership or assets.
 use crate::shallow_projects::ProjectCandidateReport;
+use crate::shallow_software::SoftwareCandidateReport;
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -150,19 +151,41 @@ pub fn group_project_candidates(
     group_candidate_paths(&report.root_identity, &paths)
 }
 
+pub(crate) fn group_software_candidates(report: &SoftwareCandidateReport) -> ProjectGroups {
+    let paths = report
+        .candidates
+        .iter()
+        .map(|c| {
+            (
+                c.relative_root.clone(),
+                c.nearest_candidate_ancestor.clone(),
+            )
+        })
+        .collect::<Vec<_>>();
+    group_candidate_paths(&report.root_identity, &paths)
+        .unwrap_or_else(|_| unavailable_for_root(&report.root_identity, paths.len()))
+}
+
 /// An inconsistent grouping must not suppress or overwrite the original
 /// observations. Keep their count and identity while withholding group counts.
 pub(crate) fn unavailable_groups(report: &ProjectCandidateReport) -> ProjectGroups {
+    unavailable_for_root(&report.root_identity, report.candidates.len())
+}
+
+fn unavailable_for_root(root_identity: &Value, observed_candidate_count: usize) -> ProjectGroups {
     ProjectGroups {
         state: "unavailable",
         reason: Some("invalid_candidate_ancestry"),
-        root_identity: report.root_identity.clone(),
+        root_identity: root_identity.clone(),
         group_count: None,
-        observed_candidate_count: report.candidates.len(),
+        observed_candidate_count,
         nested_candidate_count: None,
         groups: Vec::new(),
     }
 }
+
+#[cfg(test)]
+mod software_group_tests;
 
 #[cfg(test)]
 mod tests {
