@@ -25,6 +25,7 @@ mod shallow_project_preview;
 mod provisional_library;
 pub use shallow_project_preview::preview_shallow_projects;
 pub mod volume_project_preview;
+pub use provisional_library::QualificationCatalog;
 pub use volume_preview::preview_volumes;
 mod root_exclusions;
 mod manual_pin;

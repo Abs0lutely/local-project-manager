@@ -126,7 +126,7 @@ pub(super) fn fresh_id()->R<String>{
     let mut b=[0u8;16];getrandom::getrandom(&mut b).map_err(|_|err("ERR_IO_PERMISSION","系统随机数不可用"))?;
     Ok(b.iter().map(|n|format!("{n:02x}")).collect())
 }
-fn live_guard(path:&Path)->R<fs::File>{
+pub(super) fn live_guard(path:&Path)->R<fs::File>{
     if link_like(path){return Err(err("ERR_IO_PERMISSION","拒绝链接台账。"))}
     let mut options=fs::OpenOptions::new();
     // Hold the existing file, not its content. Windows allows SQLite write/read
@@ -157,7 +157,7 @@ fn physical(f:&fs::File)->R<(Value,Value)>{
     let stamp=recovery::file_stamp(f)?;
     Ok((stamp["volume"].clone(),stamp["id"].clone()))
 }
-fn verify_path(dir:&Path,guard:&fs::File)->R<()>{
+pub(super) fn verify_path(dir:&Path,guard:&fs::File)->R<()>{
     valid_dir(dir)?;
     if physical(guard)?!=physical(&live_guard(&dir.join(DB))?)?{
         return Err(err("ERR_STALE_REVISION","台账物理路径在迁移期间改变。"))

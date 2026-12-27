@@ -1,7 +1,7 @@
 //! Opt-in qualification host; separate from the production desktop binary.
 use lpm_desktop::qualification_projects::QualificationProjects;
 use lpm_desktop::volume_preview_host::{
-    is_preview_location, profile_directory, PREVIEW_PAGE, PREVIEW_WINDOW,
+    is_preview_location, launch_paths, PREVIEW_PAGE, PREVIEW_WINDOW,
 };
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -12,7 +12,7 @@ async fn rpc(
     request: Value,
     session: tauri::State<'_, Arc<QualificationProjects>>,
 ) -> Result<Value, String> {
-    // Only the opt-in host's two-method session, never DesktopContext.
+    // Only the opt-in host session, never DesktopContext.
     let session = Arc::clone(session.inner());
     let id = request.get("id").cloned().unwrap_or(Value::Null);
     Ok(
@@ -29,19 +29,27 @@ async fn rpc(
 fn main() {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     // Validate before even constructing Tauri. Never use a default profile
-    // directory, LPM_DATA_DIR, configuration migration or catalogue context.
-    let profile = match profile_directory(&args) {
-        Ok(profile) => profile,
+    // directory, LPM_DATA_DIR, or implicit catalogue creation or migration.
+    let (profile,data) = match launch_paths(&args) {
+        Ok(paths) => paths,
         Err(message) => {
             eprintln!("{message}");
             std::process::exit(2);
         }
     };
+    let saving = data.is_some();
+    let session = match data {
+        None => QualificationProjects::default(),
+        Some(path) => match lpm_core::QualificationCatalog::open(&path) {
+            Ok(catalog) => QualificationProjects::with_catalog(catalog),
+            Err(error) => { eprintln!("{}", error.message); std::process::exit(2); }
+        },
+    };
     let result = tauri::Builder::default()
-        .manage(Arc::new(QualificationProjects::default()))
+        .manage(Arc::new(session))
         .setup(move |app| {
             WebviewWindowBuilder::new(app, PREVIEW_WINDOW, WebviewUrl::App(PREVIEW_PAGE.into()))
-                .title("盘点 · 本机盘符只读资格预览")
+                .title(if saving {"盘点 · 本机盘符暂定库资格预览"} else {"盘点 · 本机盘符只读资格预览"})
                 .inner_size(850.0, 720.0)
                 .data_directory(profile.clone())
                 .on_navigation(|url| {

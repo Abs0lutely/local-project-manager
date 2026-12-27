@@ -1,16 +1,21 @@
 //! Only the opt-in qualification host uses this bridge; production dispatch
 //! and its catalogue claim remain unchanged.
 use super::{fault, rpc_code, valid_id, Request};
-use lpm_core::volume_project_preview::VolumeProjectSession;
+use lpm_core::{volume_project_preview::VolumeProjectSession, QualificationCatalog};
 use serde_json::{json, Value};
 use std::sync::{Mutex, TryLockError};
 
 #[derive(Default)]
 pub struct QualificationProjects {
     session: Mutex<VolumeProjectSession>,
+    catalog: Option<QualificationCatalog>,
 }
 
 impl QualificationProjects {
+    pub fn with_catalog(catalog: QualificationCatalog) -> Self {
+        Self { session: Mutex::default(), catalog: Some(catalog) }
+    }
+
     pub fn dispatch(&self, raw: Value) -> Value {
         let id = raw
             .get("id")
@@ -27,7 +32,9 @@ impl QualificationProjects {
             "scope.preview_volumes" => {
                 return fault(req.id, -32602, "ERR_VALIDATION", "盘符预览不接受参数。")
             }
-            "scope.preview_volume_projects" if explicit_params => {
+            "scope.provisional_list" if explicit_params && req.params == json!({}) => None,
+            "scope.provisional_list" => return fault(req.id,-32602,"ERR_VALIDATION","暂定库查询不接受参数。"),
+            "scope.preview_volume_projects" | "scope.import_volume_provisional" if explicit_params => {
                 match selected_volume(&req.params) {
                     Some(value) => Some(value),
                     None => {
@@ -40,11 +47,14 @@ impl QualificationProjects {
                     }
                 }
             }
-            "scope.preview_volume_projects" => {
+            "scope.preview_volume_projects" | "scope.import_volume_provisional" => {
                 return fault(req.id, -32602, "ERR_VALIDATION", "缺少固定盘选择。")
             }
             _ => return fault(req.id, -32601, "ERR_VALIDATION", "未知只读预览方法。"),
         };
+        if matches!(req.method.as_str(),"scope.import_volume_provisional"|"scope.provisional_list") && self.catalog.is_none() {
+            return fault(req.id,-32602,"ERR_VALIDATION","本窗口未指定独立暂定台账，只能只读预览。");
+        }
         // Keep enumeration and scan mutually exclusive without blocking the
         // WebView or queuing an accidental repeated request.
         let mut session = match self.session.try_lock() {
@@ -61,9 +71,15 @@ impl QualificationProjects {
                 )
             }
         };
-        let result = match selected {
-            None => session.read_volumes(),
-            Some((letter, id)) => session.preview_projects(letter, id),
+        let result = match (req.method.as_str(), selected) {
+            ("scope.preview_volumes", None) => session.read_volumes().map(|mut data| {
+                if self.catalog.is_some() { data["provisional_save_enabled"]=json!(true); }
+                data
+            }),
+            ("scope.provisional_list", None) => self.catalog.as_ref().expect("bound above").list(),
+            ("scope.import_volume_provisional", Some((letter,id))) => session.import_projects(letter,id,self.catalog.as_ref().expect("bound above")),
+            ("scope.preview_volume_projects", Some((letter,id))) => session.preview_projects(letter,id),
+            _ => return fault(req.id,-32602,"ERR_VALIDATION","请求字段无效。"),
         };
         match result {
             Ok(data) => json!({"jsonrpc":"2.0","id":req.id,"result":data}),
@@ -170,3 +186,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod qualification_save_tests;

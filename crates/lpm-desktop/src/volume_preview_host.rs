@@ -1,5 +1,6 @@
 //! Narrow qualification host policy, also testable without a native WebView.
-//! It never obtains a catalogue path or calls the production shell setup.
+//! An explicitly supplied, separate qualification catalogue may be bound;
+//! it never calls the production shell setup or selects default data.
 use std::{
     ffi::{OsStr, OsString},
     path::{Path, PathBuf},
@@ -35,6 +36,33 @@ pub fn profile_directory(args: &[OsString]) -> Result<PathBuf, &'static str> {
         return Err("预览目录必须为空；不会清理或使用已有文件。");
     }
     Ok(physical)
+}
+
+/// Default launch remains exactly the original read-only mode. Saving is
+/// explicit and limited to a separately chosen existing test catalogue.
+pub fn launch_paths(args: &[OsString]) -> Result<(PathBuf, Option<PathBuf>), &'static str> {
+    if args.len() == 2 { return profile_directory(args).map(|p| (p, None)); }
+    if args.len() != 4 || args[2] != OsStr::new("--qualification-catalog-dir") {
+        return Err("请指定 --profile-dir ABS；可另指定 --qualification-catalog-dir EXISTING_V10。");
+    }
+    let profile = profile_directory(&args[..2])?;
+    let raw = Path::new(&args[3]);
+    if raw.file_name().is_none() || raw.to_str().is_none_or(|s|s.split(['/', '\\']).any(|p| p=="."||p=="..")) {
+        return Err("暂定库须为明确的独立本机台账目录。");
+    }
+    let data = super::layout_path(raw)?;
+    if !data.is_dir() {
+        return Err("暂定库必须已初始化；不会自动创建或升级。");
+    }
+    let pk=super::location_key(&profile);
+    let dk=super::location_key(&data);
+    if super::same_or_child(&pk,&dk) || super::same_or_child(&dk,&pk) {
+        return Err("预览配置目录与暂定台账目录须独立，不能重叠。");
+    }
+    // Canonical path is used only for overlap validation. Keep the original
+    // ordinary drive-letter spelling for core catalogue guards on Windows;
+    // the catalogue binding itself pins and rechecks the physical DB file.
+    Ok((profile,Some(raw.to_owned())))
 }
 
 /// The shell allows only its exact local preview asset as a page navigation.

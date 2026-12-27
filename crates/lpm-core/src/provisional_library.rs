@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 fn invalid_report() -> crate::CoreError {
@@ -127,8 +127,8 @@ fn observed_groups(report: &Value, root: &Value) -> R<Vec<Group>> {
 /// row per group and source. No public deserializing constructor accepts a
 /// report from CLI/renderer input. History is content-addressed; incomplete
 /// and empty observations may update/add evidence, never erase unseen rows.
-fn persist(data: &Path, observed: TrustedShallowReport) -> R<Value> {
-    let report = observed.into_json();
+fn persist(data: &Path, observed: &TrustedShallowReport, guard: Option<&std::fs::File>) -> R<Value> {
+    let report = observed.as_json();
     let identity = &report["inventory"]["root_identity"];
     let volume = required_text(identity, "volume_id")?;
     let file = required_text(identity, "file_id")?;
@@ -139,8 +139,10 @@ fn persist(data: &Path, observed: TrustedShallowReport) -> R<Value> {
     let groups = observed_groups(&report, identity)?;
     let text = report.to_string();
     let report_digest = digest(text.as_bytes());
+    if let Some(guard) = guard { migration::verify_path(data, guard)?; }
     let mut c = current_catalog(data, true)?;
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if let Some(guard) = guard { migration::verify_path(data, guard)?; }
     let previous: i64 = tx.query_row(
         "SELECT global_revision FROM catalog_meta WHERE id=1",
         [],
@@ -200,6 +202,7 @@ fn persist(data: &Path, observed: TrustedShallowReport) -> R<Value> {
                   params![revision,seen,previous])? != 1 {
         return Err(err("ERR_STALE_REVISION", "暂定观察保存时台账修订号已改变。"));
     }
+    if let Some(guard) = guard { migration::verify_path(data, guard)?; }
     tx.commit()?;
     Ok(json!({
         "report_digest":report_digest,
@@ -225,7 +228,7 @@ fn import_shallow(data: &Path, p: &Value) -> R<Value> {
     // Refuse absent/old catalogue before scanning. No implicit creation or
     // upgrade. The writable open is checked again after the read-only scan.
     drop(current_catalog(data, false)?);
-    persist(data, observe_shallow_report(root)?)
+    persist(data, &observe_shallow_report(root)?, None)
 }
 
 fn list(data: &Path, p: &Value) -> R<Value> {
@@ -316,6 +319,41 @@ fn read_report(data: &Path, p: &Value) -> R<Value> {
     Ok(json!({"report_digest":key,"report":decode(&original)?}))
 }
 
+/// Native-only opt-in catalogue binding. The host chooses this path at
+/// launch, not from a renderer message; no default path, create or upgrade.
+pub struct QualificationCatalog {
+    data: PathBuf,
+    guard: std::fs::File,
+}
+
+impl QualificationCatalog {
+    pub fn open(data: &Path) -> R<Self> {
+        drop(current_catalog(data, false)?);
+        let guard = migration::live_guard(&data.join(crate::DB))?;
+        migration::verify_path(data, &guard)?;
+        drop(current_catalog(data, false)?);
+        Ok(Self { data: data.to_owned(), guard })
+    }
+
+    pub(crate) fn ensure_current(&self) -> R<()> {
+        migration::verify_path(&self.data, &self.guard)?;
+        drop(current_catalog(&self.data, false)?);
+        Ok(())
+    }
+
+    pub(crate) fn save(&self, observed: &TrustedShallowReport) -> R<Value> {
+        self.ensure_current()?;
+        persist(&self.data, observed, Some(&self.guard))
+    }
+
+    pub fn list(&self) -> R<Value> {
+        self.ensure_current()?;
+        let value = list(&self.data, &json!({}))?;
+        migration::verify_path(&self.data, &self.guard)?;
+        Ok(value)
+    }
+}
+
 pub(crate) fn route(data: &Path, method: &str, p: &Value) -> R<Value> {
     match method {
         "discovery.import_shallow" => import_shallow(data, p),
@@ -327,3 +365,6 @@ pub(crate) fn route(data: &Path, method: &str, p: &Value) -> R<Value> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod qualification_tests;

@@ -1,8 +1,8 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import "./volumePreview.css";
 
-// This isolated entry has exactly two read-only native methods. It never
-// supplies a catalogue path, writes scope settings, or fabricates metadata.
+// This isolated entry can save only when the native host explicitly binds
+// an existing qualification catalogue. The renderer never supplies its path.
 const kinds = {
   fixed: "固定磁盘", removable: "可移动磁盘", optical: "光驱", ram_disk: "内存盘",
   network: "网络磁盘", unknown: "未知类型", no_root: "无根目录",
@@ -26,6 +26,7 @@ type Preview = {
   reason?: "windows_volume_preview_only";
   suggested_depth: 3;
   volumes: Row[];
+  provisional_save_enabled?: true;
 };
 
 function object(value: unknown): value is Record<string, unknown> {
@@ -75,6 +76,10 @@ function validPreview(value: unknown): value is Preview {
       || typeof value.supported !== "boolean" || !Array.isArray(value.volumes)
       || value.volumes.length > 26 || !value.volumes.every(validRow)) return false;
   const fields = ["supported", "state", "suggested_depth", "volumes"];
+  if (Object.hasOwn(value,"provisional_save_enabled")) {
+    if (value.provisional_save_enabled !== true) return false;
+    fields.push("provisional_save_enabled");
+  }
   if (!value.supported) {
     return exact(value, [...fields, "reason"]) && value.state === "unsupported"
       && value.reason === "windows_volume_preview_only" && value.volumes.length === 0;
@@ -91,6 +96,10 @@ const batchButton = document.querySelector<HTMLButtonElement>("#scan-default")!;
 const batchPanel = document.querySelector<HTMLElement>("#batch-preview")!;
 const batchStatus = document.querySelector<HTMLParagraphElement>("#batch-status")!;
 const batchResults = document.querySelector<HTMLUListElement>("#batch-results")!;
+const savedButton = document.querySelector<HTMLButtonElement>("#read-saved")!;
+const savedPanel = document.querySelector<HTMLElement>("#saved-preview")!;
+const savedStatus = document.querySelector<HTMLParagraphElement>("#saved-status")!;
+const savedResults = document.querySelector<HTMLUListElement>("#saved-results")!;
 const status = document.querySelector<HTMLParagraphElement>("#status")!;
 const suggestion = document.querySelector<HTMLParagraphElement>("#suggestion")!;
 const list = document.querySelector<HTMLUListElement>("#volumes")!;
@@ -119,6 +128,7 @@ const native = isTauri();
 if (!native) {
   button.disabled = true;
   batchButton.disabled = true;
+  savedButton.disabled = true;
   status.textContent = "需要原生 Windows 预览入口。普通浏览器不能读取本机盘符。";
 }
 let nextId = 0;
@@ -132,6 +142,7 @@ function setBusy(value: boolean): void {
   busy = value;
   button.disabled = value;
   batchButton.disabled = value;
+  savedButton.disabled = value || !native;
   for (const control of document.querySelectorAll<HTMLButtonElement>("#volumes .preview-projects, #batch-results button")) {
     control.disabled = value;
   }
@@ -235,6 +246,7 @@ async function readVolumes(scanDefault: boolean): Promise<void> {
   status.textContent = "正在读取本机盘符信息…";
   clearProjects();
   batchPanel.hidden = !scanDefault;
+  if (scanDefault) { savedPanel.hidden=true; savedResults.replaceChildren(); }
   batchStatus.textContent = scanDefault ? "正在读取本机盘符信息…" : "";
   batchResults.replaceChildren();
   batchResults.setAttribute("aria-busy", String(scanDefault));
@@ -491,6 +503,101 @@ async function readProjects(id: number, row: Row): Promise<ProjectReport> {
   if (!exact(response,["jsonrpc","id","result"]) || !validProjects(response.result,row)) throw new PreviewFailure(malformed);
   return response.result;
 }
+type SaveReceipt = {
+  report_digest: string; root_identity: Record<string,unknown>; root_path: string;
+  scope_complete: boolean; candidates_observed: number; inserted: number; revisited: number;
+  category: "unclassified"; global_revision: number; formal_assets_registered: 0;
+};
+function sha256(value: unknown): value is string {
+  return typeof value==="string" && /^[0-9a-f]{64}$/.test(value);
+}
+function sameIdentity(a: unknown, b: unknown): boolean {
+  return object(a) && object(b) && exact(a,["volume_id","file_id"]) && exact(b,["volume_id","file_id"])
+    && typeof a.volume_id==="string" && a.volume_id.length>0 && typeof a.file_id==="string" && a.file_id.length>0
+    && a.volume_id===b.volume_id && a.file_id===b.file_id;
+}
+function validSave(value: unknown, report: ProjectReport): value is SaveReceipt {
+  if (!object(value) || !exact(value,["report_digest","root_identity","root_path","scope_complete","candidates_observed",
+    "inserted","revisited","category","global_revision","formal_assets_registered"])) return false;
+  const groups=(report.project_groups?.group_count ?? 0)+(report.software_groups?.group_count ?? 0);
+  return sha256(value.report_digest) && sameIdentity(value.root_identity,report.inventory.root_identity)
+    && value.root_path===report.root_path && value.scope_complete===report.inventory.scope_complete
+    && count(value.candidates_observed) && value.candidates_observed===groups
+    && count(value.inserted) && count(value.revisited) && value.inserted+value.revisited===value.candidates_observed
+    && value.category==="unclassified" && count(value.global_revision) && value.global_revision>0 && value.formal_assets_registered===0;
+}
+async function importProjects(id:number,row:Row):Promise<{report:ProjectReport;saved:SaveReceipt}> {
+  const response:unknown=await invoke("rpc",{request:{jsonrpc:"2.0",id,method:"scope.import_volume_provisional",
+    params:{letter:row.letter,volume_id:row.volume_id}}});
+  if (!object(response) || response.jsonrpc!=="2.0" || response.id!==id) throw new PreviewFailure(malformed);
+  if (exact(response,["jsonrpc","id","error"])) {
+    const error=response.error;
+    if (!object(error)||!object(error.data)||typeof error.data.internal_code!=="string") throw new PreviewFailure(malformed);
+    throw new PreviewFailure(error.data.internal_code==="ERR_STALE_REVISION"
+      ? "盘符状态或身份已变化；未收到本盘保存成功确认。"
+      : "本盘扫描或保存未完成；未收到保存成功确认。");
+  }
+  if (!exact(response,["jsonrpc","id","result"])||!object(response.result)
+      || !exact(response.result,["report","saved"])||!validProjects(response.result.report,row)
+      || !validSave(response.result.saved,response.result.report)) throw new PreviewFailure(malformed);
+  return {report:response.result.report,saved:response.result.saved};
+}
+
+type SavedDisplay={label:string;family:string;members:number};
+function savedDisplay(value:unknown):SavedDisplay[]|null {
+  if (!object(value)||!exact(value,["items","reports","global_revision"])||!Array.isArray(value.items)
+      ||!Array.isArray(value.reports)||!count(value.global_revision)) return null;
+  const reports=new Map<string,Record<string,unknown>>();
+  for (const r of value.reports) {
+    if(!object(r)||!sha256(r.report_digest)||reports.has(r.report_digest)||typeof r.root_path!=="string"
+       ||r.root_path.length===0||!sameIdentity(r.root_identity,r.root_identity)) return null;
+    reports.set(r.report_digest,r);
+  }
+  const ids=new Set<string>(); const result:SavedDisplay[]=[];
+  for (const item of value.items) {
+    if(!object(item)||!sha256(item.provisional_id)||ids.has(item.provisional_id)||!sha256(item.last_report_digest)
+       ||item.category!=="unclassified"||!relativePath(item.relative_group_path)
+       ||!["project_names","software_names"].includes(item.source_family as string)
+       ||!object(item.group_evidence)||!object(item.group_evidence.group)
+       ||item.group_evidence.group.relative_root!==item.relative_group_path
+       ||!Array.isArray(item.group_evidence.observed_members)||item.group_evidence.observed_members.length<1) return null;
+    const r=reports.get(item.last_report_digest);
+    if(!r||!sameIdentity(item.root_identity,r.root_identity)) return null;
+    ids.add(item.provisional_id);
+    result.push({label:item.relative_group_path==="." ? String(r.root_path) : String(r.root_path).replace(/[\\/]$/,"")+"/"+item.relative_group_path,
+      family:item.source_family==="project_names" ? "项目名称线索" : "运行软件名称线索",members:item.group_evidence.observed_members.length});
+  }
+  return result;
+}
+async function readSaved():Promise<void> {
+  if(!native||busy)return;
+  setBusy(true);savedPanel.hidden=false;savedResults.replaceChildren();
+  savedStatus.textContent="正在读取已保存候选…";
+  try {
+    const id=++nextId;
+    const response:unknown=await invoke("rpc",{request:{jsonrpc:"2.0",id,method:"scope.provisional_list",params:{}}});
+    if(!object(response)||response.jsonrpc!=="2.0"||response.id!==id)throw new PreviewFailure(malformed);
+    if(exact(response,["jsonrpc","id","error"])) {
+      if(!object(response.error)||!object(response.error.data)||typeof response.error.data.internal_code!=="string")throw new PreviewFailure(malformed);
+      throw new PreviewFailure(response.error.data.internal_code==="ERR_VALIDATION"?"此窗口未指定独立暂定台账，只能只读预览。":"无法读取已保存候选，请重试。");
+    }
+    if(!exact(response,["jsonrpc","id","result"]))throw new PreviewFailure(malformed);
+    const items=savedDisplay(response.result);
+    if(!items)throw new PreviewFailure(malformed);
+    savedStatus.textContent=items.length ? "已保存 "+items.length+" 组未分类候选。" : "暂定库为空，尚无已保存候选。";
+    for(const row of items) {
+      const li=document.createElement("li");
+      const label=document.createElement("strong");label.textContent=row.label;
+      const detail=document.createElement("p");detail.className="member-note";
+      detail.textContent=row.family+" · 未分类 · "+row.members+" 条原始名称观察";
+      li.append(label,detail);savedResults.append(li);
+    }
+  }catch(error){savedStatus.textContent=error instanceof PreviewFailure?error.message:"无法读取已保存候选，请重试。";}
+  finally{setBusy(false);}
+  savedPanel.scrollIntoView({block:"nearest"});
+}
+savedButton.addEventListener("click",()=>{void readSaved();});
+
 function clearProjects(): void {
   batchResults.querySelector('[aria-current="true"]')?.removeAttribute("aria-current");
   projectPanel.hidden=true;
@@ -740,6 +847,8 @@ async function scanDefaultVolumes(preview: Preview): Promise<void> {
   let partial = 0;
   let failed = 0;
   let skipped = 0;
+  let savedVolumes=0, inserted=0, revisited=0;
+  const saving=preview.provisional_save_enabled===true;
   let first: { report: ProjectReport; trigger: HTMLButtonElement } | undefined;
   for (const row of targets) {
     const item = document.createElement("li");
@@ -753,12 +862,16 @@ async function scanDefaultVolumes(preview: Preview): Promise<void> {
     item.textContent = `${row.path} · 正在浅查`;
     batchStatus.textContent = `正在浅查 ${row.path}。已尝试 ${attempted}/${targets.length}，已结束 ${attempted - 1}，读取完整 ${complete}。`;
     let report: ProjectReport;
+    let saved: SaveReceipt | undefined;
     try {
-      // Keep R7's offered snapshot; each awaited call does its own fresh identity check.
-      report = await readProjects(++nextId, row);
+      // In bound mode one native call performs the same guarded observation
+      // and saves it. Never run another scan or pass report JSON back.
+      if(saving){const result=await importProjects(++nextId,row);report=result.report;saved=result.saved;
+        savedVolumes++;inserted+=saved.inserted;revisited+=saved.revisited;}
+      else report = await readProjects(++nextId, row);
     } catch (error) {
       failed++;
-      const reason = error instanceof PreviewFailure ? error.message : "无法预览该盘，尚未生成候选。";
+      const reason = error instanceof PreviewFailure ? error.message : saving ? "未收到本盘保存成功确认。" : "无法预览该盘，尚未生成候选。";
       item.textContent = `${row.path} · 失败。${reason}`;
       continue;
     }
@@ -767,6 +880,7 @@ async function scanDefaultVolumes(preview: Preview): Promise<void> {
     item.textContent = report.inventory.scope_complete
       ? `${row.path} · 本次范围读取完整`
       : `${row.path} · 有 ${report.inventory.gaps} 项读取缺口`;
+    if(saved)item.textContent+=` · 观察报告已保存，未分类候选 ${saved.candidates_observed} 组（新增 ${saved.inserted}，重扫 ${saved.revisited}）`;
     const trigger = document.createElement("button");
     trigger.type = "button";
     trigger.className = "disclosure-toggle";
@@ -785,5 +899,6 @@ async function scanDefaultVolumes(preview: Preview): Promise<void> {
     : complete === targets.length ? "扫描完成，所有目标盘符均在本次范围内读取完整。"
     : "扫描结束，部分目标盘符未完整读取。";
   batchStatus.textContent = `${summary}已尝试 ${attempted}/${targets.length}，读取完整 ${complete}，有缺口 ${partial}，失败 ${failed}${skipped ? `，未扫描 ${skipped}` : ""}。`;
+  if(saving)batchStatus.textContent+=`已确认保存 ${savedVolumes} 盘的观察报告，新增未分类候选 ${inserted} 组，重扫已有 ${revisited} 组${failed ? "；失败盘未收到保存成功确认" : ""}。点击“查看已保存未分类候选”可进入暂定库。`;
   if (first) showBatchReport(first.report, first.trigger);
 }

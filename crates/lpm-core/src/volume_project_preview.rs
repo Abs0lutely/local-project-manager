@@ -1,6 +1,6 @@
-//! Session-owned identity for the isolated qualification host only. Nothing
-//! here accepts a catalogue or a renderer-supplied file path.
-use crate::{err, volume_preview::preview_with, CoreError};
+//! Session-owned fixed-volume identity for the isolated qualification host.
+//! Optional saving uses only a host-bound catalogue and a freshly verified report.
+use crate::{err, volume_preview::preview_with, shallow_project_preview::TrustedShallowReport, QualificationCatalog, CoreError};
 use pandian_m1_scopes::{self as scopes, Directory, DriveKind, Platform, Windows};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -84,7 +84,17 @@ impl VolumeProjectSession {
     }
 
     pub fn preview_projects(&mut self, letter: char, volume_id: &str) -> Result<Value, CoreError> {
-        self.preview_with(&Windows, letter, volume_id, scan_native)
+        self.preview_with(&Windows, letter, volume_id, |root| scan_native(root).map(TrustedShallowReport::into_json))
+    }
+
+    /// One real scan, then post-scan physical identity verification, then
+    /// one R17 transaction into the already bound catalogue. No renderer
+    /// report, path, or re-scan can enter this path.
+    pub fn import_projects(&mut self, letter: char, volume_id: &str, catalog: &QualificationCatalog) -> Result<Value, CoreError> {
+        catalog.ensure_current()?;
+        let report = self.verified_with(&Windows, letter, volume_id, scan_native, TrustedShallowReport::as_json)?;
+        let saved = catalog.save(&report)?;
+        Ok(json!({"report":report.into_json(),"saved":saved}))
     }
 
     fn preview_with(
@@ -94,6 +104,17 @@ impl VolumeProjectSession {
         volume_id: &str,
         scan: impl FnOnce(&Directory) -> Result<Value, CoreError>,
     ) -> Result<Value, CoreError> {
+        self.verified_with(platform, letter, volume_id, scan, |report| report)
+    }
+
+    fn verified_with<T>(
+        &mut self,
+        platform: &impl Platform,
+        letter: char,
+        volume_id: &str,
+        scan: impl FnOnce(&Directory) -> Result<T, CoreError>,
+        view: impl for<'a> Fn(&'a T) -> &'a Value,
+    ) -> Result<T, CoreError> {
         let selected = self
             .offered
             .get(&letter)
@@ -118,9 +139,10 @@ impl VolumeProjectSession {
             return Err(changed());
         }
         let report = report?;
-        if report["root_path"] != selected.path
-            || report["inventory"]["root_identity"] != observed_identity(&selected)
-            || report["projects"]["root_identity"] != observed_identity(&selected)
+        let value = view(&report);
+        if value["root_path"] != selected.path
+            || value["inventory"]["root_identity"] != observed_identity(&selected)
+            || value["projects"]["root_identity"] != observed_identity(&selected)
         {
             self.offered.remove(&letter);
             return Err(changed());
@@ -130,7 +152,7 @@ impl VolumeProjectSession {
 }
 
 #[cfg(windows)]
-fn scan_native(root: &Directory) -> Result<Value, CoreError> {
+fn scan_native(root: &Directory) -> Result<TrustedShallowReport, CoreError> {
     // Hold the existing physical GUID lease while the guarded R4 entry
     // establishes its root, then recheck the letter/identity after the walk.
     // The scanner's existing Windows path-based enumeration is not atomic
@@ -145,7 +167,7 @@ fn scan_native(root: &Directory) -> Result<Value, CoreError> {
         .as_deref()
         .ok_or_else(changed)?;
     let instance = format!("\\\\?\\Volume{{{instance}}}\\");
-    crate::shallow_project_preview::preview_expected_root(
+    crate::shallow_project_preview::observe_expected_root(
         std::path::Path::new(&root.path),
         &observed_identity(root),
         &instance,
@@ -153,7 +175,7 @@ fn scan_native(root: &Directory) -> Result<Value, CoreError> {
 }
 
 #[cfg(not(windows))]
-fn scan_native(_: &Directory) -> Result<Value, CoreError> {
+fn scan_native(_: &Directory) -> Result<TrustedShallowReport, CoreError> {
     Err(err("ERR_IO", "当前平台不支持原生 Windows 固定盘预览。"))
 }
 

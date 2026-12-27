@@ -53,18 +53,19 @@ pub(crate) struct TrustedShallowReport(Value);
 
 impl TrustedShallowReport {
     pub(crate) fn into_json(self) -> Value { self.0 }
+    pub(crate) fn as_json(&self) -> &Value { &self.0 }
 }
 
 pub(crate) fn observe_shallow_report(root: &Path) -> Result<TrustedShallowReport, CoreError> {
     preview_inner(root, None).map(TrustedShallowReport)
 }
 
-pub(crate) fn preview_expected_root(
+pub(crate) fn observe_expected_root(
     root: &Path,
     identity: &Value,
     instance: &str,
-) -> Result<Value, CoreError> {
-    preview_inner(root, Some((identity, instance)))
+) -> Result<TrustedShallowReport, CoreError> {
+    preview_inner(root, Some((identity, instance))).map(TrustedShallowReport)
 }
 
 #[cfg(windows)]

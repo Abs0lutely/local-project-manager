@@ -40,7 +40,10 @@ button:disabled { cursor: default; background: var(--surface); border-color: var
 button:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
 .feedback { border: 1px solid var(--line); border-radius: 12px; background: var(--surface); padding: clamp(12px, 3vw, 20px); }
 #status { font-weight: 600; }
-#batch-preview { margin-bottom: 16px; }
+#batch-preview, #saved-preview { margin-bottom: 16px; }
+#saved-heading { margin: 0 0 8px; font-size: 1.15rem; }
+#saved-results { list-style: none; padding: 0; margin: 0; }
+#saved-results li { border-top: 1px solid var(--line); padding: 8px 0; overflow-wrap: anywhere; }
 #batch-heading { margin: 0 0 8px; font-size: 1.15rem; }
 #batch-status { font-weight: 650; }
 #batch-results { list-style: none; padding: 0; margin: 0; }
