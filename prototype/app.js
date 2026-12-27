@@ -73,7 +73,8 @@ function renderLibrary() {
   const query = nameSearch.value.trim().toLowerCase();
   let selectedRowVisible = false;
   for (const item of exampleLedger.values()) {
-    if (query && !item.name.toLowerCase().includes(query)) continue;
+    const locationMatches = typeof item.location === "string" && item.location.toLowerCase().includes(query);
+    if (query && !item.name.toLowerCase().includes(query) && !locationMatches) continue;
     if (selectedDrive !== "all" && exampleDrives.get(item.id) !== selectedDrive) continue;
 
     const fields = projectFields(item);
@@ -184,7 +185,7 @@ returnToLibrary.addEventListener("click", () => {
 });
 
 function renderSearchStatus() {
-  searchStatus.textContent = searchCategory.selected ? "名称搜索已切换到「全部分类」。" : "";
+  searchStatus.textContent = searchCategory.selected ? "名称或位置搜索已切换到「全部分类」。" : "";
 }
 
 categoryFilter.addEventListener("change", () => {
