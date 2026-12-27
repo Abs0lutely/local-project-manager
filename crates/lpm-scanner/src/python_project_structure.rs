@@ -87,306 +87,107 @@ fn valid_head(text: &str) -> bool {
         && text.bytes().any(|c| c != b'0')
 }
 
-// A conservative lexical structural check, not a Python interpreter or AST.
-// Mask comments and all quoted strings (including multiline strings) before
-// checking an actual import statement and function definition with a suite.
-// Incomplete/uncertain lexical forms do not provide positive evidence.
+// Only actual Python syntax nodes are evidence. No source text, syntax tree,
+// error position, or token content is exported. This is not CPython semantic
+// validation, execution, or proof of the module's actual entrypoint.
+const SOURCE_PARSE_BUDGET: std::time::Duration = std::time::Duration::from_millis(100);
+const SOURCE_NODE_BUDGET: usize = 32_768;
+const SOURCE_PARSE_METHOD: &str = "tree_sitter_python_0_25_0";
+
+fn source_tree_structure(text: &str) -> Result<(), RejectDetail> {
+    use RejectDetail::*;
+    if text.is_empty() || text.len() > ENTRY_LIMIT || text.contains('\0') {
+        return Err(ShapeNotRecognized);
+    }
+    let start = std::time::Instant::now();
+    let mut parser = tree_sitter::Parser::new();
+    parser
+        .set_language(&tree_sitter_python::LANGUAGE.into())
+        .map_err(|_| ParserUnavailable)?;
+    let mut progress = |_: &tree_sitter::ParseState| start.elapsed() >= SOURCE_PARSE_BUDGET;
+    let mut input =
+        |offset: usize, _: tree_sitter::Point| text.as_bytes().get(offset..).unwrap_or_default();
+    let options = tree_sitter::ParseOptions::new().progress_callback(&mut progress);
+    let tree = parser
+        .parse_with_options(&mut input, None, Some(options))
+        .ok_or(ParseBudget)?;
+    if start.elapsed() >= SOURCE_PARSE_BUDGET {
+        return Err(ParseBudget);
+    }
+    let root = tree.root_node();
+    let bytes = text.as_bytes();
+    // A parser may leave whitespace outside the module range, but no actual
+    // unseen input is accepted. Missing/error recovery is not positive proof.
+    if root.kind() != "module"
+        || root.has_error()
+        || root.is_missing()
+        || !bytes
+            .get(..root.start_byte())
+            .is_some_and(|x| x.iter().all(u8::is_ascii_whitespace))
+        || !bytes
+            .get(root.end_byte()..)
+            .is_some_and(|x| x.iter().all(u8::is_ascii_whitespace))
+    {
+        return Err(ShapeNotRecognized);
+    }
+    if root.descendant_count() > SOURCE_NODE_BUDGET {
+        return Err(ParseBudget);
+    }
+    let mut cursor = root.walk();
+    let mut visited = 0usize;
+    let mut has_import = false;
+    let mut has_function = false;
+    // Iterative depth-first cursor, even for deeply nested user input. Never
+    // build a recursive AST or expose node text. Inspect the entire tree.
+    loop {
+        visited += 1;
+        if visited > SOURCE_NODE_BUDGET || start.elapsed() >= SOURCE_PARSE_BUDGET {
+            return Err(ParseBudget);
+        }
+        let node = cursor.node();
+        if node.is_missing() || node.is_error() {
+            return Err(ShapeNotRecognized);
+        }
+        match node.kind() {
+            "import_statement" | "import_from_statement" | "future_import_statement" => {
+                has_import = true
+            }
+            "function_definition" => {
+                if let Some(body) = node.child_by_field_name("body") {
+                    let mut body_cursor = body.walk();
+                    if body
+                        .named_children(&mut body_cursor)
+                        .any(|n| n.kind() != "comment" && !n.is_missing())
+                    {
+                        has_function = true;
+                    }
+                }
+            }
+            _ => {}
+        }
+        if cursor.goto_first_child() {
+            continue;
+        }
+        loop {
+            if cursor.goto_next_sibling() {
+                break;
+            }
+            if !cursor.goto_parent() {
+                return if has_import && has_function {
+                    Ok(())
+                } else {
+                    Err(ShapeNotRecognized)
+                };
+            }
+        }
+    }
+}
+
+// Retain the original source-local regression test entry without retaining
+// an alternative, weaker acceptance path in the production probe.
+#[cfg(test)]
 fn python_structure(text: &str) -> bool {
-    if text.contains(['\0', '\u{1}']) {
-        return false;
-    }
-    let input = text.as_bytes();
-    let mut masked = input.to_vec();
-    let mut i = 0;
-    let mut quote: Option<(u8, usize)> = None;
-    while i < input.len() {
-        let c = input[i];
-        if let Some((q, n)) = quote {
-            if c == b'\\' {
-                masked[i] = b' ';
-                i += 1;
-                if i < input.len() {
-                    if input[i] != b'\n' {
-                        masked[i] = b' ';
-                    }
-                    i += 1;
-                }
-                continue;
-            }
-            if c == q
-                && input
-                    .get(i..i + n)
-                    .is_some_and(|a| a.iter().all(|b| *b == q))
-            {
-                masked[i..i + n].fill(b' ');
-                i += n;
-                quote = None;
-                continue;
-            }
-            if c == b'\n' && n == 1 {
-                return false;
-            }
-            if c != b'\n' {
-                masked[i] = b' ';
-            }
-            i += 1;
-        } else if c == b'#' {
-            while i < input.len() && input[i] != b'\n' {
-                masked[i] = b' ';
-                i += 1;
-            }
-        } else if c == b'\'' || c == b'"' {
-            let n = if input
-                .get(i..i + 3)
-                .is_some_and(|a| a.iter().all(|b| *b == c))
-            {
-                3
-            } else {
-                1
-            };
-            masked[i..i + n].fill(b' ');
-            // Represent a string token, never the string's contents. Interior
-            // and closing delimiters stay masked, including multiline text.
-            masked[i] = 1;
-            i += n;
-            quote = Some((c, n));
-        } else {
-            i += 1;
-        }
-    }
-    if quote.is_some() {
-        return false;
-    }
-    let Ok(masked) = String::from_utf8(masked) else {
-        return false;
-    };
-    let lines: Vec<_> = masked.lines().collect();
-    fn identifier(s: &str) -> bool {
-        s.chars()
-            .next()
-            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-            && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-            && !matches!(
-                s,
-                "import"
-                    | "from"
-                    | "def"
-                    | "async"
-                    | "as"
-                    | "if"
-                    | "else"
-                    | "for"
-                    | "while"
-                    | "return"
-                    | "pass"
-                    | "not"
-                    | "and"
-                    | "or"
-                    | "in"
-                    | "is"
-                    | "raise"
-                    | "yield"
-                    | "class"
-                    | "try"
-                    | "except"
-                    | "with"
-                    | "lambda"
-                    | "None"
-                    | "True"
-                    | "False"
-                    | "assert"
-                    | "await"
-                    | "break"
-                    | "continue"
-                    | "del"
-                    | "elif"
-                    | "finally"
-                    | "global"
-                    | "nonlocal"
-            )
-    }
-    fn dotted(s: &str) -> bool {
-        !s.is_empty() && s.split('.').all(identifier)
-    }
-    fn alias_name(s: &str, allow_dots: bool) -> bool {
-        let words: Vec<_> = s.split_whitespace().collect();
-        let valid = |n: &str| if allow_dots { dotted(n) } else { identifier(n) };
-        match words.as_slice() {
-            [name] => valid(name),
-            [name, "as", alias] => valid(name) && identifier(alias),
-            _ => false,
-        }
-    }
-    fn imports(line: &str) -> bool {
-        let l = line.trim();
-        if let Some(rest) = l.strip_prefix("import ") {
-            return rest.split(',').all(|n| alias_name(n, true));
-        }
-        if let Some(rest) = l.strip_prefix("from ") {
-            let Some((module, names)) = rest.split_once(" import ") else {
-                return false;
-            };
-            let rest = module.trim_start_matches('.');
-            if !(dotted(rest) || (!module.is_empty() && rest.is_empty())) {
-                return false;
-            }
-            if names.trim() == "*" {
-                return true;
-            }
-            let names = names.trim();
-            let names = if let Some(n) = names.strip_prefix('(').and_then(|n| n.strip_suffix(')')) {
-                n.trim_end().strip_suffix(',').unwrap_or(n)
-            } else {
-                names
-            };
-            return names.split(',').all(|n| alias_name(n, false));
-        }
-        false
-    }
-    fn annotation(s: &str) -> bool {
-        // Deliberately accept only simple name/union annotations. Complex
-        // signatures need another verified construct, not a guessed parse.
-        !s.trim().is_empty() && s.split('|').all(|t| dotted(t.trim()) || t.trim() == "None")
-    }
-    fn string_token(s: &str) -> bool {
-        let Some(prefix) = s.strip_suffix('\u{1}') else {
-            return false;
-        };
-        matches!(
-            prefix.to_ascii_lowercase().as_str(),
-            "" | "r" | "u" | "f" | "b" | "fr" | "rf" | "br" | "rb"
-        )
-    }
-    fn simple_expr(s: &str, depth: u8) -> bool {
-        let s = s.trim();
-        if s.is_empty() || depth > 3 {
-            return false;
-        }
-        if string_token(s)
-            || matches!(s, "None" | "True" | "False")
-            || dotted(s)
-            || (s.chars().any(|c| c.is_ascii_digit()) && s.parse::<f64>().is_ok())
-        {
-            return true;
-        }
-        // A limited call shape, not a Python parser or evaluator. Each
-        // comma-separated argument must be independently recognizable.
-        let Some((name, args)) = s.split_once('(') else {
-            return false;
-        };
-        let Some(args) = args.strip_suffix(')') else {
-            return false;
-        };
-        if !dotted(name.trim()) {
-            return false;
-        }
-        if args.trim().is_empty() {
-            return true;
-        }
-        let args = args.trim_end().strip_suffix(',').unwrap_or(args);
-        args.split(',').all(|arg| {
-            if let Some((name, value)) = arg.split_once('=') {
-                identifier(name.trim()) && simple_expr(value, depth + 1)
-            } else {
-                simple_expr(arg, depth + 1)
-            }
-        })
-    }
-    fn parameters(raw: &str) -> bool {
-        let raw = raw.trim();
-        if raw.is_empty() {
-            return true;
-        }
-        let raw = raw.strip_suffix(',').unwrap_or(raw);
-        let mut seen = std::collections::BTreeSet::new();
-        raw.split(',').all(|p| {
-            let p = p.trim();
-            if let Some((decl, value)) = p.split_once('=') {
-                if !simple_expr(value, 0) {
-                    return false;
-                }
-                let name = if let Some((name, ty)) = decl.split_once(':') {
-                    if !annotation(ty) {
-                        return false;
-                    }
-                    name.trim()
-                } else {
-                    decl.trim()
-                };
-                identifier(name) && seen.insert(name)
-            } else {
-                let bare = p
-                    .strip_prefix("**")
-                    .or_else(|| p.strip_prefix('*'))
-                    .unwrap_or(p);
-                let name = if let Some((n, ty)) = bare.split_once(':') {
-                    if !annotation(ty) {
-                        return false;
-                    }
-                    n.trim()
-                } else {
-                    bare.trim()
-                };
-                identifier(name) && seen.insert(name)
-            }
-        })
-    }
-    fn recognizable_suite(s: &str) -> bool {
-        let s = s.trim();
-        if s == "pass" || s == "return" {
-            return true;
-        }
-        for keyword in ["return ", "raise ", "yield "] {
-            if let Some(expr) = s.strip_prefix(keyword) {
-                return simple_expr(expr, 0);
-            }
-        }
-        if let Some((name, value)) = s.split_once('=') {
-            if dotted(name.trim()) && simple_expr(value, 0) {
-                return true;
-            }
-        }
-        // Only a full recognizable call, not arbitrary words/identifiers.
-        s.contains('(') && simple_expr(s, 0)
-    }
-    if !lines.iter().any(|line| imports(line)) {
-        return false;
-    }
-    lines.iter().enumerate().any(|(index, line)| {
-        let l = line.trim();
-        let Some(rest) = l
-            .strip_prefix("def ")
-            .or_else(|| l.strip_prefix("async def "))
-        else {
-            return false;
-        };
-        let Some((name, args)) = rest.split_once('(') else {
-            return false;
-        };
-        let Some((params, after)) = args.split_once(')') else {
-            return false;
-        };
-        let Some((ret, body)) = after.split_once(':') else {
-            return false;
-        };
-        let ret = ret.trim();
-        if !identifier(name.trim())
-            || !parameters(params)
-            || !(ret.is_empty() || ret.strip_prefix("->").is_some_and(annotation))
-        {
-            return false;
-        }
-        if !body.trim().is_empty() {
-            return recognizable_suite(body);
-        }
-        let indent = line.len() - line.trim_start().len();
-        lines[index + 1..]
-            .iter()
-            .find(|l| !l.trim().is_empty() && !string_token(l.trim()))
-            .is_some_and(|next| {
-                next.len() - next.trim_start().len() > indent && recognizable_suite(next)
-            })
-    })
+    source_tree_structure(text).is_ok()
 }
 
 fn on_volume(dir: &Dir, root_id: &Value, instance: &str) -> bool {
@@ -469,6 +270,8 @@ pub enum RejectDetail {
     LinkCount,
     InvalidUtf8,
     ShapeNotRecognized,
+    ParserUnavailable,
+    ParseBudget,
     StampChanged,
 }
 impl RejectDetail {
@@ -488,6 +291,8 @@ impl RejectDetail {
             LinkCount => "link_count",
             InvalidUtf8 => "invalid_utf8",
             ShapeNotRecognized => "shape_not_recognized",
+            ParserUnavailable => "parser_unavailable",
+            ParseBudget => "parse_budget",
             StampChanged => "stamp_changed",
         }
     }
@@ -705,11 +510,10 @@ pub fn verify_diagnosed(
         SourceMetadata,
         SourceHandle,
     )?;
-    if !python_structure(
+    source_tree_structure(
         std::str::from_utf8(&source).map_err(|_| reject(SourceShape, InvalidUtf8))?,
-    ) {
-        return Err(reject(SourceShape, ShapeNotRecognized));
-    }
+    )
+    .map_err(|detail| reject(SourceShape, detail))?;
     let final_io = |e| ProbeRejection::io(FinalStamp, e);
     if dir.stable_stamp().map_err(final_io)? != parent_stamp
         || git.stable_stamp().map_err(final_io)? != git_stamp
@@ -734,7 +538,7 @@ pub fn verify_diagnosed(
         "git_directory_identity":git.identity().ok_or_else(||reject(FinalRoot,IdentityMismatch))?,
         "git_head":{"path":".git/HEAD","witness":head_receipt,"structure":"head_reference_or_detached"},
         "requirements":{"path":"requirements.txt","witness":req_receipt,"structure":"direct_dependency_lines"},
-        "source_entry":{"path":entry,"witness":source_receipt,"structure":"import_and_function_definition"},
+        "source_entry":{"path":entry,"witness":source_receipt,"structure":"import_and_function_definition","parser_method":SOURCE_PARSE_METHOD},
         "readme":{"path":"README.md","identity":readme["identity"],"size":readme_size},
         "source_text_retained":false,"execution_verified":false,"git_repository_fully_verified":false
     }))
@@ -742,5 +546,7 @@ pub fn verify_diagnosed(
 
 #[cfg(test)]
 mod diagnostic_tests;
+#[cfg(test)]
+mod syntax_tree_tests;
 #[cfg(test)]
 mod tests;

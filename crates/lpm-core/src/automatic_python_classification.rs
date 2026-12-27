@@ -179,3 +179,6 @@ mod tests;
 
 #[cfg(test)]
 mod diagnostic_tests;
+
+#[cfg(test)]
+mod syntax_tree_tests;
