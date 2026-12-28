@@ -10,6 +10,8 @@ main.app-frame{--ink:#17343b;--tone:#48636a;--line:#d9e5e3;display:grid;grid-tem
 .simple-summary{margin:14px 0;padding:12px;background:#e4f2ef;color:#16574f;border-radius:6px;overflow-wrap:anywhere}
 .simple-library-tabs{margin:14px 0}.simple-library-tabs button[aria-pressed=true]{background:#145d5b;color:#fff}
 .simple-library header{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.simple-drive-filter{flex:0 1 auto}
+.simple-drive-filter select{font:inherit;color:inherit;background:#fff;border:1px solid #b3c4c8;border-radius:8px;padding:10px 12px}
 .simple-library header p{margin:5px 0}.simple-table-wrap{overflow-x:auto}.simple-library table{width:100%;border-collapse:collapse;text-align:left;table-layout:fixed}
 .simple-library th,.simple-library td{padding:9px 6px;border-bottom:1px solid #d9e5e3;overflow-wrap:anywhere;vertical-align:top}
 .simple-library th:nth-child(1){width:20%}.simple-library th:nth-child(2){width:13%}.simple-library th:nth-child(3){width:43%}

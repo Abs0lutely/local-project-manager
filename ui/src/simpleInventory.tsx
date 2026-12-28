@@ -101,7 +101,7 @@ export function SimpleHome({ready,canStart,status,checking,prepare,recheck,onBus
  </section>;
 }
 type Category="project"|"independent"|"installed"|"component"|"unclassified"|"archive"|"model"|"resource"|"bundle";
-type DisplayRow={id:string;name:string;path:string;family:string;members:number;category:Category;historical:boolean;projectLanguage?:string;projectEntry?:string;projectBasis?:string;installedBasis?:string;mainEntry?:string;componentReason?:string;componentSource?:string;archiveBasis?:string;aliasPaths?:string[];modelFormat?:string};
+type DisplayRow={id:string;name:string;path:string;drive:string|null;family:string;members:number;category:Category;historical:boolean;projectLanguage?:string;projectEntry?:string;projectBasis?:string;installedBasis?:string;mainEntry?:string;componentReason?:string;componentSource?:string;archiveBasis?:string;aliasPaths?:string[];modelFormat?:string};
 function sameVolumeIdentity(v:unknown,root:Record<string,unknown>):boolean{
  return obj(v)&&v.volume_id===root.volume_id&&typeof v.file_id==="string"&&!!v.file_id;
 }
@@ -207,12 +207,20 @@ function verifiedInstallation(i:Record<string,unknown>,reports:Map<string,Record
     installedBasis:`${p.display_name} · ${p.publisher} · ${p.version}`};
 }
 function relative(v:unknown):v is string{return typeof v==="string"&&(v==="."||v.length>0&&!v.includes("\\")&&!v.includes(":")&&v.split("/").every(p=>p!==""&&p!=="."&&p!==".."));}
-function displayRows(value:Json):DisplayRow[]{
+type LibraryListing={rows:DisplayRow[];drives:string[]};
+// Read the recorded drive from the catalog report's absolute Windows root.
+function savedDrive(root:string):string|null{
+ return /^(?:\\\\\?\\)?([a-z]):[\\/]/i.exec(root)?.[1].toUpperCase()??null;
+}
+function displayRows(value:Json):LibraryListing{
  if(!obj(value)||!exact(value,["items","reports","global_revision"])||!Array.isArray(value.items)||!Array.isArray(value.reports)||!count(value.global_revision))throw malformed();
- const reports=new Map<string,Record<string,unknown>>();
+ const reports=new Map<string,Record<string,unknown>&{root_path:string;drive:string|null}>();
+ const drives=new Set<string>();
  for(const r of value.reports){
   if(!obj(r)||!digest(r.report_digest)||reports.has(r.report_digest)||typeof r.root_path!=="string"||!r.root_path.length||!identity(r.root_identity,r.root_identity))throw malformed();
-  reports.set(r.report_digest,r);
+  const drive=savedDrive(r.root_path);
+  if(drive)drives.add(drive);
+  reports.set(r.report_digest,{...r,root_path:r.root_path,drive});
  }
  const ids=new Set<string>(),rows:DisplayRow[]=[];
  for(const i of value.items){
@@ -227,8 +235,8 @@ function displayRows(value:Json):DisplayRow[]{
        p.launcher_text_retained!==false||p.resource_contents_read!==false||p.execution_verified!==false||
        (verified&&![p.launcher,p.runtime,p.application,p.resource].every(v=>obj(v)&&relative(v.relative_path)&&sameVolumeIdentity(v.identity,i.root_identity as Record<string,unknown>))))throw malformed();
    ids.add(i.provisional_id);
-   const root=r.root_path as string,rel=i.relative_group_path;
-   rows.push({id:i.provisional_id,name:rel==="."?root:rel.split("/").at(-1)!,path:rel==="."?root:root.replace(/[\\/]$/,"")+"/"+rel,
+   const root=r.root_path,rel=i.relative_group_path;
+   rows.push({id:i.provisional_id,name:rel==="."?root:rel.split("/").at(-1)!,path:rel==="."?root:root.replace(/[\\/]$/,"")+"/"+rel,drive:r.drive,
       family:"AI 整合包",members:1,category:verified?"bundle":"unclassified",historical:false,
       archiveBasis:verified?"本地启动脚本引用、Python 运行组件、应用与模型资源；未执行":p.reason==="ai_bundle_resource_unconfirmed"?"已有本地启动结构，整合资源线索不足":"启动脚本与本地运行结构未能核对"});
    continue;
@@ -243,8 +251,8 @@ function displayRows(value:Json):DisplayRow[]{
        !obj(e)||e.relative_root!==i.relative_group_path||!obj(p)||!sameVolumeIdentity(p.directory_identity,i.root_identity)||p.contents_read!==false||
        (verified&&![p.marker_identity,p.config_identity,p.note_identity].every(value=>sameVolumeIdentity(value,i.root_identity as Record<string,unknown>))))throw malformed();
    ids.add(i.provisional_id);
-   const root=r.root_path as string,rel=i.relative_group_path;
-   rows.push({id:i.provisional_id,name:rel==="."?root:rel.split("/").at(-1)!,path:rel==="."?root:root.replace(/[\\/]$/,"")+"/"+rel,
+   const root=r.root_path,rel=i.relative_group_path;
+   rows.push({id:i.provisional_id,name:rel==="."?root:rel.split("/").at(-1)!,path:rel==="."?root:root.replace(/[\\/]$/,"")+"/"+rel,drive:r.drive,
       family:"Obsidian 资料集合",members:1,category:verified?"resource":"unclassified",historical:false,
       archiveBasis:verified?"Obsidian 配置名称与 Markdown 笔记结构；未读取正文":p.reason==="obsidian_marker_unconfirmed"?"Obsidian 配置目录未能核对":p.reason==="obsidian_config_unconfirmed"?"Obsidian 配置文件线索不足":"本次浅查未确认笔记结构"});
    continue;
@@ -267,8 +275,8 @@ function displayRows(value:Json):DisplayRow[]{
       !r||!identity(r.root_identity,i.root_identity)||!obj(e)||e.relative_path!==i.relative_file_path||!obj(p)||!count(p.size_bytes)||!obj(i.root_identity)||!sameVolumeIdentity(p.file_identity,i.root_identity)||
       p.payload_verified!==false||p.installer_verified!==false||!Array.isArray(e.aliases)||!e.aliases.length)throw malformed();
    ids.add(i.provisional_id);
-   const path=(r.root_path as string).replace(/[\\/]$/,"")+"/"+i.relative_file_path;
-   rows.push({id:i.provisional_id,name:i.relative_file_path.split("/").at(-1)!,path,family:model?(safetensors?"Safetensors 模型文件":gguf?"GGUF 模型文件":"模型文件"):"归档文件",members:e.aliases.length,category:verified?(model?"model":"archive"):"unclassified",historical:false,
+   const path=r.root_path.replace(/[\\/]$/,"")+"/"+i.relative_file_path;
+   rows.push({id:i.provisional_id,name:i.relative_file_path.split("/").at(-1)!,path,drive:r.drive,family:model?(safetensors?"Safetensors 模型文件":gguf?"GGUF 模型文件":"模型文件"):"归档文件",members:e.aliases.length,category:verified?(model?"model":"archive"):"unclassified",historical:false,
        modelFormat:safetensors?"Safetensors":gguf?"GGUF":undefined,
        aliasPaths:model?e.aliases.flatMap(alias=>obj(alias)&&relative(alias.relative_path)?[alias.relative_path]:[]):undefined,
        archiveBasis:model
@@ -282,7 +290,7 @@ function displayRows(value:Json):DisplayRow[]{
   const r=reports.get(i.last_report_digest);
   if(!r||!identity(r.root_identity,i.root_identity))throw malformed();
   ids.add(i.provisional_id);
-  const root=r.root_path as string,rel=i.relative_group_path;
+  const root=r.root_path,rel=i.relative_group_path;
   const path=rel==="."?root:root.replace(/[\\/]$/,"")+"/"+rel;
   const python=verifiedAutomatic(i,reports);
   const rust=verifiedRust(i,reports),node=verifiedNode(i,reports);
@@ -292,12 +300,14 @@ function displayRows(value:Json):DisplayRow[]{
   const projectProof=langs.length?{category:"project" as const,historical:(pythonOk&&python.historical)||(rustOk&&rust.historical)||(nodeOk&&node.historical),
       projectLanguage:langs.join(" / "),projectEntry:[rustOk?rust.projectEntry:"",nodeOk?node.projectEntry:""].filter(Boolean).join(" "),
       projectBasis:evidence.join("；另有 ")}:node.projectBasis?node:rust;
-  rows.push({id:i.provisional_id,name:rel==="."?root:rel.split("/").at(-1)!,path,family:i.source_family==="project_names"?"项目名称线索":"运行软件名称线索",members:i.group_evidence.observed_members.length,...(verifiedInstallation(i,reports)??projectProof)});
+  rows.push({id:i.provisional_id,name:rel==="."?root:rel.split("/").at(-1)!,path,drive:r.drive,family:i.source_family==="project_names"?"项目名称线索":"运行软件名称线索",members:i.group_evidence.observed_members.length,...(verifiedInstallation(i,reports)??projectProof)});
  }
- return rows;
+ return {rows,drives:[...drives].sort()};
 }
 export function UnclassifiedLibrary({ready,visible,category="unclassified"}:{ready:boolean;visible:boolean;category?:Category}){
- const [rows,setRows]=useState<DisplayRow[]>([]),[status,setStatus]=useState(""),[loading,setLoading]=useState(false),[refresh,setRefresh]=useState(0);
+ const [{rows,drives},setListing]=useState<LibraryListing>({rows:[],drives:[]});
+ const [drive,setDrive]=useState("");
+ const [status,setStatus]=useState(""),[loading,setLoading]=useState(false),[refresh,setRefresh]=useState(0);
  const [selectedId,setSelectedId]=useState<string|null>(null);
  const [navigation,setNavigation]=useState<{id:string;category:Category;inDetail:boolean}|null>(null);
  const detailHeading=useRef<HTMLHeadingElement>(null),selectedButton=useRef<HTMLButtonElement>(null);
@@ -310,15 +320,16 @@ export function UnclassifiedLibrary({ready,visible,category="unclassified"}:{rea
  const [projectSearch,setProjectSearch]=useState("");
  useEffect(()=>{
   if(!ready||!visible)return;
-  let active=true;setRows([]);setLoading(true);setStatus("正在读取本地项目库…");
+  let active=true;setListing(listing=>({...listing,rows:[]}));setLoading(true);setStatus("正在读取本地项目库…");
   void rpc("scope.simple_list",{}).then(value=>{
-    const items=displayRows(value);if(active){setRows(items);setStatus(items.length?`已保存 ${items.length} 组候选，其中开发项目（自动） ${items.filter(i=>i.category==="project").length} 组，独立软件 ${items.filter(i=>i.category==="independent").length} 组，其他安装登记 ${items.filter(i=>i.category==="installed").length} 组，配套组件（自动） ${items.filter(i=>i.category==="component").length} 组，安装包及归档 ${items.filter(i=>i.category==="archive").length} 个，AI 模型 ${items.filter(i=>i.category==="model").length} 个，资料与资源 ${items.filter(i=>i.category==="resource").length} 组，整合包 ${items.filter(i=>i.category==="bundle").length} 组，未分类 ${items.filter(i=>i.category==="unclassified").length} 组`:"暂无候选。回首页开始盘点。");}
+    const listing=displayRows(value),items=listing.rows;if(active){setListing(listing);setStatus(items.length?`已保存 ${items.length} 组候选，其中开发项目（自动） ${items.filter(i=>i.category==="project").length} 组，独立软件 ${items.filter(i=>i.category==="independent").length} 组，其他安装登记 ${items.filter(i=>i.category==="installed").length} 组，配套组件（自动） ${items.filter(i=>i.category==="component").length} 组，安装包及归档 ${items.filter(i=>i.category==="archive").length} 个，AI 模型 ${items.filter(i=>i.category==="model").length} 个，资料与资源 ${items.filter(i=>i.category==="resource").length} 组，整合包 ${items.filter(i=>i.category==="bundle").length} 组，未分类 ${items.filter(i=>i.category==="unclassified").length} 组`:"暂无候选。回首页开始盘点。");}
   }).catch(e=>{if(active)setStatus(message(e));}).finally(()=>{if(active)setLoading(false);});
   return()=>{active=false;};
  },[ready,visible,refresh]);
+ const searchable=category==="model"||category==="resource"||category==="bundle"||category==="independent"||category==="project";
  const query=(category==="project"?projectSearch:category==="independent"?independentSearch:category==="bundle"?bundleSearch:category==="resource"?resourceSearch:modelSearch).trim().toLowerCase();
  const pathQuery=query.replaceAll("\\","/");
- const shown=rows.filter(r=>(r.category===category||category==="installed"&&r.category==="independent")&&((category!=="model"&&category!=="resource"&&category!=="bundle"&&category!=="independent"&&category!=="project")||!query||
+ const shown=rows.filter(r=>(r.category===category||category==="installed"&&r.category==="independent")&&(!drive||r.drive===drive)&&(!searchable||!query||
     [r.path,...(r.aliasPaths??[])].some(path=>path.toLowerCase().replaceAll("\\","/").includes(pathQuery))||
     [r.name,r.modelFormat??"",r.family,r.mainEntry??"",r.installedBasis??"",r.projectLanguage??"",r.projectEntry??"",r.projectBasis??""].some(text=>text.toLowerCase().includes(query))));
  const current=ready&&visible&&navigation?.category===category?navigation:null;
@@ -368,8 +379,17 @@ export function UnclassifiedLibrary({ready,visible,category="unclassified"}:{rea
    <dl><dt>类别</dt><dd>{rowLabel(detail)}</dd><dt>位置</dt><dd>{detail.path}</dd><dt>识别线索</dt><dd>{rowBasis(detail)}</dd></dl>
   </section>:<section className="card simple-library" aria-label={label+"项目库"}><header><div><h2>{label}</h2><p>{project?"依据 Python 源码与依赖结构，或 Rust Cargo / Node package.json 清单与本地源码文件元数据自动识别。未执行项目，不代表已确认归属、运行或活跃状态。":independent?"已核安装登记与同根明确主入口（App Paths、可执行文件头）。这是安装登记的子集，不重复计数，未执行软件。":installed?"目录与安装注册位置已核对，含已核主入口的独立软件；同一候选不重复计数，配套组件另列。没有匹配不代表未安装。":component?"依据已核对的安装登记与明确的产品角色规则归入配套组件。未确认它专属于哪个软件，也不代表可独立启动。":archive?"根据普通文件的 ZIP 容器或 Windows MSI 安装数据库结构分类。载荷、可信度和可安装性未验证。":model?"已核对的 GGUF 或 Safetensors 模型文件。权重读取、实际用途和运行验证不在此项范围。":resource?"已核对 Obsidian 配置名称与本次浅查可见的笔记结构。按整个笔记库显示，不读取笔记正文。":bundle?"已核对有限启动引用及本地运行组件、应用和模型资源结构；不代表已经运行或验证权重。":"已保存的候选尚无足够可靠的类别证明，不把名称线索冒充已确认资产。"}</p></div><button type="button" disabled={!ready||loading} onClick={()=>setRefresh(x=>x+1)}>刷新{label}</button></header>
   <p role="status">{ready?status:"先在首页开始盘点，创建本地项目库。"}</p>
-  {(model||resource||bundle||independent||project)&&<label>搜索 {label} <input type="search" value={project?projectSearch:independent?independentSearch:bundle?bundleSearch:resource?resourceSearch:modelSearch} onChange={event=>(project?setProjectSearch:independent?setIndependentSearch:bundle?setBundleSearch:resource?setResourceSearch:setModelSearch)(event.target.value)} placeholder="按名称、位置或格式" /></label>}
-  {!loading&&ready&&!!rows.length&&!shown.length&&<p>{(model||resource||bundle||independent||project)&&query?"没有匹配的 "+label+"。":"当前类别暂无候选。"}</p>}
+  <div className="actions">
+   <label className="simple-drive-filter">盘符
+    <select value={drive} onChange={event=>setDrive(event.target.value)} disabled={!ready||loading}>
+     <option value="">全部盘符</option>
+     {drives.map(letter=><option key={letter} value={letter}>{letter}:</option>)}
+     {drive&&!drives.includes(drive)&&<option value={drive}>{drive}:（暂无保存记录）</option>}
+    </select>
+   </label>
+   {searchable&&<label>搜索 {label} <input type="search" value={project?projectSearch:independent?independentSearch:bundle?bundleSearch:resource?resourceSearch:modelSearch} onChange={event=>(project?setProjectSearch:independent?setIndependentSearch:bundle?setBundleSearch:resource?setResourceSearch:setModelSearch)(event.target.value)} placeholder="按名称、位置或格式" /></label>}
+  </div>
+  {!loading&&ready&&!!rows.length&&!shown.length&&<p>{(drive||searchable&&query)?"没有匹配的 "+label+"。":"当前类别暂无候选。"}</p>}
   {!!shown.length&&<><p>单击选中，双击或按 Enter 查看详情。</p>
    <div className="simple-table-wrap" ref={tableWrap}><table><thead><tr><th scope="col">名称</th><th scope="col">类别</th><th scope="col">位置</th><th scope="col">识别线索</th></tr></thead>
    <tbody>{shown.map(r=><tr key={r.id} data-selected={r.id===selectedId} onClick={event=>{
