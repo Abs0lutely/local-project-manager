@@ -382,6 +382,7 @@ fn import_shallow(data: &Path, p: &Value) -> R<Value> {
 }
 
 mod component_roles;
+mod launch;
 mod archive_files;
 mod resource_collections;
 mod bundle_collections;

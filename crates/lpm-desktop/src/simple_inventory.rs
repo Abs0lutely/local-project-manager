@@ -25,6 +25,7 @@ pub fn is_simple_request(raw: &Value) -> bool {
                 | "scope.simple_finish"
                 | "scope.simple_list"
                 | "scope.simple_open_location"
+                | "scope.simple_launch_candidate"
                 | "scope.simple_change_category"
                 | "scope.simple_set_ignored"
                 | "scope.simple_add_manual"
@@ -336,7 +337,7 @@ impl SimpleInventory {
             // Older callers without a new batch token cannot start a scan.
             "scope.simple_import" if explicit && selected_volume(&req.params).is_some() => return batch_stale(req.id),
             "scope.simple_stop" | "scope.simple_finish" if explicit && scan_control_params(&req.params).is_some()=>req.method.as_str(),
-            "scope.simple_open_location" if explicit && candidate_id(&req.params).is_some() => req.method.as_str(),
+            "scope.simple_open_location" | "scope.simple_launch_candidate" if explicit && candidate_id(&req.params).is_some() => req.method.as_str(),
             "scope.simple_change_category" if explicit && category_change(&req.params).is_some() => req.method.as_str(),
             "scope.simple_set_ignored" if explicit && visibility_change(&req.params).is_some() => req.method.as_str(),
             "scope.simple_add_manual" if explicit && manual_add_params(&req.params).is_some()=>req.method.as_str(),
@@ -349,6 +350,7 @@ impl SimpleInventory {
             | "scope.simple_finish"
             | "scope.simple_list"
             | "scope.simple_open_location"
+            | "scope.simple_launch_candidate"
             | "scope.simple_change_category"
             | "scope.simple_set_ignored"
             | "scope.simple_add_manual"
@@ -416,6 +418,13 @@ impl SimpleInventory {
             return match bound.as_ref().expect("bound above").open_normal_location(candidate) {
                 Ok(()) => json!({"jsonrpc":"2.0","id":req.id,"result":{"opened":true}}),
                 Err(e) => fault(req.id, rpc_code(e.code), e.code, &e.message),
+            };
+        }
+        if let Some(candidate)=candidate_id(&req.params).filter(|_|method=="scope.simple_launch_candidate"){
+            if self.has_active_scan_batch(){return fault(req.id,-32000,"ERR_BUSY","请先等待本轮盘点结束。")}
+            return match bound.as_ref().expect("bound above").launch_normal_candidate(candidate){
+                Ok(value)=>json!({"jsonrpc":"2.0","id":req.id,"result":value}),
+                Err(e)=>fault(req.id,rpc_code(e.code),e.code,&e.message),
             };
         }
         if let Some((candidate, category, revision)) = category_change(&req.params).filter(|_| method == "scope.simple_change_category") {
@@ -618,3 +627,21 @@ fn close_recovery_only_retires_quiescent_batch_and_does_not_touch_catalog(){
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[test]
+fn ordinary_launch_does_not_accept_arbitrary_paths_arguments_or_unknown_id(){
+ let tmp=tempfile::tempdir().unwrap();let missing=tmp.path().join("catalog");
+ let host=SimpleInventory::new(missing.clone(),true);let id="a".repeat(64);
+ for params in [json!({"candidate_id":id,"path":"D:/tool.exe"}),json!({"candidate_id":id,"args":[]}),
+    json!({"candidate_id":id,"cwd":"D:/"}),json!({"candidate_id":id,"environment":{}}),json!({"candidate_id":"bad"}),json!({})]{
+  let request=json!({"jsonrpc":"2.0","id":1,"method":"scope.simple_launch_candidate","params":params});
+  assert!(is_simple_request(&request));assert_eq!(host.dispatch(request)["error"]["code"],-32602);assert!(!missing.exists());
+ }
+ let data=tmp.path().join("initialized");std::fs::create_dir(&data).unwrap();lpm_core::initialize(&data).unwrap();
+ let host=SimpleInventory::new(data.clone(),true);
+ let before=std::fs::read(data.join("catalog.sqlite3")).unwrap();
+ let response=host.dispatch(json!({"jsonrpc":"2.0","id":1,"method":"scope.simple_launch_candidate","params":{"candidate_id":id}}));
+ assert_eq!(response["error"]["data"]["internal_code"],"ERR_LAUNCH_UNAVAILABLE");
+ assert_eq!(std::fs::read(data.join("catalog.sqlite3")).unwrap(),before);
+}

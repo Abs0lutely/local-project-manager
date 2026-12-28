@@ -175,7 +175,7 @@ pub(super) fn group_proof<'a>(
     target.ok_or_else(unavailable)
 }
 
-fn resolve(row: &Value, summary: &Value, report: &Value, id: &str) -> R<Location> {
+pub(super) fn resolve(row: &Value, summary: &Value, report: &Value, id: &str) -> R<Location> {
     let saved_root = summary["root_path"].as_str().ok_or_else(unavailable)?;
     let root_identity = &row["root_identity"];
     if report["root_path"] != saved_root

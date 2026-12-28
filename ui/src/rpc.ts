@@ -10,6 +10,7 @@ type Params = {
  "scope.simple_finish":{scan_id:string};
  "scope.simple_list":Record<string,never>;
  "scope.simple_open_location":{candidate_id:string};
+ "scope.simple_launch_candidate":{candidate_id:string};
  "scope.simple_change_category":{candidate_id:string;category:string;expected_revision:number};
  "scope.simple_set_ignored":{candidate_id:string;ignored:boolean;expected_revision:number};
  "scope.simple_add_manual":{selection_token:string;display_name:string;category:string;expected_revision:number;confirm:true};

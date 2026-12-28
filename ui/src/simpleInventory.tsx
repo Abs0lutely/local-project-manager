@@ -598,6 +598,26 @@ function OpenCandidateLocation({candidateId}:{candidateId:string}){
   <p role="status">{busy?"正在核对位置…":status}</p>
  </div>;
 }
+function LaunchCandidate({row}:{row:DisplayRow}){
+ const active=useRef(false),[busy,setBusy]=useState(false),[status,setStatus]=useState("");
+ const directory=row.path.replaceAll("/","\\").replace(/\\+$/,"");
+ const entry=directory+"\\"+row.mainEntry;
+ async function launch(){
+  if(active.current)return;
+  active.current=true;setBusy(true);setStatus("");
+  try{
+   const result=await rpc("scope.simple_launch_candidate",{candidate_id:row.id});
+   if(!obj(result)||result.started!==true||!count(result.pid)||result.pid===0)throw malformed();
+   setStatus("已发出启动请求（进程已创建）。程序内部是否准备就绪，请在原程序查看。");
+  }catch(error){setStatus(message(error));}
+  finally{active.current=false;setBusy(false);}
+ }
+ return <div className="actions">
+  <div><p>启动入口：{entry}</p><p>工作目录：{directory}；无额外参数或环境变量。</p></div>
+  <button type="button" disabled={busy} onClick={()=>void launch()}>启动</button>
+  <p role="status">{busy?"正在核对并启动…":status}</p>
+ </div>;
+}
 function ChangeCandidateCategory({row,revision,onSaved}:{row:DisplayRow;revision:number;onSaved:(value:ManualCategory,revision:number)=>void}){
  const [editing,setEditing]=useState(false),[target,setTarget]=useState<ManualCategory|"">(""),[busy,setBusy]=useState(false),[notice,setNotice]=useState("");
  const active=useRef(false);
@@ -890,6 +910,9 @@ export function UnclassifiedLibrary({ready,visible,category="unclassified",onCat
   {detail?<section className="card candidate-detail" aria-label="候选详情">
    <h2 ref={detailHeading} tabIndex={-1}>{detail.name}</h2>
    <OpenCandidateLocation key={"location-"+detail.id} candidateId={detail.id}/>
+   {detail.category==="independent"&&effective(detail)==="independent"&&!detail.manualAdded&&!detail.manualIgnored&&!detail.additionalCollection
+    &&!detail.historical&&detail.observation?.state==="observed"&&detail.mainEntry
+    &&<LaunchCandidate key={"launch-"+detail.id} row={detail}/>}
    {!detail.manualIgnored&&<ChangeCandidateCategory key={"category-"+detail.id} row={detail} revision={revision} onSaved={(value,next)=>setListing(current=>next<current.revision?current:{...current,revision:next,
     rows:current.rows.map(row=>row.id===detail.id?{...row,manualCategory:value}:row)})}/>}
    <CandidateVisibility key={"visibility-"+detail.id} row={detail} revision={revision} onSaved={(value,next)=>setListing(current=>next<current.revision?current:{...current,revision:next,

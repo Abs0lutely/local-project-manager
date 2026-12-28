@@ -16,7 +16,7 @@ pub(crate) fn corresponding(product:&str,name:&str)->bool{
     words(product).zip(words(stem)).is_some_and(|(a,b)|a==b)
 }
 fn parent(s:&str)->&str{s.rsplit_once('/').map_or(".",|(a,_)|a)}
-fn candidate<'a>(software:&'a Value,path:&str,product:&str)->Option<(&'a str,u64)>{
+pub(crate) fn candidate<'a>(software:&'a Value,path:&str,product:&str)->Option<(&'a str,u64)>{
     let row=software["candidates"].as_array()?.iter().find(|r|r["relative_root"]==path)?;
     if row["direct_coverage"]!="completed"||row["observed_gap_in_subtree"]!=false{return None}
     let entries:Vec<_>=row["evidence"].as_array()?.iter().filter_map(|v|{
