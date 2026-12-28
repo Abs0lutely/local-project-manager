@@ -1,0 +1,149 @@
+"""Create the normal fresh Setup.exe using exactly a current portable-build receipt."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import struct
+import subprocess
+import zipfile
+from pathlib import Path, PurePosixPath
+
+import package_portable as p
+
+NSIS_VERSION = "3.11"
+NSIS_ARCHIVE_SHA = "c7d27f780ddb6cffb4730138cd1591e841f4b7edb155856901cdf5f214394fa1"
+NSIS_COMPILER_SHA = "42850802704ecb11163f7e0329d35ee54bd288953200d4966e226d572848cfc5"
+NSIS_OFFICIAL = "https://sourceforge.net/projects/nsis/files/NSIS%203/3.11/nsis-3.11.zip/download"
+INSTALLED_MARKER = b"PandianNormalInstalledV1\n"
+SCRIPT = "packaging/setup_normal_fresh.nsi"
+GUARD = "packaging/native_install_guard.nsh"
+README = "packaging/README-SETUP.md"
+
+
+def verified_nsis(archive, out):
+    p.require(archive.is_file() and p.filehash(archive) == NSIS_ARCHIVE_SHA, "exact official NSIS archive required")
+    root = out / "nsis-toolchain"
+    root.mkdir()
+    with zipfile.ZipFile(archive) as z:
+        p.require(z.testzip() is None, "NSIS archive CRC failure")
+        seen = set()
+        for member in z.infolist():
+            name = PurePosixPath(member.filename)
+            p.require(not name.is_absolute() and name.parts and name.parts[0] == "nsis-3.11"
+                      and ".." not in name.parts and "\\" not in member.filename and ":" not in member.filename,
+                      "unexpected NSIS member")
+            key = member.filename.rstrip("/").lower()
+            p.require(key not in seen, "duplicate NSIS member")
+            seen.add(key)
+            # Pinned official archive, no link extraction permitted.
+            p.require((member.external_attr >> 16) & 0o170000 != 0o120000, "linked NSIS member")
+            dst = root.joinpath(*name.parts)
+            if member.is_dir():
+                dst.mkdir(parents=True, exist_ok=True)
+            else:
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.write_bytes(z.read(member))
+        count = len(z.infolist())
+    root = root / "nsis-3.11"
+    compiler = root / "Bin" / "makensis.exe"
+    p.require(p.filehash(compiler) == NSIS_COMPILER_SHA, "NSIS compiler differs from official binary")
+    env = os.environ.copy()
+    env["NSISDIR"] = str(root)  # process only, never set machine/user PATH or registry
+    version = p.command([compiler, "/VERSION"], capture=True, env=env).decode("ascii").strip()
+    p.require(version == "v3.11", "NSIS version mismatch")
+    receipt = {"official_release": NSIS_OFFICIAL, "nsis_version": version, "archive_sha256": NSIS_ARCHIVE_SHA,
+               "compiler_sha256": NSIS_COMPILER_SHA, "archive_members": count,
+               "license": {"COPYING": p.filehash(root / "COPYING"),
+                           "Modern-UI-2": p.filehash(root / "Docs" / "Modern UI 2" / "License.txt")},
+               "scope": "official portable compiler only; no installation or system changes"}
+    return root, compiler, env, receipt
+
+
+def setup(args):
+    p.require(os.name == "nt", "native Windows NSIS compile required")
+    source, payload, portable_manifest = p.safe_payload(args.build.resolve())
+    p.require(p.gitblob("crates/lpm-desktop/src/normal_entry.rs").find(b"PandianNormalInstalledV1\\n") >= 0,
+              "installed marker contract changed")
+    output = p.fresh(args.output)
+    root, compiler, env, nsis_receipt = verified_nsis(args.nsis_archive.resolve(), output)
+    portable_info = json.loads(portable_manifest)
+    pe = json.loads(payload["BUILD-RECEIPT.json"])["pe"]
+    for name in (p.GUI, p.CLI):
+        p.require(p.sha(payload[name]) == pe[name]["sha256"] == portable_info["payload"][name]["sha256"],
+                  "not same current-build GUI/CLI as portable")
+    p.require(not any(k.startswith("portable-data/") or "V90-" in k for k in payload), "qualification/data contamination")
+    payload["PANDIAN-NORMAL.marker"] = INSTALLED_MARKER
+    del payload["README-PORTABLE.md"]
+    p.add(payload, "README-SETUP.md", p.gitblob(README))
+    p.add(payload, "licenses/nsis/COPYING", (root / "COPYING").read_bytes())
+    p.add(payload, "licenses/nsis/Modern-UI-2-LICENSE.txt", (root / "Docs" / "Modern UI 2" / "License.txt").read_bytes())
+    p.add(payload, "NSIS-RECEIPT.json", p.stable_json(nsis_receipt))
+    base_files = portable_info["payload"]
+    changed = sorted(k for k in base_files if k not in payload or p.sha(payload[k]) != base_files[k]["sha256"])
+    added = sorted(k for k in payload if k not in base_files)
+    p.require(changed == ["PANDIAN-NORMAL.marker", "README-PORTABLE.md"] and added ==
+              ["NSIS-RECEIPT.json", "README-SETUP.md", "licenses/nsis/COPYING", "licenses/nsis/Modern-UI-2-LICENSE.txt"],
+              "installed staging must differ only in marker, instructions and NSIS notice")
+    manifest = {"format": "pandian-normal-fresh-installed-v1", "source": source,
+                "portable_manifest_sha256": p.sha(portable_manifest), "same_build_pe": pe,
+                "changed_from_portable": changed, "added_from_portable": added,
+                "no_user_data_or_cache": True, "manifest_excludes_itself": True,
+                "payload": {name: {"size": len(data), "sha256": p.sha(data)} for name, data in sorted(payload.items())}}
+    installed_manifest = p.stable_json(manifest)
+    p.add(payload, "MANIFEST-INSTALLED.json", installed_manifest)
+    stage = output / "installed-payload"
+    stage.mkdir()
+    for name, data in sorted(payload.items()):
+        dst = stage.joinpath(*PurePosixPath(name).parts)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes(data)
+    p.require(all(p.filehash(stage / name) == p.sha(data) for name, data in payload.items()),
+              "installed staging payload changed")
+    p.require(p.identity() == source, "source changed before installer compile")
+    name = f"Pandian-preview-{source['workspace_version']}-{source['commit'][:12]}-schema{source['schema']}-win-x64-Setup.exe"
+    exe = output / name
+    # Build exact script and guard from current clean source, using official
+    # compiler only; no historical package binaries or auto-run operations.
+    p.command([compiler, "/INPUTCHARSET", "UTF8", "/V3", f"/DOUT={exe}", f"/DPAYLOAD={stage}",
+               p.ROOT / SCRIPT], cwd=p.ROOT / "packaging", env=env)
+    p.require(p.identity() == source, "source changed during installer compile")
+    data = exe.read_bytes()
+    off = struct.unpack_from("<I", data, 0x3c)[0]
+    p.require(data[:2] == b"MZ" and data[off:off+4] == b"PE\0\0", "not setup PE")
+    machine = struct.unpack_from("<H", data, off+4)[0]
+    p.require(machine == 0x14c, "unexpected NSIS setup stub architecture")
+    roots = {"source": p.ROOT, "output": output, "user_profile": Path(os.environ["USERPROFILE"])}
+    hits = p.private_path_hits(data, roots)
+    p.require(not any(n for h in hits.values() for n in h.values()), "private path embedded in setup binary")
+    for entry, info in manifest["payload"].items():
+        p.require(p.filehash(stage / entry) == info["sha256"], f"stage changed: {entry}")
+    receipt = {"source": source, "same_build_pe": pe, "portable_manifest_sha256": p.sha(portable_manifest),
+               "installed_manifest_sha256": p.sha(installed_manifest),
+               "script_sha256": p.sha(p.gitblob(SCRIPT)), "guard_sha256": p.sha(p.gitblob(GUARD)),
+               "nsis": nsis_receipt, "setup_stub": "x86 Unicode NSIS on Windows x64; app GUI and CLI AMD64",
+               "setup_sha256": p.sha(data), "setup_size": len(data), "setup_filename": name,
+               "setup_private_path_scan": hits, "request_execution_level": "user", "fresh_only": True,
+               "uninstaller_or_arp": False, "no_data_relocation_or_runtime_install": True}
+    (output / "MANIFEST-INSTALLED.json").write_bytes(installed_manifest)
+    (output / "SETUP-RECEIPT.json").write_bytes(p.stable_json(receipt))
+    (output / (name + ".sha256")).write_text(f"{p.sha(data)}  {name}\n", encoding="ascii", newline="\n")
+    print(f"Setup SHA256 {p.sha(data)}; same-build GUI {pe[p.GUI]['sha256']}; CLI {pe[p.CLI]['sha256']}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--build", required=True, type=Path)
+    parser.add_argument("--nsis-archive", required=True, type=Path)
+    parser.add_argument("--output", required=True, type=Path)
+    args = parser.parse_args()
+    try:
+        setup(args)
+    except (ValueError, OSError, KeyError, subprocess.CalledProcessError, struct.error) as exc:
+        parser.exit(1, f"Setup packaging refused: {exc}\n")
+
+
+if __name__ == "__main__":
+    main()
