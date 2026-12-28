@@ -22,8 +22,71 @@ pub fn is_simple_request(raw: &Value) -> bool {
                 | "scope.simple_begin"
                 | "scope.simple_import"
                 | "scope.simple_list"
+                | "scope.simple_open_location"
         )
     )
+}
+
+fn candidate_id(params: &Value) -> Option<&str> {
+    let params = params.as_object().filter(|p| p.len() == 1)?;
+    params.get("candidate_id")?.as_str().filter(|id| {
+        id.len() == 64 && id.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn open_location_rejects_renderer_paths_and_malformed_ids_before_catalog_access() {
+    let tmp = tempfile::tempdir().unwrap();
+    let missing = tmp.path().join("missing");
+    let host = SimpleInventory::new(missing.clone(), true);
+    let valid = "a".repeat(64);
+    for params in [
+        json!({"path":"C:\\anywhere"}),
+        json!({"candidate_id":valid,"path":"C:\\anywhere"}),
+        json!({"candidate_id":"not-an-id"}),
+        json!({"candidate_id":7}),
+        json!({"candidate_id":"A".repeat(64)}),
+        json!({}),
+    ] {
+        let request=json!({"jsonrpc":"2.0","id":1,"method":"scope.simple_open_location","params":params});
+        assert!(is_simple_request(&request));
+        assert_eq!(host.dispatch(request)["error"]["code"],-32602);
+    }
+    let response=host.dispatch(json!({"jsonrpc":"2.0","id":1,"method":"scope.simple_open_location","params":{"candidate_id":valid}}));
+    assert_ne!(response["error"]["code"],-32602);
+    assert!(!missing.exists());
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn saved_name_only_candidate_does_not_open_or_write_a_real_catalog() {
+    let temp = tempfile::tempdir().unwrap();
+    let data = temp.path().join("ledger");
+    let source = temp.path().join("source");
+    fs::create_dir(&data).unwrap();
+    fs::create_dir_all(source.join("app")).unwrap();
+    fs::write(source.join("app/package.json"), b"name only").unwrap();
+    lpm_core::initialize(&data).unwrap();
+    lpm_core::invoke(&data, "discovery.import_shallow", json!({"root":source})).unwrap();
+
+    let db = data.join("catalog.sqlite3");
+    let before = fs::read(&db).unwrap();
+    let host = SimpleInventory::new(data, false);
+    let call = |method, params| host.dispatch(json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}));
+    let listing = call("scope.simple_list", json!({}));
+    let id = listing["result"]["items"][0]["provisional_id"].as_str().unwrap();
+    assert_eq!(
+        call("scope.simple_open_location", json!({"candidate_id":id}))["error"]["data"]["internal_code"],
+        "ERR_LOCATION_UNAVAILABLE"
+    );
+    assert_eq!(
+        call("scope.simple_open_location", json!({"candidate_id":"0".repeat(64)}))["error"]["data"]["internal_code"],
+        "ERR_LOCATION_UNAVAILABLE"
+    );
+    drop(host);
+    assert_eq!(fs::read(&db).unwrap(), before);
+    assert_eq!(fs::read(source.join("app/package.json")).unwrap(), b"name only");
 }
 
 pub struct SimpleInventory {
@@ -76,10 +139,12 @@ impl SimpleInventory {
             "scope.simple_import" if explicit && selected_volume(&req.params).is_some() => {
                 req.method.as_str()
             }
+            "scope.simple_open_location" if explicit && candidate_id(&req.params).is_some() => req.method.as_str(),
             "scope.simple_status"
             | "scope.simple_begin"
             | "scope.simple_import"
-            | "scope.simple_list" => {
+            | "scope.simple_list"
+            | "scope.simple_open_location" => {
                 return fault(req.id, -32602, "ERR_VALIDATION", "简易盘点参数无效。")
             }
             _ => return fault(req.id, -32601, "ERR_VALIDATION", "未知简易盘点方法。"),
@@ -114,6 +179,12 @@ impl SimpleInventory {
                 Ok(catalog) => *bound = Some(QualificationProjects::with_classified_catalog(catalog)),
                 Err(e) => return fault(req.id, rpc_code(e.code), e.code, &e.message),
             }
+        }
+        if let Some(candidate) = candidate_id(&req.params).filter(|_| method == "scope.simple_open_location") {
+            return match bound.as_ref().expect("bound above").open_normal_location(candidate) {
+                Ok(()) => json!({"jsonrpc":"2.0","id":req.id,"result":{"opened":true}}),
+                Err(e) => fault(req.id, rpc_code(e.code), e.code, &e.message),
+            };
         }
         let shared_method = match method {
             "scope.simple_begin" => "scope.begin_classified_volumes",

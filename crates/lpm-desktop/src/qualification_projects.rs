@@ -23,6 +23,15 @@ impl QualificationProjects {
         Self{session:Mutex::default(),catalog:Some(catalog),classify_projects:true}
     }
 
+    pub(super) fn open_normal_location(&self, id: &str) -> Result<(), lpm_core::CoreError> {
+        self.catalog.as_ref().filter(|_| self.classify_projects)
+            .ok_or_else(|| lpm_core::CoreError {
+                code: "ERR_AUTH_DENIED",
+                message: "请先打开普通项目库。".into(),
+            })?
+            .open_candidate_location(id)
+    }
+
     pub fn dispatch(&self, raw: Value) -> Value {
         let id = raw
             .get("id")

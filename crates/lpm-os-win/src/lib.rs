@@ -273,6 +273,8 @@ pub use wake::{LocationInbox,WakeError,WakeRequest,local_location_path,send_wake
 mod reparse;
 pub use reparse::{probe_reparse_leaf,ReparseLeaf};
 pub mod folder_picker;
+#[cfg(windows)]
+pub mod explorer;
 
 #[cfg(windows)]
 pub mod supervised;

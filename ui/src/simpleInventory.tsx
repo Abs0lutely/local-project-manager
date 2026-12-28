@@ -377,6 +377,31 @@ function CandidateFacts({row,label,basis}:{row:DisplayRow;label:string;basis:str
  }
  return <dl>{facts.map(([name,value])=><React.Fragment key={name}><dt>{name}</dt><dd>{value}</dd></React.Fragment>)}</dl>;
 }
+function OpenCandidateLocation({candidateId}:{candidateId:string}){
+ const active=useRef(false);
+ const [busy,setBusy]=useState(false);
+ const [status,setStatus]=useState("");
+ async function open(){
+  if(active.current)return;
+  active.current=true;
+  setBusy(true);
+  setStatus("");
+  try{
+   const result=await rpc("scope.simple_open_location",{candidate_id:candidateId});
+   if(!obj(result)||result.opened!==true)throw malformed();
+   setStatus("已请求在资源管理器中显示此位置。");
+  }catch(error){
+   setStatus(message(error));
+  }finally{
+   active.current=false;
+   setBusy(false);
+  }
+ }
+ return <div className="actions">
+  <button type="button" disabled={busy} onClick={()=>void open()}>打开位置</button>
+  <p role="status">{busy?"正在核对位置…":status}</p>
+ </div>;
+}
 export function UnclassifiedLibrary({ready,visible,category="unclassified"}:{ready:boolean;visible:boolean;category?:Category}){
  const [{rows,drives},setListing]=useState<LibraryListing>({rows:[],drives:[]});
  const [drive,setDrive]=useState("");
@@ -449,6 +474,7 @@ export function UnclassifiedLibrary({ready,visible,category="unclassified"}:{rea
   </nav>
   {detail?<section className="card candidate-detail" aria-label="候选详情">
    <h2 ref={detailHeading} tabIndex={-1}>{detail.name}</h2>
+   <OpenCandidateLocation key={detail.id} candidateId={detail.id}/>
    <CandidateFacts row={detail} label={rowLabel(detail)} basis={rowBasis(detail)}/>
   </section>:<section className="card simple-library" aria-label={label+"项目库"}><header><div><h2>{label}</h2><p>{project?"依据 Python 源码与依赖结构，或 Rust Cargo / Node package.json 清单与本地源码文件元数据自动识别。未执行项目，不代表已确认归属、运行或活跃状态。":independent?"已核安装登记与同根明确主入口（App Paths、可执行文件头）。这是安装登记的子集，不重复计数，未执行软件。":installed?"目录与安装注册位置已核对，含已核主入口的独立软件；同一候选不重复计数，配套组件另列。没有匹配不代表未安装。":component?"依据已核对的安装登记与明确的产品角色规则归入配套组件。未确认它专属于哪个软件，也不代表可独立启动。":archive?"根据普通文件的 ZIP 容器或 Windows MSI 安装数据库结构分类。载荷、可信度和可安装性未验证。":model?"已核对的 GGUF 或 Safetensors 模型文件。权重读取、实际用途和运行验证不在此项范围。":resource?"已核对 Obsidian 配置名称与本次浅查可见的笔记结构。按整个笔记库显示，不读取笔记正文。":bundle?"已核对有限启动引用及本地运行组件、应用和模型资源结构；不代表已经运行或验证权重。":"已保存的候选尚无足够可靠的类别证明，不把名称线索冒充已确认资产。"}</p></div><button type="button" disabled={!ready||loading} onClick={()=>setRefresh(x=>x+1)}>刷新{label}</button></header>
   <p role="status">{ready?status:"先在首页开始盘点，创建本地项目库。"}</p>

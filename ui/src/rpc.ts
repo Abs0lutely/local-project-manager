@@ -7,6 +7,7 @@ type Params = {
  "scope.simple_begin":Record<string,never>;
  "scope.simple_import":{letter:string;volume_id:string};
  "scope.simple_list":Record<string,never>;
+ "scope.simple_open_location":{candidate_id:string};
  "product.manual_versions_preview":JsonObject;
  "product.manual_versions_apply":JsonObject;
   "discovery.learning_suggestions":JsonObject;

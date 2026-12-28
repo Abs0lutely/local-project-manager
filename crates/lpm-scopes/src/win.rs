@@ -83,8 +83,24 @@ impl Platform for Windows {
 /// Operation-owned path lease. Holding the lease denies writes or removals
 /// on the selected ancestors. A real worker must likewise pin each child before
 /// visiting it; holding a parent does not secure unpinned descendants.
-pub struct RootLease{pub directories:Vec<Directory>,_handles:Vec<Handle>}
+pub struct RootLease{pub directories:Vec<Directory>,_handles:Vec<Handle>,letter:char,volume:String}
+impl RootLease{
+ pub fn recheck_volume(&self)->R<()>{
+  let _err=ErrorMode::enter()?;
+  if physical(self.letter)?!=self.volume{return Err(Error::VolumeChanged)}
+  Ok(())
+ }
+}
 pub fn lease(path:&str)->R<RootLease>{
+ lease_path(path,false,false)
+}
+/// Hold all ancestors and the ordinary target across a Shell browse request.
+pub fn lease_for_browse(path:&str,file:bool)->R<(RootLease,Directory)>{
+ let mut lease=lease_path(path,file,true)?;
+ let target=if file{lease.directories.pop()}else{lease.directories.last().cloned()}.ok_or(Error::Unavailable)?;
+ Ok((lease,target))
+}
+fn lease_path(path:&str,file:bool,browse:bool)->R<RootLease>{
  let _err=ErrorMode::enter()?;
  let path=normalize(path)?;let letter=drive(&path);
  let original=physical(letter)?;
@@ -95,17 +111,22 @@ pub fn lease(path:&str)->R<RootLease>{
  // Open by previously verified local GUID, not the mutable DOS-letter
  // mapping, so a mapping flip cannot cause unexpected remote I/O.
  let suffix=path[3..].split('\\').filter(|s|!s.is_empty());
- for (i,part) in std::iter::once("").chain(suffix).enumerate(){
+ let mut components=std::iter::once("").chain(suffix).enumerate().peekable();
+ while let Some((i,part))=components.next(){
   if i>0{if !partial.ends_with('\\'){partial.push('\\');}partial.push_str(part);}
   let actual=format!("{}{}",original,&partial[3..]);
-  let handle=unsafe{CreateFileW(wide(&actual).as_ptr(),FILE_LIST_DIRECTORY|FILE_READ_ATTRIBUTES,FILE_SHARE_READ,
+  let regular=file&&components.peek().is_none();
+  let access=FILE_READ_ATTRIBUTES|if regular{0}else{FILE_LIST_DIRECTORY};
+  let handle=unsafe{CreateFileW(wide(&actual).as_ptr(),access,FILE_SHARE_READ,
    null(),OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_BACKUP_SEMANTICS,null_mut())};
   if handle==INVALID_HANDLE_VALUE {return Err(failure())}
   let h=Handle(handle);
   let mut inf=BY_HANDLE_FILE_INFORMATION::default();
   if unsafe{GetFileInformationByHandle(h.0,&mut inf)}==0{return Err(failure())}
   if inf.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT!=0{return Err(Error::ReparsePoint)}
-  if inf.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY==0{return Err(Error::NotDirectory)}
+  let directory=inf.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY!=0;
+  if directory==regular{return Err(Error::NotDirectory)}
+  if browse&&inf.dwFileAttributes&(FILE_ATTRIBUTE_OFFLINE|FILE_ATTRIBUTE_DEVICE|FILE_ATTRIBUTE_RECALL_ON_OPEN|FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)!=0{return Err(Error::Unavailable)}
   let fi=((inf.nFileIndexHigh as u64)<<32)|inf.nFileIndexLow as u64;
   if fi==0{return Err(Error::Unavailable);}
   let real=final_name(&h,VOLUME_NAME_GUID,&mut buf)?;
@@ -116,5 +137,5 @@ pub fn lease(path:&str)->R<RootLease>{
   handles.push(h);
  }
  if physical(letter)?!=original{return Err(Error::VolumeChanged);}
- Ok(RootLease{directories:chain,_handles:handles})
+ Ok(RootLease{directories:chain,_handles:handles,letter,volume:original})
 }

@@ -368,6 +368,7 @@ mod resource_collections;
 mod bundle_collections;
 mod rust_project_roles;
 mod node_project_roles;
+mod open_location;
 
 fn list(data: &Path, p: &Value) -> R<Value> {
     list_with_roles(data, p, false)
@@ -379,6 +380,12 @@ fn list_with_roles(data: &Path, p: &Value, normal_roles: bool) -> R<Value> {
     // One SQLite read transaction, so candidate pointers and report summaries
     // cannot be observed at different revisions.
     let tx = c.transaction()?;
+    let listing = list_snapshot(&tx, normal_roles)?;
+    tx.commit()?;
+    Ok(listing)
+}
+
+fn list_snapshot(tx: &rusqlite::Transaction<'_>, normal_roles: bool) -> R<Value> {
     let mut items = {
         let mut q = tx.prepare(
             "SELECT provisional_id,root_volume_id,root_file_id,source_family,relative_group_path,category,group_evidence_json,last_report_digest,first_seen,last_seen,last_seen_revision
@@ -452,11 +459,10 @@ fn list_with_roles(data: &Path, p: &Value, normal_roles: bool) -> R<Value> {
         component_roles::project(&mut items, &roles);
         rust_project_roles::project(&mut items,&rust_basis);
         node_project_roles::project(&mut items,&node_basis);
-        items.extend(archive_files::list(&tx,&file_basis)?);
-        resource_collections::project(&mut items,resource_collections::list(&tx,&resource_basis)?);
-        bundle_collections::project(&mut items,bundle_collections::list(&tx,&bundle_basis)?);
+        items.extend(archive_files::list(tx,&file_basis)?);
+        resource_collections::project(&mut items,resource_collections::list(tx,&resource_basis)?);
+        bundle_collections::project(&mut items,bundle_collections::list(tx,&bundle_basis)?);
     }
-    tx.commit()?;
     Ok(json!({"items":items,"reports":reports,"global_revision":revision}))
 }
 
@@ -471,7 +477,11 @@ fn read_report(data: &Path, p: &Value) -> R<Value> {
         })
         .ok_or_else(invalid_request)?;
     let c = current_catalog(data, false)?;
-    let original: String = c
+    Ok(json!({"report_digest":key,"report":report_snapshot(&c,key)?}))
+}
+
+fn report_snapshot(connection: &Connection, key: &str) -> R<Value> {
+    let original: String = connection
         .query_row(
             "SELECT report_json FROM provisional_shallow_reports WHERE report_digest=?1",
             [key],
@@ -482,7 +492,7 @@ fn read_report(data: &Path, p: &Value) -> R<Value> {
     if digest(original.as_bytes()) != key {
         return Err(err("ERR_DB_INCOMPATIBLE", "已保存观察报告的摘要不一致。"));
     }
-    Ok(json!({"report_digest":key,"report":decode(&original)?}))
+    decode(&original)
 }
 
 /// Native-only opt-in catalogue binding. The host chooses this path at

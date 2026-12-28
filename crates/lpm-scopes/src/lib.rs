@@ -43,7 +43,7 @@ pub trait Platform{
     fn capacity(&self,_:&str)->Capacity{Capacity{label:None,free:None,total:None}}
 }
 #[cfg(windows)] mod win;
-#[cfg(windows)] pub use win::{lease,RootLease};
+#[cfg(windows)] pub use win::{lease,lease_for_browse,RootLease};
 fn drive(p:&str)->char {p.as_bytes()[0] as char}
 pub fn normalize(s:&str)->R<String>{
     if s.encode_utf16().count()>32760 {return Err(Error::InvalidPath);}
