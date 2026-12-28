@@ -11,7 +11,7 @@ import RuntimeReview from "./runtimeReview";
 import RuntimeGroups from "./runtimeGroups";
 import RulePacks from "./rulePacks";
 import {ProjectFileBackupHistory} from "./userBackup";
-const CURRENT_CATALOG_SCHEMA=13;
+const CURRENT_CATALOG_SCHEMA=14;
 function text(x:unknown){return typeof x==="string"?x:"";}
 function obj(v:Json):Record<string,Json>{return v!==null&&typeof v==="object"&&!Array.isArray(v)?v:{};}
 function rows(v:Json):Json[]{if(Array.isArray(v))return v;const o=obj(v);for(const k of ["items","assets","rows"]){if(Array.isArray(o[k]))return o[k] as Json[];}return [];}
@@ -142,7 +142,7 @@ function App(){
  <div hidden={tab!=="library"}>
  {batchSummary&&<p className="simple-summary" role="status">{batchSummary}</p>}
  <div className="actions simple-library-tabs" aria-label="项目库分类"><button aria-pressed={libraryMode==="project"} onClick={()=>setLibraryMode("project")}>开发项目</button><button aria-pressed={libraryMode==="independent"} onClick={()=>setLibraryMode("independent")}>独立软件</button><button aria-pressed={libraryMode==="installed"} onClick={()=>setLibraryMode("installed")}>已安装软件（自动）</button><button aria-pressed={libraryMode==="component"} onClick={()=>setLibraryMode("component")}>配套组件（自动）</button><button aria-pressed={libraryMode==="model"} onClick={()=>setLibraryMode("model")}>AI 模型</button><button aria-pressed={libraryMode==="archive"} onClick={()=>setLibraryMode("archive")}>安装包及归档</button><button aria-pressed={libraryMode==="bundle"} onClick={()=>setLibraryMode("bundle")}>整合包</button><button aria-pressed={libraryMode==="resource"} onClick={()=>setLibraryMode("resource")}>资料与资源</button><button aria-pressed={libraryMode==="unclassified"} onClick={()=>setLibraryMode("unclassified")}>未分类</button><button aria-pressed={libraryMode==="ignored"} onClick={()=>setLibraryMode("ignored")}>已忽略</button><button aria-pressed={libraryMode==="registered"} onClick={()=>setLibraryMode("registered")}>已确认资产</button></div>
- <div hidden={libraryMode==="registered"}><UnclassifiedLibrary ready={ready} visible={tab==="library"&&libraryMode!=="registered"} category={libraryMode==="registered"?"unclassified":libraryMode}/></div>
+ <div hidden={libraryMode==="registered"}><UnclassifiedLibrary ready={ready} visible={tab==="library"&&libraryMode!=="registered"} category={libraryMode==="registered"?"unclassified":libraryMode} onCategoryChange={setLibraryMode}/></div>
  <div hidden={libraryMode!=="registered"}><LibraryView ready={ready} focusedId={focusedId} visible={tab==="library"&&libraryMode==="registered"}/></div>
  </div>
  <div hidden={tab!=="rules"}><RulePacks ready={ready} visible={tab==="rules"} onChanged={()=>setRuleRevision(v=>v+1)}/></div>

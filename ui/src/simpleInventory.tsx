@@ -1,5 +1,6 @@
 import React,{useEffect,useLayoutEffect,useRef,useState} from "react";
 import {rpc,Json,RpcError} from "./rpc";
+import {invoke} from "@tauri-apps/api/core";
 
 const obj=(v:unknown):v is Record<string,unknown>=>v!==null&&typeof v==="object"&&!Array.isArray(v);
 const count=(v:unknown):v is number=>typeof v==="number"&&Number.isSafeInteger(v)&&v>=0;
@@ -113,7 +114,7 @@ type DetailEvidence=
  | {kind:"bundle";paths:{label:string;path:string}[]}
  | {kind:"resource";marker?:string;config?:string}
  | {kind:"file";format:string|null;sizeBytes:number;model:boolean;basis:string};
-type DisplayRow={id:string;manualIgnored?:boolean;automaticEffective?:ManualCategory;additionalCollection?:{category:ManualCategory;path:string;report:string};manualCategory?:ManualCategory;categoryEditable?:boolean;name:string;path:string;drive:string|null;family:string;members:number;category:Category;historical:boolean;projectLanguage?:string;projectEntry?:string;projectBasis?:string;installedBasis?:string;mainEntry?:string;componentReason?:string;componentSource?:string;archiveBasis?:string;aliasPaths?:string[];modelFormat?:string;detailEvidence?:DetailEvidence};
+type DisplayRow={id:string;manualAdded?:boolean;manualFile?:boolean;automaticMatches?:DisplayRow[];manualIgnored?:boolean;automaticEffective?:ManualCategory;additionalCollection?:{category:ManualCategory;path:string;report:string};manualCategory?:ManualCategory;categoryEditable?:boolean;name:string;path:string;drive:string|null;family:string;members:number;category:Category;historical:boolean;projectLanguage?:string;projectEntry?:string;projectBasis?:string;installedBasis?:string;mainEntry?:string;componentReason?:string;componentSource?:string;archiveBasis?:string;aliasPaths?:string[];modelFormat?:string;detailEvidence?:DetailEvidence};
 function sameVolumeIdentity(v:unknown,root:Record<string,unknown>):boolean{
  return obj(v)&&v.volume_id===root.volume_id&&typeof v.file_id==="string"&&!!v.file_id;
 }
@@ -257,6 +258,20 @@ function displayRows(value:Json):LibraryListing{
       i.normal_effective_collection_category===additionalCollection.category?i.normal_effective_collection_category:undefined;
    manual.set(i.provisional_id,{manualIgnored:i.manual_ignored,automaticEffective,manualCategory:i.manual_category,categoryEditable:i.manual_category_available===true,additionalCollection});
   }
+  if(obj(i)&&i.source_family==="manual_items"){
+   if(!digest(i.provisional_id)||ids.has(i.provisional_id)||typeof i.manual_name!=="string"||!i.manual_name||
+      typeof i.manual_path!=="string"||!savedDrive(i.manual_path)||typeof i.manual_is_file!=="boolean"||
+      !isManualCategory(i.manual_category)||i.category!=="unclassified"||i.manual_category_available!==true)throw malformed();
+   const auto=i.manual_automatic_matches;
+   if(auto!==undefined&&(!Array.isArray(auto)||auto.some(x=>!obj(x)||x.source_family==="manual_items")))throw malformed();
+   const automaticMatches=Array.isArray(auto)?displayRows({items:auto as Json[],reports:value.reports as Json[],global_revision:value.global_revision}).rows:[];
+   ids.add(i.provisional_id);
+   const drive=savedDrive(i.manual_path);if(drive)drives.add(drive);
+   rows.push({id:i.provisional_id,manualAdded:true,manualFile:i.manual_is_file,name:i.manual_name,path:i.manual_path.replaceAll("\\","/"),
+     drive,family:"人工补录",members:1,category:"unclassified",historical:false,manualCategory:i.manual_category,
+     categoryEditable:true,manualIgnored:i.manual_ignored===true,automaticMatches});
+   continue;
+  }
   if(obj(i)&&i.source_family==="bundle_collections"){
    const r=typeof i.last_report_digest==="string"?reports.get(i.last_report_digest):undefined;
    const e=i.bundle_evidence,p=obj(e)?e.proof:undefined;
@@ -353,7 +368,7 @@ function CandidateFacts({row,label,basis}:{row:DisplayRow;label:string;basis:str
  const file=evidence?.kind==="file"?evidence:undefined;
  const registration=evidence?.kind==="installation"?evidence:undefined;
  const pending=row.category==="unclassified";
- const status=pending?(row.historical?"待核（沿用上次保存的观察）":"待核（最近一次保存的观察）"):
+ const status=row.manualAdded?"人工添加（对象位置已核对，类型和运行未自动验证）":pending?(row.historical?"待核（沿用上次保存的观察）":"待核（最近一次保存的观察）"):
    row.historical?"含上次保存的核对证据":"已核对（最近一次保存的观察）";
  const detailBasis=file?.basis??(registration?"安装登记与保存的目录位置已核对；运行未验证。":
    pending&&!row.archiveBasis&&!row.projectBasis?"现有名称线索不足以核实类别。":basis);
@@ -364,9 +379,18 @@ function CandidateFacts({row,label,basis}:{row:DisplayRow;label:string;basis:str
   ["版本",registration?registration.version+"（安装登记声明）":"未知"],["大小",size],
   ["用途","未知"],["归属","未知"],["核对状态",status],
  ];
+ if(row.manualAdded){
+  facts.push(["来源",row.manualFile?"人工添加 · 本机文件":"人工添加 · 本机目录"],["自动核实","人工记录不代表格式、版本、用途或启动能力已验证。"]);
+  for(const [index,auto] of (row.automaticMatches??[]).entries()){
+   const lead=auto.archiveBasis??auto.projectBasis??auto.installedBasis??auto.family;
+   facts.push(["后来自动识别 "+(index+1),categoryLabel(auto.category)+" · "+auto.path],
+    ["后来识别证据 "+(index+1),lead+(auto.mainEntry?" · 入口线索 "+auto.mainEntry+"（未执行）":"")+(auto.componentReason?" · "+auto.componentReason:"")]);
+  }
+ }
  if(row.manualIgnored)facts.push(["显示状态","已忽略（仅从普通项目库隐藏，可恢复；文件和识别证据未删除）"]);
  if(row.manualCategory){
-  facts.push(["原自动分类",categoryLabel(row.category)],["人工分类说明","仅由用户指定类别，不代表其结构、归属或运行已验证。"]);
+  if(!row.manualAdded)facts.push(["原自动分类",categoryLabel(row.category)]);
+  facts.push(["人工分类说明","仅由用户指定类别，不代表其结构、归属或运行已验证。"]);
  }
  if(row.automaticEffective)facts.push(["当前自动分类",categoryLabel(row.automaticEffective)]);
  if(row.additionalCollection)facts.push(["新增自动核对",categoryLabel(row.additionalCollection.category)+"（同一物理目录）"],
@@ -482,11 +506,77 @@ function CandidateVisibility({row,revision,onSaved}:{row:DisplayRow;revision:num
  </div>;
 }
 
-export function UnclassifiedLibrary({ready,visible,category="unclassified"}:{ready:boolean;visible:boolean;category?:Category}){
+function AddMissingItem({ready,onLocate,onAdded}:{ready:boolean;onLocate:(id:string)=>void;onAdded:(id:string,category:ManualCategory)=>void}){
+ const [open,setOpen]=useState(false),[busy,setBusy]=useState(false),[plan,setPlan]=useState<{path:string;revision:number;file:boolean}|null>(null);
+ const [name,setName]=useState(""),[category,setCategory]=useState<ManualCategory>("unclassified");
+ const [notice,setNotice]=useState(""),[existing,setExisting]=useState<{id:string;path:string;ignored:boolean}|null>(null);
+ const token=useRef<string|null>(null),running=useRef(false);
+ function showDuplicate(value:Record<string,unknown>){
+  if(value.status==="existing"&&digest(value.existing_id)&&typeof value.existing_path==="string"){
+   setExisting({id:value.existing_id,path:value.existing_path,ignored:value.existing_ignored===true});
+   setNotice(value.existing_ignored===true?"此对象已经在项目库的“已忽略”中，不会重复添加；可查看原记录并恢复。":"此物理对象已经存在，不会重复添加。");
+  }else if(value.status==="ambiguous"||value.status==="uncertain"){
+   setNotice("已有同物或同位置的候选，尚不能可靠判断是否相同。请先核对现有记录或更新盘点，不重复添加。");
+  }else throw malformed();
+ }
+ async function pick(kind:"file"|"directory"){
+  if(running.current)return;
+  running.current=true;setBusy(true);setNotice("");setExisting(null);setPlan(null);token.current=null;
+  try{
+   const value=await invoke<Json>("choose_manual_item",{kind});
+   if(!obj(value))throw malformed();
+   if(value.status==="canceled"){setNotice("已取消选择，未添加任何记录。");return}
+   if(value.status!=="ready"){showDuplicate(value);return}
+   if(!digest(value.selection_token)||typeof value.path!=="string"||typeof value.default_name!=="string"||
+      !count(value.expected_revision)||typeof value.is_file!=="boolean")throw malformed();
+   token.current=value.selection_token;setPlan({path:value.path,revision:value.expected_revision,file:value.is_file});
+   setName(value.default_name.slice(0,120));setCategory("unclassified");
+  }catch(e){setNotice(message(e))}
+  finally{running.current=false;setBusy(false)}
+ }
+ async function cancel(){
+  if(running.current)return;
+  running.current=true;setBusy(true);
+  try{if(token.current)await rpc("scope.simple_cancel_manual_add",{selection_token:token.current})}
+  catch(e){setNotice(message(e));return}
+  finally{running.current=false;setBusy(false)}
+  token.current=null;setPlan(null);setExisting(null);setNotice("");setOpen(false);
+ }
+ async function save(){
+  if(!token.current||!plan||!name.trim()||name.trim().length>120||running.current)return;
+  running.current=true;setBusy(true);setNotice("");
+  try{
+   const value=await rpc("scope.simple_add_manual",{selection_token:token.current,display_name:name.trim(),category,expected_revision:plan.revision,confirm:true});
+   if(!obj(value))throw malformed();
+   token.current=null;setPlan(null);
+   if(value.status!=="added"){showDuplicate(value);return}
+   if(!digest(value.candidate_id)||value.category!==category||!count(value.global_revision))throw malformed();
+   setOpen(false);onAdded(value.candidate_id,category);
+  }catch(e){token.current=null;setPlan(null);setNotice(message(e)+" 请重新选择对象。")}
+  finally{running.current=false;setBusy(false)}
+ }
+ if(!open)return <button type="button" disabled={!ready} onClick={()=>setOpen(true)}>手动添加漏识</button>;
+ return <section className="card" aria-label="手动添加漏识向导">
+  <h3>手动添加漏识</h3>
+  <p>选择已有本机文件或目录，只登记位置和类别；不扫描内容、不执行、不复制移动或删除。</p>
+  {!plan&&<div className="actions"><button type="button" disabled={busy} onClick={()=>void pick("file")}>选择文件</button>
+   <button type="button" disabled={busy} onClick={()=>void pick("directory")}>选择目录</button></div>}
+  {plan&&<><p>{plan.file?"文件":"目录"}：{plan.path}</p><div className="actions">
+   <label>显示名称<input value={name} maxLength={120} onChange={e=>setName(e.target.value)} disabled={busy}/></label>
+   <label>类别<select value={category} disabled={busy} onChange={e=>{if(isManualCategory(e.target.value))setCategory(e.target.value)}}>{Object.entries(manualLabels).map(([k,label])=><option key={k} value={k}>{label}</option>)}</select></label>
+   <button type="button" disabled={busy||!name.trim()} onClick={()=>void save()}>确认添加</button></div></>}
+  {notice&&<p role="status">{notice}</p>}
+  {existing&&<div><p>已有位置：{existing.path}</p><button type="button" disabled={busy} onClick={()=>{setOpen(false);onLocate(existing.id)}}>查看已有条目</button></div>}
+  <button type="button" disabled={busy} onClick={()=>void cancel()}>取消添加</button>
+ </section>;
+}
+
+export function UnclassifiedLibrary({ready,visible,category="unclassified",onCategoryChange}:{ready:boolean;visible:boolean;category?:Category;onCategoryChange?:(category:Category)=>void}){
  const [{rows,drives,revision},setListing]=useState<LibraryListing>({rows:[],drives:[],revision:0});
  const [drive,setDrive]=useState("");
  const [status,setStatus]=useState(""),[loading,setLoading]=useState(false),[refresh,setRefresh]=useState(0);
  const [selectedId,setSelectedId]=useState<string|null>(null);
+ const [locate,setLocate]=useState<{id:string;category:Category}|null>(null);
  const [navigation,setNavigation]=useState<{id:string;category:Category;inDetail:boolean}|null>(null);
  const detailHeading=useRef<HTMLHeadingElement>(null),selectedButton=useRef<HTMLButtonElement>(null);
  const tableWrap=useRef<HTMLDivElement>(null);
@@ -511,9 +601,10 @@ export function UnclassifiedLibrary({ready,visible,category="unclassified"}:{rea
  const totals=rows.reduce((counts,row)=>{if(row.manualIgnored===true)return counts; const key=effective(row);counts[key]=(counts[key]??0)+1;return counts;},{} as Partial<Record<Category,number>>);
  const tally=rows.length?("已保存 "+(rows.length-hiddenCount)+" 组可见候选，其中 "+(["project","independent","installed","component","archive","model","resource","bundle","unclassified"] as const)
     .map(key=>(key==="project"?manualLabels.project:categoryLabel(key))+" "+(totals[key]??0)+" "+(key==="archive"||key==="model"?"个":"组")).join("，")+"；已忽略 "+hiddenCount+" 组"):status;
- const rowLabel=(row:DisplayRow)=>row.manualCategory?manualLabels[row.manualCategory]+"（人工）":
+ const rowLabel=(row:DisplayRow)=>row.manualAdded?manualLabels[row.manualCategory??"unclassified"]+"（人工添加）":row.manualCategory?manualLabels[row.manualCategory]+"（人工）":
     row.category==="independent"?"独立软件 · 已安装":categoryLabel(effective(row));
  const rowBasis=(r:DisplayRow)=>{
+  if(r.manualAdded)return "人工添加（未自动核实）"+((r.automaticMatches?.length??0)>0?" · 已保留后来自动识别证据":"");
   const basis=r.archiveBasis??r.projectBasis;
   if(r.automaticEffective&&r.additionalCollection)
    return "同一目录的当前自动集合证据："+categoryLabel(r.automaticEffective)+" · 原线索："+(basis??r.family);
@@ -527,9 +618,9 @@ export function UnclassifiedLibrary({ready,visible,category="unclassified"}:{rea
  const searchBasis=ignoredView||archive||installed||component||category==="unclassified";
  const query=search.trim().toLowerCase();
  const pathQuery=query.replaceAll("\\","/");
- const shown=rows.filter(r=>(ignoredView?r.manualIgnored===true:r.manualIgnored!==true&&(installed?(r.category==="installed"||r.category==="independent"):component?r.category==="component":effective(r)===category))&&(!drive||r.drive===drive)&&(!query||
+ const shown=rows.filter(r=>(ignoredView?r.manualIgnored===true:r.manualIgnored!==true&&(installed?(r.category==="installed"||r.category==="independent"||r.automaticMatches?.some(a=>a.category==="installed"||a.category==="independent")):component?(r.category==="component"||r.automaticMatches?.some(a=>a.category==="component")):effective(r)===category))&&(!drive||r.drive===drive)&&(!query||
     [r.path,...(r.aliasPaths??[])].some(path=>path.toLowerCase().replaceAll("\\","/").includes(pathQuery))||
-    [r.name,r.modelFormat,r.family,r.mainEntry,r.installedBasis,r.projectLanguage,r.projectEntry,r.projectBasis].some(text=>text?.toLowerCase().includes(query))||
+    [r.name,r.modelFormat,r.family,r.mainEntry,r.installedBasis,r.projectLanguage,r.projectEntry,r.projectBasis,...(r.automaticMatches??[]).map(a=>a.name)].some(text=>text?.toLowerCase().includes(query))||
     searchBasis&&rowBasis(r).toLowerCase().includes(query)));
  const current=ready&&visible&&navigation?.category===category?navigation:null;
  const target=shown.find(row=>row.id===current?.id);
@@ -542,6 +633,19 @@ export function UnclassifiedLibrary({ready,visible,category="unclassified"}:{rea
   if(current&&!target&&!detail)setNavigation(null);
   if(selectedId&&!selectionVisible)setSelectedId(null);
  },[loading,current,target,detail,selectedId,selectionVisible]);
+ useEffect(()=>{
+  if(!locate||loading||category!==locate.category)return;
+  if(rows.some(r=>r.id===locate.id)){
+   setSelectedId(locate.id);setNavigation({id:locate.id,category,inDetail:true});setLocate(null);
+  }
+ },[locate,loading,category,rows]);
+ function locateItem(id:string,cat?:Category){
+  const row=rows.find(r=>r.id===id);
+  const target=cat??(row?.manualIgnored?"ignored":row?effective(row):"unclassified");
+  setDrive("");setSearches(prior=>({...prior,[target]:""}));setLocate({id,category:target});
+  if(target!==category)onCategoryChange?.(target);
+  setRefresh(x=>x+1);
+ }
  useLayoutEffect(()=>{
   if(detailId){
    window.scrollTo(0,0);
@@ -578,6 +682,7 @@ export function UnclassifiedLibrary({ready,visible,category="unclassified"}:{rea
     rows:current.rows.map(row=>row.id===detail.id?{...row,manualIgnored:value}:row)})}/>
    <CandidateFacts row={detail} label={rowLabel(detail)} basis={rowBasis(detail)}/>
   </section>:<section className="card simple-library" aria-label={label+"项目库"}><header><div><h2>{label}</h2><p>{ignoredView?"已忽略对象仅从普通项目库隐藏；原类别、识别证据及文件仍保留。可查看详情并恢复显示。":project?"包含自动核对及人工归入的开发项目。自动识别可依据 Python、Rust Cargo、Node 清单及源码文件元数据；人工分类不代表结构、归属、运行或活跃状态已验证。":independent?"包含自动核对及人工归入的独立软件。自动核对可依据安装登记与主入口；人工分类不代表入口或运行已验证。":installed?"目录与安装注册位置已核对，含已核主入口的独立软件；同一候选不重复计数，配套组件另列。没有匹配不代表未安装。":component?"依据已核对的安装登记与明确的产品角色规则归入配套组件。未确认它专属于哪个软件，也不代表可独立启动。":archive?"包含自动核对及人工归入的安装包及归档。自动核对可依据 ZIP/MSI 容器结构；人工分类不代表格式、载荷或可安装性已验证。":model?"包含自动核对及人工归入的 AI 模型。自动核对可依据 GGUF 或 Safetensors 结构；人工分类不代表格式、权重、用途或运行已验证。":resource?"包含自动核对及人工归入的资料与资源。自动核对可依据 Obsidian 配置与笔记结构；人工分类不代表结构已验证，不读取笔记正文。":bundle?"包含自动核对及人工归入的整合包。自动核对可依据启动引用、运行组件、应用及资源结构；人工分类不代表结构、运行或权重已验证。":"包含尚缺可靠类别证据或人工归入未分类的对象，不把名称线索或人工决定冒充已验证资产。"}</p></div><button type="button" disabled={!ready||loading} onClick={()=>setRefresh(x=>x+1)}>刷新{label}</button></header>
+  <AddMissingItem ready={ready&&!loading} onLocate={id=>locateItem(id)} onAdded={(id,cat)=>locateItem(id,cat)}/>
   <p role="status">{ready?tally:"先在首页开始盘点，创建本地项目库。"}</p>
   <div className="actions">
    <label className="simple-drive-filter">盘符

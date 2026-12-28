@@ -25,6 +25,8 @@ pub fn is_simple_request(raw: &Value) -> bool {
                 | "scope.simple_open_location"
                 | "scope.simple_change_category"
                 | "scope.simple_set_ignored"
+                | "scope.simple_add_manual"
+                | "scope.simple_cancel_manual_add"
         )
     )
 }
@@ -54,6 +56,38 @@ fn visibility_change(params:&Value)->Option<(&str,bool,i64)>{
     let ignored=params.get("ignored")?.as_bool()?;
     let revision=params.get("expected_revision")?.as_i64().filter(|r|*r>0)?;
     Some((id,ignored,revision))
+}
+
+fn manual_add_params(params:&Value)->Option<(&str,&str,&str,i64)>{
+    let p=params.as_object().filter(|values|values.len()==5)?;
+    let token=valid_candidate_id(p.get("selection_token")?)?;
+    let name=p.get("display_name")?.as_str().filter(|name|!name.is_empty()&&name.trim()==*name&&name.chars().count()<=120&&!name.chars().any(char::is_control))?;
+    let category=p.get("category")?.as_str().filter(|v|QualificationCatalog::valid_manual_category(v))?;
+    let rev=p.get("expected_revision")?.as_i64().filter(|v|*v>0)?;
+    if p.get("confirm")?.as_bool()!=Some(true){return None}
+    Some((token,name,category,rev))
+}
+fn cancel_manual_params(params:&Value)->Option<&str>{
+    let p=params.as_object().filter(|v|v.len()==1)?;
+    valid_candidate_id(p.get("selection_token")?)
+}
+#[cfg(test)]
+#[test]
+fn manual_add_rejects_path_unconfirmed_and_bad_parameters(){
+    let temporary=tempfile::tempdir().unwrap();
+    let missing=temporary.path().join("catalog");
+    let host=SimpleInventory::new(missing.clone(),true);
+    let token="a".repeat(64);
+    for params in [
+        json!({"selection_token":token,"display_name":"x","category":"resource","expected_revision":1,"confirm":false}),
+        json!({"selection_token":token,"display_name":"x","category":"resource","expected_revision":1,"confirm":true,"path":"D:/arbitrary"}),
+        json!({"selection_token":"bad","display_name":"x","category":"resource","expected_revision":1,"confirm":true}),
+        json!({"selection_token":token,"display_name":"","category":"resource","expected_revision":1,"confirm":true}),
+        json!({"selection_token":token,"display_name":"x","category":"component","expected_revision":1,"confirm":true}),
+    ]{
+        let request=json!({"jsonrpc":"2.0","id":1,"method":"scope.simple_add_manual","params":params});
+        assert!(is_simple_request(&request));assert_eq!(host.dispatch(request)["error"]["code"],-32602);assert!(!missing.exists());
+    }
 }
 
 #[cfg(test)]
@@ -152,10 +186,13 @@ fn saved_name_only_candidate_does_not_open_or_write_a_real_catalog() {
     assert_eq!(fs::read(source.join("app/package.json")).unwrap(), b"name only");
 }
 
+struct ManualSelection{token:String,path:String,file:bool,revision:i64}
+
 pub struct SimpleInventory {
     data: PathBuf,
     own_missing: bool,
     bound: Mutex<Option<QualificationProjects>>,
+    manual_selection: Mutex<Option<ManualSelection>>,
 }
 
 impl SimpleInventory {
@@ -164,6 +201,7 @@ impl SimpleInventory {
             data,
             own_missing,
             bound: Mutex::new(None),
+            manual_selection: Mutex::new(None),
         }
     }
 
@@ -180,6 +218,27 @@ impl SimpleInventory {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound && self.own_missing => Ok(true),
             Err(_) => Err("自定义台账不可用；没有创建新库。"),
         }
+    }
+
+    /// The native picker is the only producer of a selected path. This
+    /// preview is read-only and keeps just one process-local pending selection.
+    pub fn discard_manual_selection(&self)->Result<(),String>{
+        *self.manual_selection.lock().map_err(|_|"补录选择状态不可用")?=None;Ok(())
+    }
+    pub fn preview_manual_selected(&self,path:&str,file:bool)->Result<Value,String>{
+        let mut bound=self.bound.try_lock().map_err(|_|"已有盘点正在进行，请稍候。")?;
+        if bound.is_none(){
+            let catalog=QualificationCatalog::open(&self.data).map_err(|e|e.message)?;
+            *bound=Some(QualificationProjects::with_classified_catalog(catalog));
+        }
+        let preview=bound.as_ref().expect("bound").preview_normal_manual_item(path,file).map_err(|e|e.message)?;
+        let mut pending=self.manual_selection.lock().map_err(|_|"补录选择状态不可用")?;
+        *pending=None;
+        if preview["status"]=="ready"{
+            *pending=Some(ManualSelection{token:preview["selection_token"].as_str().ok_or("选择凭证无效")?.to_owned(),
+               path:preview["path"].as_str().ok_or("位置无效")?.to_owned(),file,revision:preview["expected_revision"].as_i64().ok_or("修订无效")?});
+        }
+        Ok(preview)
     }
 
     pub fn dispatch(&self, raw: Value) -> Value {
@@ -205,13 +264,17 @@ impl SimpleInventory {
             "scope.simple_open_location" if explicit && candidate_id(&req.params).is_some() => req.method.as_str(),
             "scope.simple_change_category" if explicit && category_change(&req.params).is_some() => req.method.as_str(),
             "scope.simple_set_ignored" if explicit && visibility_change(&req.params).is_some() => req.method.as_str(),
+            "scope.simple_add_manual" if explicit && manual_add_params(&req.params).is_some()=>req.method.as_str(),
+            "scope.simple_cancel_manual_add" if explicit && cancel_manual_params(&req.params).is_some()=>req.method.as_str(),
             "scope.simple_status"
             | "scope.simple_begin"
             | "scope.simple_import"
             | "scope.simple_list"
             | "scope.simple_open_location"
             | "scope.simple_change_category"
-            | "scope.simple_set_ignored" => {
+            | "scope.simple_set_ignored"
+            | "scope.simple_add_manual"
+            | "scope.simple_cancel_manual_add" => {
                 return fault(req.id, -32602, "ERR_VALIDATION", "简易盘点参数无效。")
             }
             _ => return fault(req.id, -32601, "ERR_VALIDATION", "未知简易盘点方法。"),
@@ -264,6 +327,24 @@ impl SimpleInventory {
                 Ok(value)=>json!({"jsonrpc":"2.0","id":req.id,"result":value}),
                 Err(e)=>fault(req.id,rpc_code(e.code),e.code,&e.message),
             };
+        }
+        if method=="scope.simple_cancel_manual_add"{
+            let token=cancel_manual_params(&req.params).expect("validated");
+            let Ok(mut pending)=self.manual_selection.lock()else{return fault(req.id,-32603,"ERR_INTERNAL","补录状态不可用")};
+            if pending.as_ref().is_some_and(|p|p.token==token){*pending=None}
+            return json!({"jsonrpc":"2.0","id":req.id,"result":{"canceled":true}})
+        }
+        if method=="scope.simple_add_manual"{
+            let (token,name,category,revision)=manual_add_params(&req.params).expect("validated");
+            let Ok(mut pending)=self.manual_selection.lock()else{return fault(req.id,-32603,"ERR_INTERNAL","补录状态不可用")};
+            if !pending.as_ref().is_some_and(|p|p.token==token&&p.revision==revision){
+                return fault(req.id,-32000,"ERR_STALE_REVISION","请重新使用系统窗口选择对象。")
+            }
+            let chosen=pending.take().expect("matched");drop(pending);
+            return match bound.as_ref().expect("bound above").add_normal_manual_item(&chosen.path,chosen.file,token,name,category,revision){
+                Ok(value)=>json!({"jsonrpc":"2.0","id":req.id,"result":value}),
+                Err(e)=>fault(req.id,rpc_code(e.code),e.code,&e.message),
+            }
         }
         let shared_method = match method {
             "scope.simple_begin" => "scope.begin_classified_volumes",

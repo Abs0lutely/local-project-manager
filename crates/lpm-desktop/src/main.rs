@@ -166,6 +166,28 @@ async fn choose_scan_root(app:tauri::AppHandle,depth:u8)->Result<Value,String>{
     #[cfg(not(windows))] {let _=(app,depth);Err("当前平台只能从已登记目录中选择；可使用 CLI root add 登记。".into())}
 }
 
+#[tauri::command]
+async fn choose_manual_item(app:tauri::AppHandle,kind:String)->Result<Value,String>{
+    #[cfg(windows)]{
+       let file=match kind.as_str(){"file"=>true,"directory"=>false,_=>return Err("请选择文件或目录。".into())};
+       let ctx=app.state::<DesktopContext>();
+       if !matches!(ctx.claim(),Ok(Claim::Active)){return Err("请先打开普通项目库。".into())}
+       if lpm_core::invoke(&ctx.data_dir,"system.health",json!({})).is_err(){return Err("台账尚未准备好。".into())}
+       let inventory=ctx.simple_inventory.clone();
+       let owner=app.get_webview_window("main").ok_or("主窗口不可用")?.hwnd().map_err(|_|"主窗口不可用")?.0 as usize;
+       static BUSY:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
+       if BUSY.swap(true,std::sync::atomic::Ordering::AcqRel){return Err("请选择当前对象或取消。".into())}
+       return tokio::task::spawn_blocking(move||{
+          struct Busy;impl Drop for Busy{fn drop(&mut self){BUSY.store(false,std::sync::atomic::Ordering::Release);}}
+          let _busy=Busy;
+          inventory.discard_manual_selection()?;
+          let Some(path)=lpm_os_win::folder_picker::pick_manual_item(owner,file).map_err(str::to_owned)? else{return Ok(json!({"status":"canceled"}))};
+          inventory.preview_manual_selected(path.to_str().ok_or("位置无法表示")?,file)
+       }).await.map_err(|_|"文件选择任务异常终止")?;
+    }
+    #[cfg(not(windows))]{let _=(app,kind);Err("当前平台不支持本机文件选择。".into())}
+}
+
 #[cfg(windows)]
 fn wake_window(app:&tauri::AppHandle) {
     let handle=app.clone();
@@ -297,7 +319,7 @@ fn main() {
             });
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![rpc,navigation_status,choose_scan_root,choose_backup_parent])
+        .invoke_handler(tauri::generate_handler![rpc,navigation_status,choose_scan_root,choose_backup_parent,choose_manual_item])
         .run(tauri::generate_context!());
     if let Err(err)=result {
         #[cfg(windows)]

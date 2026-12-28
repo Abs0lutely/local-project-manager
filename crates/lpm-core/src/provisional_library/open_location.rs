@@ -10,12 +10,12 @@ use serde_json::{json, Value};
 
 #[derive(Debug)]
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
-struct Location {
-    root: String,
-    path: String,
-    root_id: Identity,
-    target_id: Identity,
-    file: bool,
+pub(super) struct Location {
+    pub(super) root: String,
+    pub(super) path: String,
+    pub(super) root_id: Identity,
+    pub(super) target_id: Identity,
+    pub(super) file: bool,
 }
 
 fn unavailable() -> CoreError {
@@ -267,6 +267,12 @@ impl QualificationCatalog {
         let transaction = connection.transaction()?;
         let listing = list_snapshot(&transaction, true)?;
         let row = unique(&listing["items"], "provisional_id", id)?;
+        if row["source_family"]=="manual_items"{
+            let location=super::manual_items::resolve_location(row,id)?;
+            transaction.commit()?;
+            migration::verify_path(&self.data,&self.guard)?;
+            return browse(location);
+        }
         let key = row["last_report_digest"]
             .as_str()
             .filter(|key| stable_id(key))

@@ -35,7 +35,7 @@ fn canonical_instance(instance: &str) -> Option<String> {
     open_location::saved_instance(instance).ok()
 }
 
-fn physical_key(row: &Value, report: &Value) -> Option<Value> {
+pub(super) fn physical_key(row: &Value, report: &Value) -> Option<Value> {
     let root = &row["root_identity"];
     let volume = root["volume_id"].as_str().filter(|s| !s.is_empty())?;
     let root_file = root["file_id"].as_str().filter(|s| !s.is_empty())?;
@@ -249,6 +249,12 @@ impl QualificationCatalog {
         }
         let listing = list_snapshot(&tx, true)?;
         let row = open_location::unique(&listing["items"], "provisional_id", id)?;
+        if row["source_family"]=="manual_items" {
+            let result=super::manual_items::edit(&tx,id,"category",category,revision)?;
+            migration::verify_path(&self.data,&self.guard)?;
+            tx.commit()?;
+            return Ok(result);
+        }
         let report = row["last_report_digest"]
             .as_str()
             .ok_or_else(unsupported_identity)?;

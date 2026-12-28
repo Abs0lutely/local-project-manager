@@ -3,7 +3,7 @@ use super::*;
 use rusqlite::{backup::{Backup,StepResult},ErrorCode};
 use std::{io::Write,path::PathBuf,time::Instant};
 
-pub(super) const CURRENT:i64=13;
+pub(super) const CURRENT:i64=14;
 pub(super) const DDL2:&str=include_str!("../../../migrations/002.sql");
 pub(super) const DDL3:&str=include_str!("../../../migrations/003.sql");
 pub(super) const DDL4:&str=include_str!("../../../migrations/004.sql");
@@ -16,6 +16,7 @@ pub(super) const DDL10:&str=include_str!("../../../migrations/010.sql");
 pub(super) const DDL11:&str=include_str!("../../../migrations/011.sql");
 pub(super) const DDL12:&str=include_str!("../../../migrations/012.sql");
 pub(super) const DDL13:&str=include_str!("../../../migrations/013.sql");
+pub(super) const DDL14:&str=include_str!("../../../migrations/014.sql");
 
 fn db_error(e:rusqlite::Error)->CoreError{
     match e.sqlite_error_code(){
@@ -38,7 +39,7 @@ pub(super) fn validate_header(c:&Connection)->R<i64>{
     let mut q=c.prepare("SELECT version,name,applied_at FROM schema_migrations ORDER BY version").map_err(db_error)?;
     let rows=q.query_map([],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?)))
         .map_err(db_error)?.collect::<rusqlite::Result<Vec<_>>>().map_err(db_error)?;
-    let expected=vec![(1,"initial"),(2,"active_asset_search_index"),(3,"physical_resource_identity"),(4,"archive_package_health"),(5,"deployment_size_observations"),(6,"entry_runtime_intent"),(7,"user_output_backup_token"),(8,"asset_merge_token"),(9,"deployment_split_token"),(10,"provisional_shallow_library"),(11,"provisional_shallow_file_candidates"),(12,"provisional_category_decisions"),(13,"provisional_visibility_decisions")].into_iter().take(v as usize).collect::<Vec<_>>();
+    let expected=vec![(1,"initial"),(2,"active_asset_search_index"),(3,"physical_resource_identity"),(4,"archive_package_health"),(5,"deployment_size_observations"),(6,"entry_runtime_intent"),(7,"user_output_backup_token"),(8,"asset_merge_token"),(9,"deployment_split_token"),(10,"provisional_shallow_library"),(11,"provisional_shallow_file_candidates"),(12,"provisional_category_decisions"),(13,"provisional_visibility_decisions"),(14,"provisional_manual_items")].into_iter().take(v as usize).collect::<Vec<_>>();
     if rows.len()!=expected.len() || rows.iter().zip(expected).any(|(a,b)|a.0!=b.0||a.1!=b.1||a.2.trim().is_empty()){
         return Err(schema_error("迁移版本日志与库版本不一致；不会补写。"));
     }
@@ -53,21 +54,21 @@ pub(super) fn validate_header(c:&Connection)->R<i64>{
         for table in ["resource_file_identities","resource_file_aliases"] {
             let expected=comparison.iter().find(|r|r.0=="table"&&r.1==table).ok_or_else(||schema_error("缺少资源迁移定义"))?;
             let found:Option<String>=c.query_row("SELECT sql FROM sqlite_schema WHERE type='table' AND name=?",[table],|r|r.get(0)).optional().map_err(db_error)?;
-            if found.as_ref()!=Some(&expected.3){return Err(schema_error("资源身份表缺失或不符；不会修补受损库。"))}
+            if !known_ddl(found.as_deref(),&expected.3){return Err(schema_error("资源身份表缺失或不符；不会修补受损库。"))}
         }
     }
     if v>=4 {
         let comparison=expected_schema(4)?;
         let expected=comparison.iter().find(|r|r.0=="table"&&r.1=="archive_package_details").ok_or_else(||schema_error("缺少归档迁移定义"))?;
         let found:Option<String>=c.query_row("SELECT sql FROM sqlite_schema WHERE type='table' AND name='archive_package_details'",[],|r|r.get(0)).optional().map_err(db_error)?;
-        if found.as_ref()!=Some(&expected.3){return Err(schema_error("归档状态表缺失或不符；不会修补受损库。"))}
+        if !known_ddl(found.as_deref(),&expected.3){return Err(schema_error("归档状态表缺失或不符；不会修补受损库。"))}
     }
     if v>=5{
         let comparison=expected_schema(5)?;
         for table in ["deployment_size_observations","deployment_size_members"]{
           let expected=comparison.iter().find(|r|r.0=="table"&&r.1==table).ok_or_else(||schema_error("缺少体积测量迁移定义"))?;
           let found:Option<String>=c.query_row("SELECT sql FROM sqlite_schema WHERE type='table' AND name=?",[table],|r|r.get(0)).optional().map_err(db_error)?;
-          if found.as_ref()!=Some(&expected.3){return Err(schema_error("体积测量表缺失或不符；不会修补受损库。"))}
+          if !known_ddl(found.as_deref(),&expected.3){return Err(schema_error("体积测量表缺失或不符；不会修补受损库。"))}
         }
     }
     if v>=6{
@@ -75,16 +76,16 @@ pub(super) fn validate_header(c:&Connection)->R<i64>{
         for name in ["entry_runtime_intent","retain_runtime_binding_before_fk_null","retain_runtime_binding_on_insert","retain_runtime_binding_on_assign"] {
             let expected=comparison.iter().find(|r|r.1==name).ok_or_else(||schema_error("缺少运行绑定定义"))?;
             let found:Option<String>=c.query_row("SELECT sql FROM sqlite_schema WHERE name=?",[name],|r|r.get(0)).optional().map_err(db_error)?;
-            if found.as_ref()!=Some(&expected.3){return Err(schema_error("运行绑定表或保护触发器不符；不会修补受损库。"))}
+            if !known_ddl(found.as_deref(),&expected.3){return Err(schema_error("运行绑定表或保护触发器不符；不会修补受损库。"))}
         }
     }
-    if v>=7{let expected=expected_schema(v)?.into_iter().find(|r|r.0=="table"&&r.1=="confirm_tokens").ok_or_else(||schema_error("缺少确认令牌定义"))?;let actual:Option<String>=c.query_row("SELECT sql FROM sqlite_schema WHERE name='confirm_tokens' AND type='table'",[],|r|r.get(0)).optional().map_err(db_error)?;if actual.as_ref()!=Some(&expected.3){return Err(schema_error("确认令牌结构不符；不修补"))}}
+    if v>=7{let expected=expected_schema(v)?.into_iter().find(|r|r.0=="table"&&r.1=="confirm_tokens").ok_or_else(||schema_error("缺少确认令牌定义"))?;let actual:Option<String>=c.query_row("SELECT sql FROM sqlite_schema WHERE name='confirm_tokens' AND type='table'",[],|r|r.get(0)).optional().map_err(db_error)?;if !known_ddl(actual.as_deref(),&expected.3){return Err(schema_error("确认令牌结构不符；不修补"))}}
     if v>=10 {
         let comparison=expected_schema(10)?;
         for name in ["provisional_shallow_reports","provisional_shallow_candidates","idx_provisional_shallow_reports_root"] {
             let expected=comparison.iter().find(|r|r.1==name).ok_or_else(||schema_error("缺少暂定库迁移定义"))?;
             let found:Option<String>=c.query_row("SELECT sql FROM sqlite_schema WHERE name=?",[name],|r|r.get(0)).optional().map_err(db_error)?;
-            if found.as_ref()!=Some(&expected.3){return Err(schema_error("暂定库结构缺失或不符；不会修补受损库。"))}
+            if !known_ddl(found.as_deref(),&expected.3){return Err(schema_error("暂定库结构缺失或不符；不会修补受损库。"))}
         }
     }
     if v>=11 {
@@ -92,14 +93,14 @@ pub(super) fn validate_header(c:&Connection)->R<i64>{
         let name="provisional_shallow_file_candidates";
         let expected=comparison.iter().find(|r|r.1==name).ok_or_else(||schema_error("缺少文件候选迁移定义"))?;
         let found:Option<String>=c.query_row("SELECT sql FROM sqlite_schema WHERE name=?",[name],|r|r.get(0)).optional().map_err(db_error)?;
-        if found.as_ref()!=Some(&expected.3){return Err(schema_error("文件候选结构缺失或不符；不会修补受损库。"))}
+        if !known_ddl(found.as_deref(),&expected.3){return Err(schema_error("文件候选结构缺失或不符；不会修补受损库。"))}
     }
     if v>=12 {
         let comparison=expected_schema(12)?;
         for name in ["provisional_category_decisions","idx_provisional_category_decisions_object"] {
             let expected=comparison.iter().find(|r|r.1==name).ok_or_else(||schema_error("缺少人工类别决定定义"))?;
             let found:Option<String>=c.query_row("SELECT sql FROM sqlite_schema WHERE name=?",[name],|r|r.get(0)).optional().map_err(db_error)?;
-            if found.as_ref()!=Some(&expected.3){return Err(schema_error("人工类别决定结构缺失或不符；不会修补受损库。"))}
+            if !known_ddl(found.as_deref(),&expected.3){return Err(schema_error("人工类别决定结构缺失或不符；不会修补受损库。"))}
         }
     }
     if v>=13 {
@@ -107,7 +108,15 @@ pub(super) fn validate_header(c:&Connection)->R<i64>{
         for name in ["provisional_visibility_decisions","idx_provisional_visibility_decisions_object"] {
             let expected=comparison.iter().find(|r|r.1==name).ok_or_else(||schema_error("缺少人工忽略决定定义"))?;
             let found:Option<String>=c.query_row("SELECT sql FROM sqlite_schema WHERE name=?",[name],|r|r.get(0)).optional().map_err(db_error)?;
-            if found.as_ref()!=Some(&expected.3){return Err(schema_error("人工忽略决定结构缺失或不符；不会修补受损库。"))}
+            if !known_ddl(found.as_deref(),&expected.3){return Err(schema_error("人工忽略决定结构缺失或不符；不会修补受损库。"))}
+        }
+    }
+    if v>=14 {
+        let comparison=expected_schema(14)?;
+        for name in ["provisional_manual_items","provisional_manual_item_decisions","idx_provisional_manual_item_decisions_object"] {
+            let expected=comparison.iter().find(|r|r.1==name).ok_or_else(||schema_error("缺少人工补录对象定义"))?;
+            let found:Option<String>=c.query_row("SELECT sql FROM sqlite_schema WHERE name=?",[name],|r|r.get(0)).optional().map_err(db_error)?;
+            if !known_ddl(found.as_deref(),&expected.3){return Err(schema_error("人工补录对象结构缺失或不符；不会修补受损库。"))}
         }
     }
     revision(c)?;
@@ -126,6 +135,15 @@ fn verify_integrity(c:&Connection)->R<()>{
     Ok(())
 }
 type Schema=Vec<(String,String,String,String)>;
+// Git checkouts on Windows may introduce CRLF into the exact same release
+// scripts. Accept only this line-ending representation difference when
+// comparing against the known DDL, never arbitrary whitespace or SQL edits.
+fn known_ddl(actual:Option<&str>,expected:&str)->bool{
+    actual.is_some_and(|sql|sql==expected||sql.replace("\r\n","\n")==expected.replace("\r\n","\n"))
+}
+fn known_schema(actual:&Schema,expected:&Schema)->bool{
+    actual.len()==expected.len()&&actual.iter().zip(expected).all(|(a,e)|a.0==e.0&&a.1==e.1&&a.2==e.2&&known_ddl(Some(&a.3),&e.3))
+}
 fn schema(c:&Connection)->R<Schema>{
     let mut q=c.prepare("SELECT type,name,tbl_name,coalesce(sql,'') FROM sqlite_schema ORDER BY type,name").map_err(db_error)?;
     let out=q.query_map([],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).map_err(db_error)?
@@ -148,6 +166,7 @@ fn expected_schema_with_picker(v:i64,picker:bool)->R<Schema>{
     if v>=11{c.execute_batch(DDL11).map_err(db_error)?}
     if v>=12{c.execute_batch(DDL12).map_err(db_error)?}
     if v>=13{c.execute_batch(DDL13).map_err(db_error)?}
+    if v>=14{c.execute_batch(DDL14).map_err(db_error)?}
     if picker{pandian_m1_scopes::install_schema(&mut c).map_err(|_|schema_error("扫描范围辅助表定义无法核验"))?;}
     schema(&c)
 }
@@ -289,7 +308,7 @@ fn migrate_bound_impl(dir:&Path,bound:Option<&StartupMigrationPlan>,after_ddl:im
     // arbitrary extra schema. Partial/modified tables still fail exact equality.
     let picker=source_schema.iter().any(|r|r.0=="table"&&["scope_picker_meta","scope_picker_root"].contains(&r.1.as_str()));
     let expected=expected_schema_with_picker(v,picker)?;
-    if source_schema!=expected{return Err(schema_error("台账原版结构与已知发行版不符；拒绝迁移。"))}
+    if !known_schema(&source_schema,&expected){return Err(schema_error("台账原版结构与已知发行版不符；拒绝迁移。"))}
     verify_path(dir,&guard)?;
     let id=fresh_id()?;
     // BEGIN IMMEDIATE reserves the writer; this separate read transaction
@@ -297,10 +316,10 @@ fn migrate_bound_impl(dir:&Path,bound:Option<&StartupMigrationPlan>,after_ddl:im
     let source=raw_connection(dir,false).map_err(|e|attempted(e,&id))?;
     source.execute_batch("BEGIN").map_err(|e|attempted(db_error(e),&id))?;
     let out=(||->R<Value>{
-        if validate_header(&source)?!=v||revision(&source)?!=old_revision||schema(&source)?!=expected{
+        if validate_header(&source)?!=v||revision(&source)?!=old_revision||schema(&source)?!=source_schema{
             return Err(schema_error("迁移前读取视图和写锁源不一致。"))
         }
-        let snapshot=backup(dir,&source,v,old_revision,&expected,&id)?;
+        let snapshot=backup(dir,&source,v,old_revision,&source_schema,&id)?;
         drop(source); // finish reader before upgrading, including rollback-journal catalogs
         verify_path(dir,&guard)?;
         if v==1{tx.execute_batch(DDL2).map_err(db_error)?;}
@@ -314,7 +333,8 @@ fn migrate_bound_impl(dir:&Path,bound:Option<&StartupMigrationPlan>,after_ddl:im
         if v<10{tx.execute_batch(DDL10).map_err(db_error)?;}
         if v<11{tx.execute_batch(DDL11).map_err(db_error)?;}
         if v<12{tx.execute_batch(DDL12).map_err(db_error)?;}
-        tx.execute_batch(DDL13).map_err(db_error)?;
+        if v<13{tx.execute_batch(DDL13).map_err(db_error)?;}
+        tx.execute_batch(DDL14).map_err(db_error)?;
         after_ddl(&tx)?;
         if tx.execute("UPDATE catalog_meta SET global_revision=global_revision+1,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=1 AND global_revision=?",[old_revision]).map_err(db_error)?!=1{
             return Err(schema_error("迁移修订号异常。"))
@@ -323,7 +343,9 @@ fn migrate_bound_impl(dir:&Path,bound:Option<&StartupMigrationPlan>,after_ddl:im
             "sha256":snapshot.sha256,"bytes":snapshot.bytes});
         tx.execute("INSERT INTO operation_journal(id,operation_type,step_index,status,detail_json,created_at,updated_at)
             VALUES(?,'schema_upgrade',1,'completed',?,datetime('now'),datetime('now'))",params![id,detail.to_string()]).map_err(db_error)?;
-        if validate_header(&tx)?!=CURRENT||schema(&tx)?!=expected_schema_with_picker(CURRENT,picker)?{
+        let upgraded_schema=schema(&tx)?;
+        if validate_header(&tx)?!=CURRENT||!known_schema(&upgraded_schema,&expected_schema_with_picker(CURRENT,picker)?)
+            ||(v>=13&&!source_schema.iter().all(|entry|upgraded_schema.contains(entry))){
             return Err(schema_error("升级后结构校验失败。"))
         }
         verify_integrity(&tx)?;
@@ -435,7 +457,7 @@ mod tests{
         let original_schema=schema(&c).unwrap();
         drop(c);
         assert!(migrate_impl(d.path(),|tx|{
-            assert_eq!(validate_header(tx).unwrap(),13);
+            assert_eq!(validate_header(tx).unwrap(),CURRENT);
             assert!(tx.prepare("SELECT count(*) FROM provisional_visibility_decisions").is_ok());
             Err(err("ERR_DB_INCOMPATIBLE","synthetic v13 post-DDL failure"))
         }).unwrap_err().message.contains("synthetic v13"));
@@ -450,13 +472,53 @@ mod tests{
         let live=raw_connection(d.path(),false).unwrap();
         assert_eq!(validate_header(&old).unwrap(),12);
         assert_eq!(schema(&old).unwrap(),original_schema);
-        assert_eq!(validate_header(&live).unwrap(),13);
+        assert_eq!(validate_header(&live).unwrap(),CURRENT);
         assert_eq!(revision(&live).unwrap(),3);
         assert_eq!(live.query_row("SELECT count(*) FROM provisional_visibility_decisions",[],|r|r.get::<_,i64>(0)).unwrap(),0);
         for catalog in [&old,&live] {
             assert_eq!(catalog.query_row("SELECT category FROM provisional_category_decisions WHERE revision=2",[],|r|r.get::<_,String>(0)).unwrap(),"project");
             assert_eq!(catalog.query_row("SELECT override_kind FROM user_overrides WHERE id='old-manual'",[],|r|r.get::<_,String>(0)).unwrap(),"never_merge");
             assert_eq!(catalog.query_row("SELECT group_evidence_json FROM provisional_shallow_candidates WHERE provisional_id='old-item'",[],|r|r.get::<_,String>(0)).unwrap(),"{}");
+        }
+        assert!(original_schema.iter().all(|entry|schema(&live).unwrap().contains(entry)));
+    }
+    #[test]
+    fn v13_manual_items_upgrade_backup_and_transaction_rollback(){
+        let d=tempfile::tempdir().unwrap();
+        let c=Connection::open(d.path().join(DB)).unwrap();
+        for ddl in [DDL,DDL2,DDL3,DDL4,DDL5,DDL6,DDL7,DDL8,DDL9,DDL10,DDL11,DDL12] {
+            c.execute_batch(ddl).unwrap();
+        }
+        let other_line_endings=if DDL13.contains("\r\n"){DDL13.replace("\r\n","\n")}else{DDL13.replace("\n","\r\n")};
+        assert_ne!(DDL13,other_line_endings);
+        assert!(!known_ddl(Some("CREATE TABLE x(id TEXT)"),"CREATE TABLE x(id INTEGER)"));
+        c.execute_batch(&other_line_endings).unwrap();
+        c.execute("INSERT INTO user_overrides VALUES('old-manual','canonical_path','C:/Fixture','never_merge','{}','t')",[]).unwrap();
+        c.execute("INSERT INTO provisional_shallow_reports VALUES('old-report','volume','root','C:/Fixture','{}','t','t',1)",[]).unwrap();
+        c.execute("INSERT INTO provisional_category_decisions VALUES(2,?1,?2,'old-report','project',NULL,'t')",params!["a".repeat(64),"b".repeat(64)]).unwrap();
+        c.execute("INSERT INTO provisional_visibility_decisions VALUES(3,?1,?2,'old-report',1,NULL,'t')",params!["a".repeat(64),"b".repeat(64)]).unwrap();
+        c.execute("UPDATE catalog_meta SET global_revision=3 WHERE id=1",[]).unwrap();
+        let original_schema=schema(&c).unwrap();drop(c);
+        assert!(migrate_impl(d.path(),|tx|{
+            assert_eq!(validate_header(tx).unwrap(),14);
+            assert!(tx.prepare("SELECT count(*) FROM provisional_manual_items").is_ok());
+            assert!(tx.prepare("SELECT count(*) FROM provisional_manual_item_decisions").is_ok());
+            Err(err("ERR_DB_INCOMPATIBLE","synthetic v14 post-DDL failure"))
+        }).unwrap_err().message.contains("synthetic v14"));
+        let rolled=raw_connection(d.path(),false).unwrap();assert_eq!(validate_header(&rolled).unwrap(),13);
+        assert_eq!(schema(&rolled).unwrap(),original_schema);assert_eq!(revision(&rolled).unwrap(),3);drop(rolled);
+        let result=upgrade(d.path()).unwrap();
+        let backup_path=d.path().join(result["backup"]["backup_relative_path"].as_str().unwrap());
+        let old=Connection::open_with_flags(&backup_path,OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let live=raw_connection(d.path(),false).unwrap();assert_eq!(validate_header(&old).unwrap(),13);
+        assert_eq!(schema(&old).unwrap(),original_schema);assert_eq!(validate_header(&live).unwrap(),14);
+        assert_eq!(revision(&live).unwrap(),4);
+        assert_eq!(live.query_row("SELECT count(*) FROM provisional_manual_items",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+        assert_eq!(live.query_row("SELECT count(*) FROM provisional_manual_item_decisions",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+        for cat in [&old,&live]{
+            assert_eq!(cat.query_row("SELECT category FROM provisional_category_decisions WHERE revision=2",[],|r|r.get::<_,String>(0)).unwrap(),"project");
+            assert_eq!(cat.query_row("SELECT ignored FROM provisional_visibility_decisions WHERE revision=3",[],|r|r.get::<_,bool>(0)).unwrap(),true);
+            assert_eq!(cat.query_row("SELECT override_kind FROM user_overrides WHERE id='old-manual'",[],|r|r.get::<_,String>(0)).unwrap(),"never_merge");
         }
         assert!(original_schema.iter().all(|entry|schema(&live).unwrap().contains(entry)));
     }

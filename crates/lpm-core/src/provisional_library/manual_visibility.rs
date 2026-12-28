@@ -50,6 +50,12 @@ impl QualificationCatalog {
         }
         let listing=list_snapshot(&tx,true)?;
         let row=open_location::unique(&listing["items"],"provisional_id",id)?;
+        if row["source_family"]=="manual_items"{
+            let result=super::manual_items::edit(&tx,id,"visibility",if ignored{"1"}else{"0"},revision)?;
+            migration::verify_path(&self.data,&self.guard)?;
+            tx.commit()?;
+            return Ok(result);
+        }
         let report=row["last_report_digest"].as_str().ok_or_else(manual_category::unsupported_identity)?;
         let original=report_snapshot(&tx,report)?;
         let summaries=listing["reports"].as_array().ok_or_else(manual_category::unsupported_identity)?;

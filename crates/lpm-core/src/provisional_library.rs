@@ -371,6 +371,7 @@ mod node_project_roles;
 mod open_location;
 mod manual_category;
 mod manual_visibility;
+mod manual_items;
 
 fn list(data: &Path, p: &Value) -> R<Value> {
     list_with_roles(data, p, false)
@@ -470,6 +471,7 @@ fn list_snapshot(tx: &rusqlite::Transaction<'_>, normal_roles: bool) -> R<Value>
         manual_category::project(tx, &mut items, &reports)?;
         manual_visibility::project(tx, &mut items, &reports)?;
         manual_category::retain_absorbed_decisions(tx, &mut items, &edited)?;
+        manual_items::project(tx,&mut items,&reports)?;
     }
     Ok(json!({"items":items,"reports":reports,"global_revision":revision}))
 }

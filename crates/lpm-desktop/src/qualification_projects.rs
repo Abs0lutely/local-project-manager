@@ -43,6 +43,13 @@ impl QualificationProjects {
             .set_candidate_ignored(id,ignored,revision)
     }
 
+    pub(super) fn preview_normal_manual_item(&self,path:&str,file:bool)->Result<Value,lpm_core::CoreError>{
+        self.catalog.as_ref().filter(|_|self.classify_projects).ok_or_else(||lpm_core::CoreError{code:"ERR_AUTH_DENIED",message:"请先打开普通项目库。".into()})?.preview_manual_item(path,file)
+    }
+    pub(super) fn add_normal_manual_item(&self,path:&str,file:bool,token:&str,name:&str,category:&str,revision:i64)->Result<Value,lpm_core::CoreError>{
+        self.catalog.as_ref().filter(|_|self.classify_projects).ok_or_else(||lpm_core::CoreError{code:"ERR_AUTH_DENIED",message:"请先打开普通项目库。".into()})?.add_manual_item(path,file,token,name,category,revision)
+    }
+
     pub fn dispatch(&self, raw: Value) -> Value {
         let id = raw
             .get("id")
