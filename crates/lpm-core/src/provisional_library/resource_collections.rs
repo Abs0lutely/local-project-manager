@@ -117,6 +117,8 @@ pub(super) fn project(items:&mut Vec<Value>,collections:Vec<Value>){
             // this pathname is not the same directory collection.
             (!row["group_evidence"]["automatic_classification"]["proof"]["directory_identity"].is_object()||
              row["group_evidence"]["automatic_classification"]["proof"]["directory_identity"]==collection["resource_evidence"]["proof"]["directory_identity"])&&
+            (!row["group_evidence"]["automatic_rust_classification"]["proof"]["directory_identity"].is_object()||
+             row["group_evidence"]["automatic_rust_classification"]["proof"]["directory_identity"]==collection["resource_evidence"]["proof"]["directory_identity"])&&
             row["last_seen_revision"].as_i64().zip(collection["last_seen_revision"].as_i64()).is_some_and(|(a,b)|a<=b))
     });
     items.extend(collections);

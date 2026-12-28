@@ -58,6 +58,10 @@ impl TrustedShallowReport {
         let result=crate::automatic_python_classification::classify(root,&self.0,instance);
         self.0["automatic_project_classification"]=result;
     }
+    pub(crate) fn classify_rust_projects(&mut self,root:&Path,instance:&str) {
+        let result=crate::automatic_rust_classification::classify(root,instance,&self.0);
+        self.0["automatic_rust_classification"]=result;
+    }
 }
 
 pub(crate) fn observe_shallow_report(root: &Path) -> Result<TrustedShallowReport, CoreError> {

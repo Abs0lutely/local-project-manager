@@ -218,6 +218,7 @@ fn scan_native_with(root: &Directory, installations: Option<&lpm_os_win::Install
         },
     )?;
     report.classify_python_projects(path, Some(&instance));
+    report.classify_rust_projects(path,&instance);
     let mut installed = pinned.classify(report.as_json(), &witnessed, |location| {
         scopes::lease(location).ok().map(|lease| lease.directories)
     });

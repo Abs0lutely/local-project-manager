@@ -1007,3 +1007,5 @@ mod indexed_file_patterns_v54 {
         assert!(!t.files_matching("A",&mixed,|_|false,Instant::now()+Duration::from_secs(1)).unwrap());
     }
 }
+
+pub mod cargo_manifest;

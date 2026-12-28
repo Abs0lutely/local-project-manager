@@ -71,8 +71,10 @@ pub(super) fn project(items:&mut Vec<Value>,bundles:Vec<Value>){
                 let prior=&classification["proof"]["directory_identity"];
                 // Pending bundle evidence replaces only a same-path weak
                 // unclassified clue, never a positively classified project.
-                if b["category"]=="unclassified"&&classification["category"]=="project"{return false;}
-                return !prior.is_object()||*prior==p["directory_identity"];
+                let rust=&row["group_evidence"]["automatic_rust_classification"];
+                let rust_prior=&rust["proof"]["directory_identity"];
+                if b["category"]=="unclassified"&&(classification["category"]=="project"||rust["category"]=="project"){return false;}
+                return (!prior.is_object()||*prior==p["directory_identity"])&&(!rust_prior.is_object()||*rust_prior==p["directory_identity"]);
             }
             // Do not merge unknown descendants. Only a group whose entire
             // observed name evidence is the explicitly bound python/tool.
