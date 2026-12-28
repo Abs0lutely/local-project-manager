@@ -17,7 +17,7 @@ const CATEGORIES: [&str; 7] = [
     "unclassified",
 ];
 
-fn unsupported_identity() -> crate::CoreError {
+pub(super) fn unsupported_identity() -> crate::CoreError {
     err(
         "ERR_LOCATION_UNAVAILABLE",
         "本次保存的观察缺少对象身份。请更新盘点后再改类别。",
@@ -112,7 +112,7 @@ fn object_key(row: &Value, report: &Value) -> Option<String> {
     Some(digest(json!([physical, domain]).to_string().as_bytes()))
 }
 
-fn current<'a>(row: &Value, summaries: &[Value], original: &'a Value) -> Option<String> {
+pub(super) fn current<'a>(row: &Value, summaries: &[Value], original: &'a Value) -> Option<String> {
     let summary = summaries
         .iter()
         .find(|report| report["report_digest"] == row["last_report_digest"])?;
@@ -175,7 +175,7 @@ pub(super) fn retain_absorbed_decisions(
     let mut originals = BTreeMap::new();
     for prior in before {
         let Some(id) = prior["provisional_id"].as_str() else { continue };
-        if prior.get("manual_category").is_none()
+        if (prior.get("manual_category").is_none() && prior.get("manual_ignored").is_none())
             || !matches!(prior["source_family"].as_str(), Some("project_names" | "software_names"))
             || items.iter().any(|item| item["provisional_id"] == id)
         { continue }
@@ -203,9 +203,13 @@ pub(super) fn retain_absorbed_decisions(
         // assigned a decision made for a different row.
         if matching.len() != 1 { continue }
         let index = matching[0];
-        if items[index].get("manual_category").is_some() { continue }
+        if items[index].get("manual_category").is_some() || items[index].get("manual_ignored").is_some() { continue }
         let collection = items[index].clone();
         items[index] = prior.clone();
+        // A retained identity must not freeze the old automatic classification.
+        // The exact-current same-object collection can supply the effective
+        // automatic category; a separate manual category still has priority.
+        items[index]["normal_effective_collection_category"] = collection["category"].clone();
         items[index]["manual_category_current_collection"] = collection;
     }
     Ok(())
