@@ -48,7 +48,12 @@ pub fn send_wake(dir:&Path,request:WakeRequest,timeout:Duration)->Result<(),Wake
 }
 /// Notify the first default-product window before a catalog necessarily exists.
 pub fn send_default_wake(request:WakeRequest,timeout:Duration)->Result<(),WakeError>{
-    #[cfg(windows)]{win::send_default(request,timeout)}
+    #[cfg(windows)]{win::send_default(request,timeout,false)}
+    #[cfg(not(windows))]{let _=(request,timeout);Err(WakeError::UnsupportedPlatform)}
+}
+/// Activate the normal package's prospective default window only.
+pub fn send_normal_default_wake(request:WakeRequest,timeout:Duration)->Result<(),WakeError>{
+    #[cfg(windows)]{win::send_default(request,timeout,true)}
     #[cfg(not(windows))]{let _=(request,timeout);Err(WakeError::UnsupportedPlatform)}
 }
 /// Shared validation for direct GUI startup and IPC. No file or directory is opened.
@@ -203,9 +208,9 @@ mod win{
         let uid=desktop_identity(dir).map_err(WakeError::Lock)?;
         deliver(uid,request,deadline)
     }
-    pub(super) fn send_default(request:WakeRequest,timeout:Duration)->Result<(),WakeError>{
+    pub(super) fn send_default(request:WakeRequest,timeout:Duration,normal:bool)->Result<(),WakeError>{
         let deadline=Instant::now()+timeout.min(Duration::from_millis(1500));
-        let uid=default_window_identity().map_err(WakeError::Lock)?;
+        let uid=default_window_identity(normal).map_err(WakeError::Lock)?;
         deliver(uid,request,deadline)
     }
     fn deliver(uid:DesktopIdentity,request:WakeRequest,deadline:Instant)->Result<(),WakeError>{

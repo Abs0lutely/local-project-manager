@@ -47,7 +47,13 @@ pub fn try_instance_mutex(directory:&Path)->Result<InstanceGuard,LockError> {
 
 /// First-start default desktop window lock independent of any on-disk catalog.
 pub fn try_default_window_mutex()->Result<InstanceGuard,LockError>{
-    #[cfg(windows)] {win::default_instance()}
+    #[cfg(windows)] {win::default_instance(false)}
+    #[cfg(not(windows))] {Err(LockError::UnsupportedPlatform)}
+}
+
+/// The normal package has a separate prospective window from qualification.
+pub fn try_normal_default_window_mutex()->Result<InstanceGuard,LockError>{
+    #[cfg(windows)] {win::default_instance(true)}
     #[cfg(not(windows))] {Err(LockError::UnsupportedPlatform)}
 }
 
@@ -90,7 +96,7 @@ pub(crate) struct DesktopIdentity{pub(crate) sid:String,pub(crate) digest:String
 #[cfg(windows)]
 pub(crate) fn desktop_identity(dir:&Path)->Result<DesktopIdentity,LockError>{win::identity(dir)}
 #[cfg(windows)]
-pub(crate) fn default_window_identity()->Result<DesktopIdentity,LockError>{win::default_identity()}
+pub(crate) fn default_window_identity(normal:bool)->Result<DesktopIdentity,LockError>{win::default_identity(normal)}
 #[cfg(windows)]
 pub(crate) fn peer_sid(pid:u32)->Result<String,LockError>{win::peer_sid(pid)}
 
@@ -155,17 +161,18 @@ mod win {
         let digest=format!("{:x}",hash.finalize());
         Ok(DesktopIdentity{sid,digest})
     }
-    pub(super) fn default_identity()->Result<DesktopIdentity,LockError>{
+    pub(super) fn default_identity(normal:bool)->Result<DesktopIdentity,LockError>{
         let sid=current_sid()?;
         let mut session=0u32;
         if unsafe{ProcessIdToSessionId(GetCurrentProcessId(),&mut session)}==0{return Err(err());}
         let mut hash=Sha256::new();
-        hash.update(b"Pandian native V90 qualification default desktop window identity\0");
+        hash.update(if normal { b"Pandian normal default desktop window identity v1\0".as_slice() }
+                    else { b"Pandian native V90 qualification default desktop window identity\0".as_slice() });
         hash.update(sid.as_bytes());hash.update([0]);hash.update(session.to_le_bytes());
         Ok(DesktopIdentity{sid,digest:format!("{:x}",hash.finalize())})
     }
-    pub(super) fn default_instance()->Result<InstanceGuard,LockError>{
-        let i=default_identity()?;
+    pub(super) fn default_instance(normal:bool)->Result<InstanceGuard,LockError>{
+        let i=default_identity(normal)?;
         let name=format!(r"Local\LocalProjectManager-DefaultWindow-{}",i.digest);
         create_instance(i,&name)
     }
@@ -303,4 +310,14 @@ mod process_tests{
         assert_eq!(read,b"never change");
         assert_eq!(acquired,(true,true));
     }
+}
+
+#[cfg(all(test,windows))]
+#[test]
+fn normal_prospective_window_does_not_share_qualification_identity() {
+    let normal=default_window_identity(true).unwrap();
+    let qualification=default_window_identity(false).unwrap();
+    assert_eq!(normal.sid,qualification.sid);
+    assert_ne!(normal.digest,qualification.digest);
+    assert_eq!(normal.digest,default_window_identity(true).unwrap().digest);
 }

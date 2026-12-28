@@ -201,7 +201,7 @@ mod tests {
 }
 
 mod locks;
-pub use locks::{try_instance_mutex,try_default_window_mutex,try_operation_lock,try_runtime_guard,try_metadata_guard,InstanceGuard,OperationGuard,RuntimeGuard,LockError};
+pub use locks::{try_instance_mutex,try_default_window_mutex,try_normal_default_window_mutex,try_operation_lock,try_runtime_guard,try_metadata_guard,InstanceGuard,OperationGuard,RuntimeGuard,LockError};
 
 mod registry;
 pub use registry::{read_installation_registry, InstallationSnapshot, InstallationObservation, ProductRegistration};
@@ -269,7 +269,7 @@ pub fn open_identity(f:&std::fs::File)->Result<FileIdentity,ProbeError>{
 }
 
 mod wake;
-pub use wake::{LocationInbox,WakeError,WakeRequest,local_location_path,send_wake,send_default_wake};
+pub use wake::{LocationInbox,WakeError,WakeRequest,local_location_path,send_wake,send_default_wake,send_normal_default_wake};
 mod reparse;
 pub use reparse::{probe_reparse_leaf,ReparseLeaf};
 pub mod folder_picker;

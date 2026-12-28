@@ -2,7 +2,7 @@
 //! data-directory/instance claim can call this; there is no renderer path or
 //! arbitrary report input. All observations and persistence use R18's bridge.
 use super::{
-    fault, layout_path,
+    fault, layout_path_on,
     qualification_projects::{selected_volume, QualificationProjects},
     rpc_code, valid_id, Request,
 };
@@ -276,6 +276,7 @@ struct ManualSelection{token:String,path:String,file:bool,revision:i64}
 pub struct SimpleInventory {
     data: PathBuf,
     own_missing: bool,
+    normal_location: bool,
     bound: Mutex<Option<QualificationProjects>>,
     manual_selection: Mutex<Option<ManualSelection>>,
     entry_selection:Mutex<Option<EntrySelection>>,
@@ -286,9 +287,16 @@ pub struct SimpleInventory {
 
 impl SimpleInventory {
     pub fn new(data: PathBuf, own_missing: bool) -> Self {
+        Self::new_with_location_policy(data,own_missing,false)
+    }
+    pub fn new_normal(data: PathBuf, own_missing: bool) -> Self {
+        Self::new_with_location_policy(data,own_missing,true)
+    }
+    fn new_with_location_policy(data:PathBuf,own_missing:bool,normal_location:bool)->Self{
         Self {
             data,
             own_missing,
+            normal_location,
             bound: Mutex::new(None),
             manual_selection: Mutex::new(None),
             entry_selection:Mutex::new(None),
@@ -320,7 +328,7 @@ impl SimpleInventory {
     // Read-only; permit first-run initialization only for an actually empty
     // ordinary folder or the app-owned prospective catalogue directory.
     fn empty_location(&self) -> Result<bool, &'static str> {
-        layout_path(&self.data)?;
+        layout_path_on(&self.data,self.normal_location)?;
         match fs::symlink_metadata(&self.data) {
             Ok(m) if m.is_dir() => Ok(fs::read_dir(&self.data)
                 .map_err(|_| "无法读取台账目录。")?

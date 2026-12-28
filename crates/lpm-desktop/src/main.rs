@@ -17,6 +17,8 @@ struct DesktopLock {
 
 struct DesktopContext {
     data_dir:PathBuf,own_preview:bool,
+    #[cfg(windows)]
+    normal:bool,
     simple_inventory:std::sync::Arc<lpm_desktop::simple_inventory::SimpleInventory>,
     ordinary_close:std::sync::Arc<lpm_desktop::ordinary_close::OrdinaryClose>,
     navigation:Navigation,
@@ -34,7 +36,9 @@ impl DesktopContext {
         if !self.own_preview{return Ok(Claim::Missing)}
         let mut lock=self.default_guard.lock().map_err(|_|"默认窗口实例锁状态异常。")?;
         if lock.is_some(){return Ok(Claim::Active)}
-        match lpm_os_win::try_default_window_mutex() {
+        let claim=if self.normal {lpm_os_win::try_normal_default_window_mutex()}
+             else {lpm_os_win::try_default_window_mutex()};
+        match claim {
             Ok(guard)=>{
                 let inbox=LocationInbox::bind(&guard).map_err(|_|"无法启动本机默认窗口唤醒通道。")?;
                 *lock=Some(DesktopLock{inbox,_guard:guard});
@@ -72,7 +76,7 @@ fn startup_notice(message:&str) {
     #[link(name="user32")]
     unsafe extern "system" {fn MessageBoxW(hwnd:*mut std::ffi::c_void,text:*const u16,title:*const u16,kind:u32)->i32;}
     let text:Vec<u16>=message.encode_utf16().chain(once(0)).collect();
-    let title:Vec<u16>="盘点 · V90 独立资格实验".encode_utf16().chain(once(0)).collect();
+    let title:Vec<u16>="盘点 · 启动".encode_utf16().chain(once(0)).collect();
     unsafe{MessageBoxW(std::ptr::null_mut(),text.as_ptr(),title.as_ptr(),0x10);}
 }
 
@@ -330,27 +334,45 @@ fn main() {
     }
     let result=tauri::Builder::default()
         .setup(move |app| {
+            // Tauri panics on an error returned by a setup hook: report the
+            // actual startup rejection before that hook can hide it.
+            let startup=(|| -> Result<(),Box<dyn std::error::Error>> {
             let override_dir=std::env::var_os("LPM_DATA_DIR");
             let exe=std::env::current_exe()?;
             let program=exe.parent().ok_or_else(||std::io::Error::other("程序目录不可验证"))?;
-            let portable=lpm_desktop::qualification_portable_mode(program,portable_requested).map_err(std::io::Error::other)?;
-            let own_preview=override_dir.is_none()&&!portable;
-            if portable&&override_dir.is_some(){return Err(std::io::Error::other("随身模式不能与自定义数据目录同时使用").into())}
-            let installed=if portable{None}else{lpm_desktop::qualification_installed_dirs(program).map_err(std::io::Error::other)?};
-            #[cfg(windows)]
-            if !portable&&installed.is_none(){return Err(std::io::Error::other("缺少有效 V90 安装或便携包标记；请使用完整资格包。没有回退到 C 盘默认台账。 ").into())}
-            let data_dir=if portable{lpm_desktop::portable_data_dir(program).map_err(std::io::Error::other)?}else if let Some(raw)=override_dir.as_deref(){lpm_desktop::selected_data_dir(Some(raw),PathBuf::new()).map_err(std::io::Error::other)?}else if let Some((d,_))=&installed{d.clone()}else{
-               lpm_desktop::selected_data_dir(None,app.path().app_local_data_dir()?).map_err(std::io::Error::other)?
+            use lpm_desktop::normal_entry::{self,DataSource};
+            let normal=normal_entry::detect(program,portable_requested).map_err(std::io::Error::other)?;
+            let (data_dir,profile,own_preview,_qualification_installed,normal_source)=if let Some(package)=normal {
+                let paths=normal_entry::resolve(program,package,override_dir.as_deref(),||{
+                    app.path().local_data_dir().map_err(|_|"无法确定本机 LocalAppData 目录。")
+                }).map_err(std::io::Error::other)?;
+                eprintln!("ordinary_startup_data source={}",paths.source.label());
+                (paths.data,Some(paths.profile),paths.source==DataSource::LocalAppData,false,Some(paths.source))
+            }else{
+                let portable=lpm_desktop::qualification_portable_mode(program,portable_requested).map_err(std::io::Error::other)?;
+                let own_preview=override_dir.is_none()&&!portable;
+                if portable&&override_dir.is_some(){return Err(std::io::Error::other("随身模式不能与自定义数据目录同时使用").into())}
+                let installed=if portable{None}else{lpm_desktop::qualification_installed_dirs(program).map_err(std::io::Error::other)?};
+                #[cfg(windows)]
+                if !portable&&installed.is_none(){return Err(std::io::Error::other("缺少有效的正常入口或 V90 资格包标记。没有回退到默认台账。").into())}
+                let data=if portable{lpm_desktop::portable_data_dir(program).map_err(std::io::Error::other)?}else if let Some(raw)=override_dir.as_deref(){lpm_desktop::selected_data_dir(Some(raw),PathBuf::new()).map_err(std::io::Error::other)?}else if let Some((d,_))=&installed{d.clone()}else{
+                    lpm_desktop::selected_data_dir(None,app.path().app_local_data_dir()?).map_err(std::io::Error::other)?
+                };
+                lpm_desktop::validate_data_layout(program,&data,portable,override_dir.is_some()).map_err(std::io::Error::other)?;
+                let profile=if portable{Some(program.join("portable-data").join("webview2"))}else{installed.as_ref().map(|(_,p)|p.clone())};
+                if let Some(p)=&profile{lpm_desktop::validate_profile_layout(program,&data,p,portable).map_err(std::io::Error::other)?;}
+                (data,profile,own_preview,installed.is_some(),None)
             };
-            lpm_desktop::validate_data_layout(program,&data_dir,portable,override_dir.is_some()).map_err(std::io::Error::other)?;
-            let profile=if portable{Some(program.join("portable-data").join("webview2"))}else{installed.as_ref().map(|(_,p)|p.clone())};
-            if let Some(p)=&profile{lpm_desktop::validate_profile_layout(program,&data_dir,p,portable).map_err(std::io::Error::other)?;}
             // No directory is created by the shell: only explicit catalog.initialize
             // may create the M0 store. Startup can forward-upgrade only a recognized native catalog.
             let context=DesktopContext {
-                simple_inventory:std::sync::Arc::new(lpm_desktop::simple_inventory::SimpleInventory::new(data_dir.clone(),own_preview)),
+                simple_inventory:std::sync::Arc::new(if normal.is_some(){
+                    lpm_desktop::simple_inventory::SimpleInventory::new_normal(data_dir.clone(),own_preview)
+                }else{lpm_desktop::simple_inventory::SimpleInventory::new(data_dir.clone(),own_preview)}),
                 ordinary_close:std::sync::Arc::new(lpm_desktop::ordinary_close::OrdinaryClose::default()),
                 data_dir,own_preview,navigation:Navigation::default(),
+                #[cfg(windows)]
+                normal:normal.is_some(),
                 #[cfg(windows)]
                 guard:std::sync::Mutex::new(None),
                 #[cfg(windows)]
@@ -361,11 +383,14 @@ fn main() {
                 let request=location.clone().map_or(WakeRequest::Activate,WakeRequest::Locate);
                 // Installed V90 allows different drives; never route a
                 // prospective default request to another drive's window.
-                if installed.is_some(){
+                if _qualification_installed{
                     if context.data_dir.exists()&&lpm_os_win::send_wake(&context.data_dir,request,Duration::from_millis(1500)).is_ok(){std::process::exit(0)}
                     return Err(std::io::Error::other("另一资格窗口已开启，请关闭后再选择此测试目录。没有打开其他台账。").into());
                 }
-                match lpm_os_win::send_default_wake(request,Duration::from_millis(1500)) {
+                let timeout=Duration::from_millis(1500);
+                let delivered=if context.normal {lpm_os_win::send_normal_default_wake(request,timeout)}
+                              else {lpm_os_win::send_default_wake(request,timeout)};
+                match delivered {
                     Ok(())=>std::process::exit(0),
                     Err(_)=>return Err(std::io::Error::other("默认窗口已运行，但未确认收到唤醒请求。请手动切换到原窗口。").into()),
                 }
@@ -377,6 +402,9 @@ fn main() {
                     Ok(())=>std::process::exit(0),
                     Err(_)=>return Err(std::io::Error::other("已有窗口，但未确认收到唤醒请求。请手动切换到原窗口。").into()),
                 }
+            }
+            if let Some(source)=normal_source {
+                normal_entry::preflight_catalog(&context.data_dir,source).map_err(std::io::Error::other)?;
             }
             // Run only after claiming the existing window/data identity. A future
             // schema or failed verified migration prevents the first window.
@@ -414,6 +442,15 @@ fn main() {
                     std::thread::sleep(Duration::from_millis(100));
                 }
             });
+            Ok(())
+            })();
+            if let Err(err)=startup {
+                #[cfg(windows)]
+                startup_notice(&format!("原生窗口未启动：{err}"));
+                #[cfg(not(windows))]
+                eprintln!("原生窗口未启动：{err}");
+                std::process::exit(1);
+            }
             Ok(())
         })
         .on_window_event(|window,event|{

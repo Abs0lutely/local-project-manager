@@ -2,6 +2,7 @@
 //! There is no listener, HTTP transport, dynamic method dispatch or filesystem
 //! access selected by the renderer.
 pub mod navigation;
+pub mod normal_entry;
 pub mod volume_preview_host;
 pub mod qualification_projects;
 pub mod simple_inventory;
@@ -321,6 +322,11 @@ pub fn selected_data_dir(env: Option<&std::ffi::OsStr>, app_data: PathBuf) -> Re
 
 /// Resolve nearest existing physical ancestor, refusing symlink/reparse ancestors.
 fn layout_path(path:&Path)->Result<std::path::PathBuf,&'static str>{
+ layout_path_on(path,false)
+}
+#[cfg(any(windows,test))]
+fn local_data_drive_type(kind:u32,allow_removable:bool)->bool{kind==3||(allow_removable&&kind==2)}
+fn layout_path_on(path:&Path,_allow_removable:bool)->Result<std::path::PathBuf,&'static str>{
  use std::path::Component;
  if !path.is_absolute()||path.components().any(|c|matches!(c,Component::ParentDir|Component::CurDir)){return Err("数据目录必须为明确本机绝对路径")}
  #[cfg(windows)] {use std::path::Prefix;
@@ -331,7 +337,11 @@ fn layout_path(path:&Path)->Result<std::path::PathBuf,&'static str>{
   #[link(name="kernel32")]
   unsafe extern "system" {fn GetDriveTypeW(root:*const u16)->u32;fn QueryDosDeviceW(device:*const u16,target:*mut u16,n:u32)->u32;}
   let root=[d as u16,58,92,0];let dos=[d as u16,58,0];let mut dest=[0u16;2048];
-  if unsafe{GetDriveTypeW(root.as_ptr())}!=3||unsafe{QueryDosDeviceW(dos.as_ptr(),dest.as_mut_ptr(),dest.len() as u32)}==0||!dest.starts_with(&"\\Device\\".encode_utf16().collect::<Vec<_>>()){return Err("资格包只能使用可用本机固定盘，拒绝网络、SUBST及离线盘")}
+  let kind=unsafe{GetDriveTypeW(root.as_ptr())};
+  let local=local_data_drive_type(kind,_allow_removable);
+  if !local||unsafe{QueryDosDeviceW(dos.as_ptr(),dest.as_mut_ptr(),dest.len() as u32)}==0||!dest.starts_with(&"\\Device\\".encode_utf16().collect::<Vec<_>>()){
+   return Err(if _allow_removable{"正常入口只使用可用的本机固定盘或可移动盘，拒绝网络、SUBST及离线盘"}else{"资格包只能使用可用本机固定盘，拒绝网络、SUBST及离线盘"});
+  }
  
  }
  let mut existing=path;let mut missing=Vec::new();
