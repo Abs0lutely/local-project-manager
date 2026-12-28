@@ -3,7 +3,7 @@ use super::*;
 use rusqlite::{backup::{Backup,StepResult},ErrorCode};
 use std::{io::Write,path::PathBuf,time::Instant};
 
-pub(super) const CURRENT:i64=16;
+pub(super) const CURRENT:i64=17;
 pub(super) const DDL2:&str=include_str!("../../../migrations/002.sql");
 pub(super) const DDL3:&str=include_str!("../../../migrations/003.sql");
 pub(super) const DDL4:&str=include_str!("../../../migrations/004.sql");
@@ -19,6 +19,7 @@ pub(super) const DDL13:&str=include_str!("../../../migrations/013.sql");
 pub(super) const DDL14:&str=include_str!("../../../migrations/014.sql");
 pub(super) const DDL15:&str=include_str!("../../../migrations/015.sql");
 pub(super) const DDL16:&str=include_str!("../../../migrations/016.sql");
+pub(super) const DDL17:&str=include_str!("../../../migrations/017.sql");
 
 fn db_error(e:rusqlite::Error)->CoreError{
     match e.sqlite_error_code(){
@@ -41,7 +42,7 @@ pub(super) fn validate_header(c:&Connection)->R<i64>{
     let mut q=c.prepare("SELECT version,name,applied_at FROM schema_migrations ORDER BY version").map_err(db_error)?;
     let rows=q.query_map([],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?)))
         .map_err(db_error)?.collect::<rusqlite::Result<Vec<_>>>().map_err(db_error)?;
-    let expected=vec![(1,"initial"),(2,"active_asset_search_index"),(3,"physical_resource_identity"),(4,"archive_package_health"),(5,"deployment_size_observations"),(6,"entry_runtime_intent"),(7,"user_output_backup_token"),(8,"asset_merge_token"),(9,"deployment_split_token"),(10,"provisional_shallow_library"),(11,"provisional_shallow_file_candidates"),(12,"provisional_category_decisions"),(13,"provisional_visibility_decisions"),(14,"provisional_manual_items"),(15,"provisional_undo_events"),(16,"provisional_manual_entrypoints")].into_iter().take(v as usize).collect::<Vec<_>>();
+    let expected=vec![(1,"initial"),(2,"active_asset_search_index"),(3,"physical_resource_identity"),(4,"archive_package_health"),(5,"deployment_size_observations"),(6,"entry_runtime_intent"),(7,"user_output_backup_token"),(8,"asset_merge_token"),(9,"deployment_split_token"),(10,"provisional_shallow_library"),(11,"provisional_shallow_file_candidates"),(12,"provisional_category_decisions"),(13,"provisional_visibility_decisions"),(14,"provisional_manual_items"),(15,"provisional_undo_events"),(16,"provisional_manual_entrypoints"),(17,"provisional_active_launch_entries")].into_iter().take(v as usize).collect::<Vec<_>>();
     if rows.len()!=expected.len() || rows.iter().zip(expected).any(|(a,b)|a.0!=b.0||a.1!=b.1||a.2.trim().is_empty()){
         return Err(schema_error("迁移版本日志与库版本不一致；不会补写。"));
     }
@@ -111,6 +112,15 @@ pub(super) fn validate_header(c:&Connection)->R<i64>{
             let expected=comparison.iter().find(|r|r.1==name).ok_or_else(||schema_error("缺少人工忽略决定定义"))?;
             let found:Option<String>=c.query_row("SELECT sql FROM sqlite_schema WHERE name=?",[name],|r|r.get(0)).optional().map_err(db_error)?;
             if !known_ddl(found.as_deref(),&expected.3){return Err(schema_error("人工忽略决定结构缺失或不符；不会修补受损库。"))}
+        }
+    }
+    if v>=17 {
+        let name = "provisional_active_launch_entries";
+        let expected = expected_schema(17)?.into_iter().find(|r|r.1==name)
+            .ok_or_else(||schema_error("缺少当前启动入口定义"))?;
+        let found: Option<String> = c.query_row("SELECT sql FROM sqlite_schema WHERE type='table' AND name=?",[name],|r|r.get(0)).optional().map_err(db_error)?;
+        if !known_ddl(found.as_deref(),&expected.3) {
+            return Err(schema_error("当前启动入口结构缺失或不符，暂不修补数据库。"));
         }
     }
     if v>=16 {
@@ -185,6 +195,7 @@ fn expected_schema_with_picker(v:i64,picker:bool)->R<Schema>{
     if v>=14{c.execute_batch(DDL14).map_err(db_error)?}
     if v>=15{c.execute_batch(DDL15).map_err(db_error)?}
     if v>=16{c.execute_batch(DDL16).map_err(db_error)?}
+    if v>=17{c.execute_batch(DDL17).map_err(db_error)?}
     if picker{pandian_m1_scopes::install_schema(&mut c).map_err(|_|schema_error("扫描范围辅助表定义无法核验"))?;}
     schema(&c)
 }
@@ -354,7 +365,8 @@ fn migrate_bound_impl(dir:&Path,bound:Option<&StartupMigrationPlan>,after_ddl:im
         if v<13{tx.execute_batch(DDL13).map_err(db_error)?;}
         if v<14{tx.execute_batch(DDL14).map_err(db_error)?;}
         if v<15{tx.execute_batch(DDL15).map_err(db_error)?;}
-        tx.execute_batch(DDL16).map_err(db_error)?;
+        if v<16{tx.execute_batch(DDL16).map_err(db_error)?;}
+        tx.execute_batch(DDL17).map_err(db_error)?;
         after_ddl(&tx)?;
         if tx.execute("UPDATE catalog_meta SET global_revision=global_revision+1,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=1 AND global_revision=?",[old_revision]).map_err(db_error)?!=1{
             return Err(schema_error("迁移修订号异常。"))
@@ -669,3 +681,81 @@ mod tests{
 
 #[cfg(test)]
 mod archive_upgrade_tests;
+
+#[cfg(test)]
+mod active_launch_upgrade_tests {
+    use super::*;
+
+    #[test]
+    fn v16_upgrade_activates_only_latest_per_owner_and_retains_both_backups() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = Connection::open(dir.path().join(DB)).unwrap();
+        for ddl in [DDL,DDL2,DDL3,DDL4,DDL5,DDL6,DDL7,DDL8,DDL9,DDL10,DDL11,DDL12,DDL13,DDL14,DDL15,DDL16] {
+            conn.execute_batch(ddl).unwrap();
+        }
+        let candidate = "a".repeat(64);
+        let owner = "b".repeat(64);
+        let other_owner = "c".repeat(64);
+        conn.execute("INSERT INTO provisional_shallow_reports VALUES('old-report','volume','root','D:/Fixture','{}','t','t',1)",[]).unwrap();
+        conn.execute("INSERT INTO provisional_category_decisions VALUES(2,?1,?2,'old-report','project',NULL,'t')",params![candidate,owner]).unwrap();
+        conn.execute("INSERT INTO provisional_visibility_decisions VALUES(3,?1,?2,'old-report',1,NULL,'t')",params![candidate,owner]).unwrap();
+        conn.execute("INSERT INTO provisional_undo_events VALUES(4,3,'visibility',?1,?2,'t')",params![candidate,owner]).unwrap();
+        conn.execute("INSERT INTO provisional_manual_items VALUES(?1,'volume','instance','file','D:\\','root','D:\\Fixture',0,'old-manual','model',5,'t')",[&other_owner]).unwrap();
+        conn.execute("INSERT INTO provisional_manual_item_decisions VALUES(6,?1,'category','project','model','t')",[&other_owner]).unwrap();
+        for (rev,key,name) in [(7,&owner,"old.exe"),(8,&other_owner,"other.exe"),(9,&owner,"latest.exe")] {
+            let stamp=json!({"stamp":{"file_identity":{"volume_id":"volume","file_id":rev.to_string()}},"volume_instance":"instance"});
+            conn.execute("INSERT INTO provisional_manual_entrypoints VALUES(?1,?2,?3,?4,?5,?6,'t')",
+                params![rev,candidate,key,r"D:\Fixture",format!(r"D:\Fixture\{name}"),stamp.to_string()]).unwrap();
+        }
+        conn.execute("UPDATE catalog_meta SET global_revision=9 WHERE id=1",[]).unwrap();
+        let original_schema = schema(&conn).unwrap();
+        fn read_history(conn:&Connection)->Vec<(i64,String,String,String,String,String,String)>{
+            conn.prepare("SELECT * FROM provisional_manual_entrypoints ORDER BY revision").unwrap().query_map([],|r|
+                Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?)))
+                .unwrap().collect::<rusqlite::Result<_>>().unwrap()
+        }
+        fn read_active(conn:&Connection)->Vec<(i64,bool)>{
+            conn.prepare("SELECT * FROM provisional_active_launch_entries ORDER BY confirmation_revision").unwrap().query_map([],|r|
+                Ok((r.get(0)?,r.get(1)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap()
+        }
+        let history = read_history(&conn);
+        drop(conn);
+        let failure = migrate_impl(dir.path(),|tx|{
+            assert_eq!(validate_header(tx).unwrap(),17);
+            assert_eq!(read_active(tx),vec![(8,true),(9,true)]);
+            assert_eq!(read_history(tx),history);
+            Err(err("ERR_DB_INCOMPATIBLE","synthetic v17 failure after DDL"))
+        }).unwrap_err();
+        assert!(failure.message.contains("synthetic v17"));
+        let rolled = raw_connection(dir.path(),false).unwrap();
+        assert_eq!(validate_header(&rolled).unwrap(),16);
+        assert_eq!(schema(&rolled).unwrap(),original_schema);
+        assert_eq!(revision(&rolled).unwrap(),9);
+        assert_eq!(read_history(&rolled),history);
+        drop(rolled);
+        let result = upgrade(dir.path()).unwrap();
+        let path = dir.path().join(result["backup"]["backup_relative_path"].as_str().unwrap());
+        let live = raw_connection(dir.path(),false).unwrap();
+        assert_eq!(validate_header(&live).unwrap(),17);
+        assert_eq!(revision(&live).unwrap(),10);
+        assert_eq!(read_active(&live),vec![(8,true),(9,true)]);
+        assert_eq!(read_history(&live),history);
+        let backups: Vec<_> = fs::read_dir(dir.path().join("backups")).unwrap()
+            .map(|entry|entry.unwrap().path().join(DB)).collect();
+        assert!(backups.contains(&path));
+        assert_eq!(backups.len(),2);
+        for backup in backups {
+            let old = Connection::open_with_flags(backup,OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+            assert_eq!(validate_header(&old).unwrap(),16);
+            assert_eq!(schema(&old).unwrap(),original_schema);
+            assert_eq!(read_history(&old),history);
+        }
+        for (table,count) in [("provisional_category_decisions",1),("provisional_visibility_decisions",1),
+            ("provisional_manual_items",1),("provisional_manual_item_decisions",1),("provisional_undo_events",1)] {
+            let sql = format!("SELECT count(*) FROM {table}");
+            assert_eq!(live.query_row(&sql,[],|r|r.get::<_,i64>(0)).unwrap(),count);
+        }
+        assert!(original_schema.iter().all(|entry|schema(&live).unwrap().contains(entry)));
+        assert!(!upgrade(dir.path()).unwrap()["migrated"].as_bool().unwrap());
+    }
+}

@@ -11,7 +11,7 @@ fn unavailable()->CoreError{err("ERR_LAUNCH_UNAVAILABLE","没有当前已核对�
 fn changed()->CoreError{err("ERR_STALE_REVISION","启动入口已变化或无法核对，未启动。请重新盘点后重试。")}
 
 #[derive(Debug)]
-struct Target{directory:Location,exe:String,relative:String,root_json:Value,registration:Value,entry:Value,identity:Identity}
+pub(super) struct Target{directory:Location,exe:String,relative:String,root_json:Value,registration:Value,entry:Value,identity:Identity}
 
 fn resolve(row:&Value,summary:&Value,report:&Value,id:&str)->R<Target>{
     let key=row["last_report_digest"].as_str().filter(|s|stable_id(s)).ok_or_else(unavailable)?;
@@ -50,29 +50,61 @@ fn resolve(row:&Value,summary:&Value,report:&Value,id:&str)->R<Target>{
         file_id:entry["file_identity"]["file_id"].as_str().ok_or_else(unavailable)?.into(),volume_instance:Some(instance)};
     Ok(Target{directory,exe,relative:relative.into(),root_json:root.clone(),registration:proof.clone(),entry:entry.clone(),identity})
 }
-impl QualificationCatalog{
+impl Target {
+    pub(super) fn dto(&self,id:&str)->R<Value>{
+        let key=super::manual_entry::entry_id(id,&super::manual_entry::owner_key(&self.directory),
+            &self.identity.volume_id,self.identity.volume_instance.as_deref().ok_or_else(changed)?,&self.identity.file_id);
+        Ok(json!({"entry_id":key,"source":"automatic","path":self.exe,"cwd":self.directory.path}))
+    }
+}
+
+pub(super) fn current_target(row:&Value,reports:&Value,report:&Value,id:&str)->R<Target>{
+    let key=row["last_report_digest"].as_str().filter(|s|stable_id(s)).ok_or_else(unavailable)?;
+    resolve(row,unique(reports,"report_digest",key)?,report,id)
+}
+
+impl QualificationCatalog {
     pub fn launch_candidate(&self,id:&str)->R<Value>{
+        self.launch_candidate_impl(id,None)
+    }
+
+    pub fn launch_candidate_entry(&self,id:&str,entry:&str,revision:i64)->R<Value>{
+        if !stable_id(entry)||revision<=0{return Err(err("ERR_VALIDATION","入口标识或版本无效。"))}
+        self.launch_candidate_impl(id,Some((entry,revision)))
+    }
+
+    fn launch_candidate_impl(&self,id:&str,selection:Option<(&str,i64)>)->R<Value>{
         if !stable_id(id){return Err(err("ERR_VALIDATION","候选标识无效。"))}
         self.ensure_current()?;
         let mut connection=current_catalog(&self.data,false)?;
         let tx=connection.transaction()?;
         let listing=list_snapshot(&tx,true)?;
         migration::verify_path(&self.data,&self.guard)?;
-        if let Some(selected)=super::manual_entry::prepare_launch(&tx,&listing,id)?{
+        let row=unique(&listing["items"],"provisional_id",id).map_err(|_|unavailable())?;
+        let choices=row["launch_choices"].as_array().filter(|list|!list.is_empty()).ok_or_else(unavailable)?;
+        let selected=match selection {
+            Some((entry,revision))=>{
+                if listing["global_revision"].as_i64()!=Some(revision){return Err(changed())}
+                unique(&row["launch_choices"],"entry_id",entry).map_err(|_|changed())?
+            }
+            None if choices.len()==1=>&choices[0],
+            None=>return Err(err("ERR_LAUNCH_UNAVAILABLE","此对象有多个入口，请先明确选择要启动的一项。")),
+        };
+        let entry=selected["entry_id"].as_str().ok_or_else(changed)?;
+        let pid=if selected["source"]=="manual"{
+            let live=super::manual_entry::prepare_launch(&tx,&listing,id,entry)?.ok_or_else(changed)?;
             tx.commit()?;
             migration::verify_path(&self.data,&self.guard)?;
-            let pid=super::manual_entry::start_selected(&selected)?;
-            eprintln!("ordinary_launch_created candidate_id={id} pid={pid} source=manual");
-            return Ok(json!({"started":true,"pid":pid}));
-        }
-        let row=unique(&listing["items"],"provisional_id",id).map_err(|_|unavailable())?;
-        let key=row["last_report_digest"].as_str().filter(|s|stable_id(s)).ok_or_else(unavailable)?;
-        let summary=unique(&listing["reports"],"report_digest",key)?;
-        let report=report_snapshot(&tx,key)?;
-        let target=resolve(row,summary,&report,id)?;
-        tx.commit()?;
-        migration::verify_path(&self.data,&self.guard)?;
-        let pid=start(&target)?;
+            super::manual_entry::start_selected(&live)?
+        }else{
+            let key=row["last_report_digest"].as_str().ok_or_else(changed)?;
+            let report=report_snapshot(&tx,key)?;
+            let target=current_target(row,&listing["reports"],&report,id)?;
+            if target.dto(id)?!=*selected{return Err(changed())}
+            tx.commit()?;
+            migration::verify_path(&self.data,&self.guard)?;
+            start(&target)?
+        };
         eprintln!("ordinary_launch_created candidate_id={id} pid={pid}");
         Ok(json!({"started":true,"pid":pid}))
     }
@@ -194,4 +226,60 @@ mod tests{
         std::fs::rename(&path,dir.join("old.exe")).unwrap();assert_eq!(start(&target).unwrap_err().code,"ERR_STALE_REVISION");
         std::fs::write(&path,&bytes).unwrap();assert_eq!(start(&target).unwrap_err().code,"ERR_STALE_REVISION");
     }
+    #[test]
+    fn automatic_target_coexists_without_counting_the_same_confirmed_exe_twice() {
+        use rusqlite::params;
+        let tmp=tempfile::tempdir().unwrap();
+        crate::initialize(tmp.path()).unwrap();
+        let mut c=current_catalog(tmp.path(),true).unwrap();
+        let tx=c.transaction().unwrap();
+        let (mut row,mut summary,report,id)=sample();
+        let raw=report.to_string();
+        let key=digest(raw.as_bytes());
+        row["last_report_digest"]=json!(key);
+        row["automatic_independent_role"]["basis_report_digest"]=json!(key);
+        row["group_evidence"]["automatic_installed_classification"]["basis_report_digest"]=json!(key);
+        summary["report_digest"]=json!(key);
+        tx.execute("INSERT INTO provisional_shallow_reports VALUES(?1,?2,?3,?4,?5,'t','t',1)",
+            params![key,summary["root_identity"]["volume_id"].as_str().unwrap(),summary["root_identity"]["file_id"].as_str().unwrap(),
+                summary["root_path"].as_str().unwrap(),raw]).unwrap();
+        let reports=json!([summary]);
+        let auto=current_target(&row,&reports,&report,&id).unwrap();
+        let expected=auto.dto(&id).unwrap();
+        let projection=|row:&Value|{
+            let mut items=[row.clone()];
+            super::super::manual_entry::project(&tx,&mut items,&reports).unwrap();
+            items[0]["launch_choices"].clone()
+        };
+        assert_eq!(projection(&row),json!([expected]));
+        let install_key=super::super::manual_entry::owner_key(&auto.directory);
+        let add=|rev,filename:&str,file_id:&str,preferred|{
+            let proof=json!({"volume_instance":auto.identity.volume_instance,
+                "stamp":{"file_identity":{"volume_id":auto.identity.volume_id,"file_id":file_id}}});
+            tx.execute("INSERT INTO provisional_manual_entrypoints VALUES(?1,?2,?3,?4,?5,?6,'t')",
+                params![rev,id,install_key,auto.directory.path,filename,proof.to_string()]).unwrap();
+            tx.execute("INSERT INTO provisional_active_launch_entries VALUES(?1,?2)",params![rev,preferred]).unwrap();
+        };
+        add(2,r"D:\Tools\Sample\Alternate.exe","0000000000000004",true);
+        let mixed=projection(&row);
+        assert_eq!(mixed.as_array().unwrap().len(),2);
+        assert_eq!(mixed[0]["source"],"manual");
+        assert_eq!(mixed[1],expected);
+        add(3,&auto.exe,&auto.identity.file_id,false);
+        let deduped=projection(&row);
+        assert_eq!(deduped.as_array().unwrap().len(),2);
+        assert_eq!(deduped[0],mixed[0]);
+        assert_eq!(deduped[1]["entry_id"],expected["entry_id"]);
+        assert_eq!(deduped[1]["source"],"manual");
+        tx.execute("DELETE FROM provisional_active_launch_entries WHERE confirmation_revision=3",[]).unwrap();
+        add(4,&auto.exe,"0000000000000005",false);
+        let replacement=projection(&row);
+        assert_eq!(replacement.as_array().unwrap().len(),2);
+        assert_ne!(replacement[1]["entry_id"],expected["entry_id"]);
+        assert_eq!(replacement[1]["path"],expected["path"]);
+        assert_eq!(row["group_evidence"]["automatic_installed_classification"]["proof"],report["automatic_installed_classification"]["groups"][0]["proof"]);
+        row["normal_observation"]["state"]=json!("partial");
+        assert!(projection(&row).is_null());
+    }
+
 }

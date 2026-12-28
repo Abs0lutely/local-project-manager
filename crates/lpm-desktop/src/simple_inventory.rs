@@ -49,6 +49,17 @@ fn valid_candidate_id(value: &Value) -> Option<&str> {
     })
 }
 
+fn launch_params(params: &Value) -> Option<(&str, Option<(&str, i64)>)> {
+    let fields = params.as_object()?;
+    let id = valid_candidate_id(fields.get("candidate_id")?)?;
+    match fields.len() {
+        1 => Some((id,None)),
+        3 => Some((id,Some((valid_candidate_id(fields.get("entry_id")?)?,
+            fields.get("expected_revision")?.as_i64().filter(|r|*r>0)?)))),
+        _ => None,
+    }
+}
+
 fn entry_confirm_params(p:&Value)->Option<(&str,&str,i64)>{
  let o=p.as_object().filter(|o|o.len()==4)?;
  if o.get("confirm")?.as_bool()!=Some(true){return None}
@@ -364,7 +375,8 @@ impl SimpleInventory {
             // Older callers without a new batch token cannot start a scan.
             "scope.simple_import" if explicit && selected_volume(&req.params).is_some() => return batch_stale(req.id),
             "scope.simple_stop" | "scope.simple_finish" if explicit && scan_control_params(&req.params).is_some()=>req.method.as_str(),
-            "scope.simple_open_location" | "scope.simple_launch_candidate" if explicit && candidate_id(&req.params).is_some() => req.method.as_str(),
+            "scope.simple_open_location" if explicit && candidate_id(&req.params).is_some() => req.method.as_str(),
+            "scope.simple_launch_candidate" if explicit && launch_params(&req.params).is_some() => req.method.as_str(),
             "scope.simple_confirm_entry" if explicit && entry_confirm_params(&req.params).is_some()=>req.method.as_str(),
             "scope.simple_cancel_entry" if explicit && entry_cancel_params(&req.params).is_some()=>req.method.as_str(),
             "scope.simple_change_category" if explicit && category_change(&req.params).is_some() => req.method.as_str(),
@@ -468,9 +480,9 @@ impl SimpleInventory {
                 Ok(value)=>json!({"jsonrpc":"2.0","id":req.id,"result":value}),Err(e)=>fault(req.id,rpc_code(e.code),e.code,&e.message)
             };
         }
-        if let Some(candidate)=candidate_id(&req.params).filter(|_|method=="scope.simple_launch_candidate"){
+        if let Some((candidate,selection))=launch_params(&req.params).filter(|_|method=="scope.simple_launch_candidate"){
             if self.has_active_scan_batch(){return fault(req.id,-32000,"ERR_BUSY","请先等待本轮盘点结束。")}
-            return match bound.as_ref().expect("bound above").launch_normal_candidate(candidate){
+            return match bound.as_ref().expect("bound above").launch_normal_candidate(candidate,selection){
                 Ok(value)=>json!({"jsonrpc":"2.0","id":req.id,"result":value}),
                 Err(e)=>fault(req.id,rpc_code(e.code),e.code,&e.message),
             };
@@ -711,4 +723,28 @@ fn manual_entry_confirmation_rejects_renderer_path_and_unconfirmed_or_missing_pi
  assert_eq!(host.dispatch(json!({"jsonrpc":"2.0","id":1,"method":"scope.simple_confirm_entry","params":{"candidate_id":id,"selection_token":token,"expected_revision":1,"confirm":true}}))["error"]["code"],-32009);
  assert_eq!(host.dispatch(json!({"jsonrpc":"2.0","id":1,"method":"scope.simple_cancel_entry","params":{"selection_token":token}}))["error"]["code"],-32009);
  assert_eq!(std::fs::read(data.join("catalog.sqlite3")).unwrap(),before);
+}
+
+#[cfg(test)]
+#[test]
+fn selected_launch_rejects_unbound_parameters_before_catalog_access() {
+    let tmp=tempfile::tempdir().unwrap();
+    let path=tmp.path().join("missing");
+    let host=SimpleInventory::new(path.clone(),true);
+    let id="a".repeat(64);
+    let entry="b".repeat(64);
+    let valid=json!({"candidate_id":id,"entry_id":entry,"expected_revision":1});
+    assert_eq!(launch_params(&valid),Some((id.as_str(),Some((entry.as_str(),1)))));
+    let call=|params|host.dispatch(json!({"jsonrpc":"2.0","id":1,"method":"scope.simple_launch_candidate","params":params}));
+    for (name,value) in [("path",json!("D:/arbitrary.exe")),("args",json!([])),("cwd",json!("D:/")),("env",json!({}))] {
+        let mut params=valid.clone();
+        params[name]=value;
+        assert_eq!(call(params)["error"]["code"],-32602);
+    }
+    for params in [json!({"candidate_id":id,"entry_id":entry}),
+        json!({"candidate_id":id,"entry_id":"bad","expected_revision":1}),
+        json!({"candidate_id":id,"entry_id":entry,"expected_revision":0})] {
+        assert_eq!(call(params)["error"]["code"],-32602);
+    }
+    assert!(!path.exists());
 }

@@ -1,8 +1,8 @@
-//! Explicit, one-entry local executable selection. Separate from scanner proof and formal assets.
-use super::{current_catalog,digest,list_snapshot,report_snapshot,manual_category,manual_items,open_location,QualificationCatalog,R,INSTALLED_POLICY,INSTALLED_VERIFIED,verified_installation_proof,known_installed_component};
+//! Explicit local executable confirmations. Separate from scanner proof and formal assets.
+use super::{launch,current_catalog,digest,list_snapshot,report_snapshot,manual_category,manual_items,open_location,QualificationCatalog,R,INSTALLED_POLICY,INSTALLED_VERIFIED,verified_installation_proof,known_installed_component};
 use crate::{err,migration,CoreError};
 use pandian_m1_scopes::{normalize,Identity};
-use rusqlite::{params,OptionalExtension,Transaction,TransactionBehavior};
+use rusqlite::{params,Transaction,TransactionBehavior};
 use serde_json::{json,Value};
 use std::collections::BTreeMap;
 #[cfg(windows)] use std::path::Path;
@@ -54,8 +54,8 @@ fn owner(row:&Value,reports:&Value,original:Option<&Value>)->R<Owner>{
    let parent=location.path.rsplit_once('\\').map(|(parent,_)|parent).ok_or_else(unavailable)?;
    if parent.trim_end_matches('\\').eq_ignore_ascii_case(location.root.trim_end_matches('\\')){return Err(err("ERR_LAUNCH_UNAVAILABLE","当前暂不支持直接位于盘符根目录的单文件入口。"))}
  }
- let scope=digest(json!([location.target_id.volume_id,location.target_id.volume_instance,location.target_id.file_id,location.file]).to_string().as_bytes());
- Ok(Owner{location,key:scope})
+ let key=owner_key(&location);
+ Ok(Owner{location,key})
 }
 fn owner_snapshot(tx:&Transaction<'_>,listing:&Value,id:&str)->R<Owner>{
  let row=open_location::unique(&listing["items"],"provisional_id",id).map_err(|_|unavailable())?;
@@ -99,14 +99,105 @@ fn observe(owner:&Owner,path:&str)->R<Live>{
 pub(super) struct Live{path:String,cwd:String,proof:Value}
 #[cfg(not(windows))]
 fn observe(_: &Owner,_:&str)->R<Live>{Err(unavailable())}
-fn chosen(tx:&Transaction<'_>,id:&str,owner:&Owner)->R<Option<Value>>{
- let row:Option<(String,String,String)>=tx.query_row("SELECT owner_path,entry_path,entry_json FROM provisional_manual_entrypoints WHERE candidate_id=?1 AND object_key=?2 ORDER BY revision DESC LIMIT 1",params![id,owner.key],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
- row.map(|(old,path,encoded)|->R<Value>{
-  let proof:Value=serde_json::from_str(&encoded).map_err(|_|changed())?;
-  let (cwd,_)=path.rsplit_once('\\').ok_or_else(changed)?;
-  Ok(json!({"owner_path":old,"path":path,"cwd":cwd,"proof":proof}))
- }).transpose()
+pub(super) fn owner_key(location: &open_location::Location) -> String {
+    let identity = &location.target_id;
+    digest(json!([identity.volume_id,identity.volume_instance,identity.file_id,location.file]).to_string().as_bytes())
 }
+
+pub(super) fn entry_id(candidate: &str, owner: &str, volume: &str, instance: &str, file: &str) -> String {
+    digest(json!(["ordinary_launch_entry_v1",candidate,owner,volume,instance,file]).to_string().as_bytes())
+}
+
+struct Saved {
+    revision: i64,
+    preferred: bool,
+    owner_path: String,
+    path: String,
+    proof: Value,
+    id: String,
+}
+
+fn proof_id(candidate: &str, owner: &str, proof: &Value) -> R<String> {
+    let identity = &proof["stamp"]["file_identity"];
+    Ok(entry_id(candidate,owner,
+        identity["volume_id"].as_str().ok_or_else(changed)?,
+        proof["volume_instance"].as_str().ok_or_else(changed)?,
+        identity["file_id"].as_str().ok_or_else(changed)?))
+}
+
+fn active_entries(tx: &Transaction<'_>, candidate: &str, object: &str) -> R<Vec<Saved>> {
+    let mut query = tx.prepare(
+        "SELECT h.revision,a.preferred,h.owner_path,h.entry_path,h.entry_json
+         FROM provisional_manual_entrypoints h
+         JOIN provisional_active_launch_entries a ON a.confirmation_revision=h.revision
+         WHERE h.candidate_id=?1 AND h.object_key=?2 ORDER BY a.preferred DESC,h.revision",
+    )?;
+    let mut rows = query.query(params![candidate,object])?;
+    let mut entries = Vec::new();
+    while let Some(row) = rows.next()? {
+        let proof: Value = serde_json::from_str(&row.get::<_,String>(4)?).map_err(|_|changed())?;
+        entries.push(Saved {
+            revision: row.get(0)?,
+            preferred: row.get(1)?,
+            owner_path: row.get(2)?,
+            path: row.get(3)?,
+            id: proof_id(candidate,object,&proof)?,
+            proof,
+        });
+    }
+    if !entries.is_empty() && entries.iter().filter(|entry|entry.preferred).count()!=1 {
+        return Err(changed());
+    }
+    Ok(entries)
+}
+
+fn activate_confirmation(tx: &Transaction<'_>, candidate: &str, owner: &Owner, live: &Live, revision: i64) -> R<()> {
+    let entries = active_entries(tx,candidate,&owner.key)?;
+    let id = proof_id(candidate,&owner.key,&live.proof)?;
+    let mut preferred = entries.is_empty();
+    // One active proof per physical EXE and per path slot. Preserve superseded
+    // confirmations and transfer their preferred flag only when replacing a slot.
+    for prior in entries.iter().filter(|e|e.id==id||e.path.eq_ignore_ascii_case(&live.path)) {
+        tx.execute("DELETE FROM provisional_active_launch_entries WHERE confirmation_revision=?",[prior.revision])?;
+        preferred |= prior.preferred;
+    }
+    tx.execute("INSERT INTO provisional_active_launch_entries VALUES(?1,?2)",params![revision,preferred])?;
+    Ok(())
+}
+
+impl Saved {
+    fn dto(&self) -> R<Value> {
+        let (cwd,_) = self.path.rsplit_once('\\').ok_or_else(changed)?;
+        Ok(json!({"entry_id":self.id,"source":"manual","path":self.path,"cwd":cwd}))
+    }
+    fn recheck(&self, owner: &Owner) -> R<Live> {
+        if !self.owner_path.eq_ignore_ascii_case(&owner.location.path) { return Err(changed()); }
+        let live = observe(owner,&self.path)?;
+        if live.proof!=self.proof { return Err(changed()); }
+        Ok(live)
+    }
+}
+
+fn choices(tx: &Transaction<'_>, row: &Value, reports: &Value, report: Option<&Value>, id: &str, owner: Option<&Owner>) -> R<Vec<Value>> {
+    let mut options = Vec::new();
+    if let Some(owner) = owner {
+        for saved in active_entries(tx,id,&owner.key)? {
+            options.push(saved.dto()?);
+        }
+    }
+    if let Some(target) = report.filter(|_|!row["automatic_independent_role"].is_null()).and_then(|r|launch::current_target(row,reports,r,id).ok()) {
+        let automatic = target.dto(id)?;
+        if !options.iter().any(|option|{
+            option["entry_id"]==automatic["entry_id"] ||
+                option["path"].as_str().zip(automatic["path"].as_str())
+                    .is_some_and(|(saved,observed)|saved.eq_ignore_ascii_case(observed))
+        }) {
+            options.push(automatic);
+        }
+    }
+    Ok(options)
+}
+
 pub(super) fn project(tx:&Transaction<'_>,items:&mut [Value],reports:&Value)->R<()>{
  let mut cache=BTreeMap::<String,Value>::new();
  for row in items{
@@ -117,9 +208,13 @@ pub(super) fn project(tx:&Transaction<'_>,items:&mut [Value],reports:&Value)->R<
    if !cache.contains_key(key){cache.insert(key.into(),report_snapshot(tx,key)?);}
    cache.get(key)
   };
-  let Ok(o)=owner(row,reports,report)else{continue};
-  row["manual_launch_available"]=json!(true);
-  if let Some(saved)=chosen(tx,&id,&o)?{row["manual_launch_entry"]=json!({"path":saved["path"],"cwd":saved["cwd"]});}
+  let owner=owner(row,reports,report).ok();
+  if owner.is_some(){row["manual_launch_available"]=json!(true);}
+  let entries=choices(tx,row,reports,report,&id,owner.as_ref())?;
+  if let Some(first)=entries.first(){
+   if first["source"]=="manual"{row["manual_launch_entry"]=json!({"path":first["path"],"cwd":first["cwd"]});}
+   row["launch_choices"]=json!(entries);
+  }
  }
  Ok(())
 }
@@ -147,21 +242,22 @@ impl QualificationCatalog{
   let next=expected.checked_add(1).ok_or_else(changed)?;
   if tx.execute("UPDATE catalog_meta SET global_revision=?1,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=1 AND global_revision=?2",params![next,expected])?!=1{return Err(changed())}
   tx.execute("INSERT INTO provisional_manual_entrypoints VALUES(?1,?2,?3,?4,?5,?6,strftime('%Y-%m-%dT%H:%M:%fZ','now'))",params![next,id,owner.key,owner.location.path,live.path,live.proof.to_string()])?;
+  activate_confirmation(&tx,id,&owner,&live,next)?;
+  let row=open_location::unique(&listing["items"],"provisional_id",id)?;
+  let report=if row["source_family"]=="manual_items"{None}else{Some(report_snapshot(&tx,row["last_report_digest"].as_str().ok_or_else(changed)?)?)};
+  let entries=choices(&tx,row,&listing["reports"],report.as_ref(),id,Some(&owner))?;
   #[cfg(windows)] live.lease.recheck_volume().map_err(|_|changed())?;
   migration::verify_path(&self.data,&self.guard)?;
   tx.commit()?;
-  Ok(json!({"saved":true,"path":live.path,"cwd":live.cwd,"global_revision":next}))
+  Ok(json!({"saved":true,"path":live.path,"cwd":live.cwd,"global_revision":next,"launch_choices":entries}))
  }
 }
-/// Prefer the user's confirmed entry only for the exact same currently eligible object.
-/// Invalid saved entries intentionally fail, not silently fall back.
-pub(super) fn prepare_launch(tx:&Transaction<'_>,listing:&Value,id:&str)->R<Option<Live>>{
- let Ok(o)=owner_snapshot(tx,listing,id)else{return Ok(None)};
- let Some(saved)=chosen(tx,id,&o)?else{return Ok(None)};
- if !saved["owner_path"].as_str().is_some_and(|p|p.eq_ignore_ascii_case(&o.location.path)){return Err(changed())}
- let valid=observe(&o,saved["path"].as_str().ok_or_else(changed)?)?;
- if valid.proof!=saved["proof"]{return Err(changed())}
- Ok(Some(valid))
+/// An explicit selection can only resolve its own proof. In particular a stale
+/// manual confirmation must never switch to the scanner's observation.
+pub(super) fn prepare_launch(tx: &Transaction<'_>, listing: &Value, id: &str, selected: &str) -> R<Option<Live>> {
+    let Ok(owner)=owner_snapshot(tx,listing,id)else{return Ok(None)};
+    active_entries(tx,id,&owner.key)?.into_iter().find(|e|e.id==selected)
+        .map(|entry|entry.recheck(&owner)).transpose()
 }
 pub(super) fn start_selected(valid:&Live)->R<u32>{
  #[cfg(windows)]{
@@ -212,4 +308,145 @@ mod tests{
       assert_eq!(std::fs::read(data.join("catalog.sqlite3")).unwrap(),after);
     }
 
+}
+
+#[cfg(all(test,not(windows)))]
+mod active_entries_tests {
+    use super::*;
+
+    fn fixture_owner(path:&str, file:&str) -> Owner {
+        let root=Identity{volume_id:"win-00000001".into(),volume_instance:Some("11111111-2222-3333-4444-555555555555".into()),file_id:"0001".into()};
+        let location=open_location::Location{
+            root:r"D:\".into(),path:path.into(),target_id:Identity{file_id:file.into(),..root.clone()},
+            root_id:root,file:false,
+        };
+        Owner{key:owner_key(&location),location}
+    }
+
+    fn record(tx:&Transaction<'_>,id:&str,owner:&Owner,path:&str,file:&str,revision:i64) -> String {
+        let proof=json!({"volume_instance":owner.location.target_id.volume_instance,"stamp":{
+            "file_identity":{"volume_id":owner.location.target_id.volume_id,"file_id":file},"metadata_stamp":{"changed":revision}
+        }});
+        let live=Live{path:path.into(),cwd:owner.location.path.clone(),proof};
+        tx.execute("INSERT INTO provisional_manual_entrypoints VALUES(?1,?2,?3,?4,?5,?6,'t')",
+            params![revision,id,owner.key,owner.location.path,live.path,live.proof.to_string()]).unwrap();
+        activate_confirmation(tx,id,owner,&live,revision).unwrap();
+        proof_id(id,&owner.key,&live.proof).unwrap()
+    }
+
+    #[test]
+    fn current_entries_keep_preferred_and_history_after_reconfirm_replace_and_reopen() {
+        let dir=tempfile::tempdir().unwrap();
+        crate::initialize(dir.path()).unwrap();
+        let owner=fixture_owner(r"D:\Fixture","0002");
+        let other=fixture_owner(r"D:\Fixture","0003");
+        let obj=json!([owner.location.target_id.volume_id,owner.location.target_id.volume_instance,"0002",false]);
+        let id=digest(json!(["manual-item-v1",obj]).to_string().as_bytes());
+        let mut db=current_catalog(dir.path(),true).unwrap();
+        let tx=db.transaction().unwrap();
+        tx.execute("INSERT INTO provisional_manual_items VALUES(?1,?2,?3,'0002','D:\\','0001','D:\\Fixture',0,'Fixture','independent',2,'t')",
+            params![id,owner.location.target_id.volume_id,owner.location.target_id.volume_instance]).unwrap();
+        let first=record(&tx,&id,&owner,r"D:\Fixture\One.exe","0010",3);
+        let second=record(&tx,&id,&owner,r"D:\Fixture\Two.exe","0020",4);
+        let moved=record(&tx,&id,&owner,r"D:\Fixture\Renamed.exe","0020",5);
+        let replacement=record(&tx,&id,&owner,r"D:\Fixture\one.EXE","0030",6);
+        let unrelated=record(&tx,&id,&other,r"D:\Fixture\One.exe","0010",7);
+        assert_eq!(second,moved);
+        assert_ne!(replacement,first);
+        assert_ne!(first,unrelated);
+        tx.execute("UPDATE catalog_meta SET global_revision=7",[]).unwrap();
+        tx.commit().unwrap();
+        drop(db);
+        let cat=QualificationCatalog::open(dir.path()).unwrap();
+        let listing=cat.list_normal_roles().unwrap();
+        let row=&listing["items"][0];
+        assert_eq!(row["launch_choices"],json!([
+            {"entry_id":replacement,"source":"manual","path":r"D:\Fixture\one.EXE","cwd":r"D:\Fixture"},
+            {"entry_id":second,"source":"manual","path":r"D:\Fixture\Renamed.exe","cwd":r"D:\Fixture"},
+        ]));
+        assert_eq!(cat.launch_candidate(&id).unwrap_err().code,"ERR_LAUNCH_UNAVAILABLE");
+        for (selected,rev) in [(&first,7),(&unrelated,7),(&second,6)] {
+            assert_eq!(cat.launch_candidate_entry(&id,selected,rev).unwrap_err().code,"ERR_STALE_REVISION");
+        }
+        assert_eq!(cat.launch_candidate_entry(&id,&second,7).unwrap_err().code,"ERR_LAUNCH_UNAVAILABLE");
+        let scan = tempfile::tempdir().unwrap();
+        std::fs::create_dir(scan.path().join("Sample")).unwrap();
+        std::fs::write(scan.path().join("Sample/package.json"),b"{}").unwrap();
+        crate::invoke(dir.path(),"discovery.import_shallow",json!({"root":scan.path()})).unwrap();
+        let rescanned=cat.list_normal_roles().unwrap();
+        assert_eq!(open_location::unique(&rescanned["items"],"provisional_id",&id).unwrap()["launch_choices"],row["launch_choices"]);
+        let ignored=cat.set_candidate_ignored(&id,true,rescanned["global_revision"].as_i64().unwrap()).unwrap();
+        let revision=ignored["global_revision"].as_i64().unwrap();
+        assert!(open_location::unique(&cat.list_normal_roles().unwrap()["items"],"provisional_id",&id).unwrap()["launch_choices"].is_null());
+        assert!(cat.launch_candidate_entry(&id,&second,revision).is_err());
+        let restored=cat.set_candidate_ignored(&id,false,revision).unwrap();
+        let rev=restored["global_revision"].as_i64().unwrap();
+        assert_eq!(open_location::unique(&cat.list_normal_roles().unwrap()["items"],"provisional_id",&id).unwrap()["launch_choices"],row["launch_choices"]);
+        cat.change_candidate_category(&id,"model",rev).unwrap();
+        assert!(open_location::unique(&cat.list_normal_roles().unwrap()["items"],"provisional_id",&id).unwrap()["launch_choices"].is_null());
+        let db=current_catalog(dir.path(),false).unwrap();
+        assert_eq!(db.query_row("SELECT count(*) FROM provisional_manual_entrypoints",[],|r|r.get::<_,i64>(0)).unwrap(),5);
+    }
+}
+
+#[cfg(all(test,windows))]
+#[test]
+fn two_native_confirmations_recheck_only_the_explicitly_selected_exe() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("catalog");
+    let directory = tmp.path().join("Fixture");
+    std::fs::create_dir(&data).unwrap();
+    std::fs::create_dir(&directory).unwrap();
+    crate::initialize(&data).unwrap();
+    // Inert PE headers. These fixtures must never be passed to the OS launcher.
+    let mut bytes = vec![0u8;512];
+    bytes[..2].copy_from_slice(b"MZ");
+    bytes[60..64].copy_from_slice(&64u32.to_le_bytes());
+    bytes[64..68].copy_from_slice(b"PE\0\0");
+    bytes[68..70].copy_from_slice(&0x8664u16.to_le_bytes());
+    bytes[70..72].copy_from_slice(&1u16.to_le_bytes());
+    bytes[84..86].copy_from_slice(&112u16.to_le_bytes());
+    bytes[86..88].copy_from_slice(&0x22u16.to_le_bytes());
+    bytes[88..90].copy_from_slice(&0x20bu16.to_le_bytes());
+    bytes[156..158].copy_from_slice(&2u16.to_le_bytes());
+    let one = directory.join("Plain.exe");
+    let two = directory.join("Alternate.exe");
+    for path in [&one,&two]{std::fs::write(path,&bytes).unwrap();}
+    let cat = QualificationCatalog::open(&data).unwrap();
+    let p=cat.preview_manual_item(directory.to_str().unwrap(),false).unwrap();
+    let added=cat.add_manual_item(p["path"].as_str().unwrap(),false,p["selection_token"].as_str().unwrap(),"Fixture","independent",p["expected_revision"].as_i64().unwrap()).unwrap();
+    let id=added["candidate_id"].as_str().unwrap();
+    let save=|file:&Path|{
+        let p=cat.preview_manual_entry(id,file.to_str().unwrap()).unwrap();
+        cat.confirm_manual_entry(id,p["path"].as_str().unwrap(),p["selection_token"].as_str().unwrap(),p["expected_revision"].as_i64().unwrap()).unwrap()
+    };
+    let first=save(&one);
+    let second=save(&two);
+    assert_eq!(second["launch_choices"][0],first["launch_choices"][0]);
+    let e1=second["launch_choices"][0]["entry_id"].as_str().unwrap();
+    let e2=second["launch_choices"][1]["entry_id"].as_str().unwrap();
+    assert_ne!(e1,e2);
+    let mut db=current_catalog(&data,false).unwrap();
+    let tx=db.transaction().unwrap();
+    let list=list_snapshot(&tx,true).unwrap();
+    for (entry,path) in [(e1,&one),(e2,&two)]{
+        let picked=prepare_launch(&tx,&list,id,entry).unwrap().unwrap();
+        assert_eq!(picked.path,path.to_str().unwrap());
+        assert_eq!(picked.cwd,directory.to_str().unwrap());
+    }
+    assert!(prepare_launch(&tx,&list,id,&"0".repeat(64)).unwrap().is_none());
+    std::fs::rename(&two,directory.join("HeldOld.exe")).unwrap();
+    assert_eq!(prepare_launch(&tx,&list,id,e2).err().unwrap().code,"ERR_STALE_REVISION");
+    std::fs::write(&two,&bytes).unwrap();
+    assert_eq!(prepare_launch(&tx,&list,id,e2).err().unwrap().code,"ERR_STALE_REVISION");
+    assert!(prepare_launch(&tx,&list,id,e1).unwrap().is_some());
+    tx.commit().unwrap();
+    drop(db);
+    let updated=save(&two);
+    assert_eq!(updated["launch_choices"].as_array().unwrap().len(),2);
+    assert_eq!(updated["launch_choices"][0],second["launch_choices"][0]);
+    assert_ne!(updated["launch_choices"][1]["entry_id"],e2);
+    drop(cat);
+    let reopened=QualificationCatalog::open(&data).unwrap().list_normal_roles().unwrap();
+    assert_eq!(reopened["items"][0]["launch_choices"],updated["launch_choices"]);
 }

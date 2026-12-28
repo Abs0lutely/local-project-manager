@@ -249,7 +249,19 @@ function observationTime(v?:string|null){
  if(!v)return "未知";
  const date=new Date(v);return Number.isNaN(date.valueOf())?"未知":date.toLocaleString("zh-CN",{hour12:false});
 }
-type DisplayRow={id:string;manualLaunchAvailable?:boolean;manualLaunchEntry?:{path:string;cwd:string};observation?:Observation;manualRecordedAt?:string;manualAdded?:boolean;manualFile?:boolean;automaticMatches?:DisplayRow[];manualIgnored?:boolean;automaticEffective?:ManualCategory;additionalCollection?:{category:ManualCategory;path:string;report:string;observation?:Observation};manualCategory?:ManualCategory;categoryEditable?:boolean;name:string;path:string;drive:string|null;family:string;members:number;category:Category;historical:boolean;projectLanguage?:string;projectEntry?:string;projectBasis?:string;installedBasis?:string;mainEntry?:string;componentReason?:string;componentSource?:string;archiveBasis?:string;aliasPaths?:string[];modelFormat?:string;detailEvidence?:DetailEvidence};
+type LaunchChoice={id:string;source:"manual"|"automatic";path:string;cwd:string};
+function readLaunchChoices(raw:unknown):LaunchChoice[]{
+ if(!Array.isArray(raw)||raw.length===0)throw malformed();
+ const seen=new Set<string>();
+ return raw.map(item=>{
+  if(!obj(item)||!exact(item,["entry_id","source","path","cwd"])||!digest(item.entry_id)||
+     (item.source!=="manual"&&item.source!=="automatic")||typeof item.path!=="string"||typeof item.cwd!=="string"||
+     !item.path||!item.cwd||seen.has(item.entry_id as string))throw malformed();
+  const id=item.entry_id as string;seen.add(id);
+  return {id,source:item.source,path:item.path,cwd:item.cwd};
+ });
+}
+type DisplayRow={id:string;launchChoices?:LaunchChoice[];manualLaunchAvailable?:boolean;manualLaunchEntry?:{path:string;cwd:string};observation?:Observation;manualRecordedAt?:string;manualAdded?:boolean;manualFile?:boolean;automaticMatches?:DisplayRow[];manualIgnored?:boolean;automaticEffective?:ManualCategory;additionalCollection?:{category:ManualCategory;path:string;report:string;observation?:Observation};manualCategory?:ManualCategory;categoryEditable?:boolean;name:string;path:string;drive:string|null;family:string;members:number;category:Category;historical:boolean;projectLanguage?:string;projectEntry?:string;projectBasis?:string;installedBasis?:string;mainEntry?:string;componentReason?:string;componentSource?:string;archiveBasis?:string;aliasPaths?:string[];modelFormat?:string;detailEvidence?:DetailEvidence};
 function sameVolumeIdentity(v:unknown,root:Record<string,unknown>):boolean{
  return obj(v)&&v.volume_id===root.volume_id&&typeof v.file_id==="string"&&!!v.file_id;
 }
@@ -380,14 +392,15 @@ function displayRows(value:Json):LibraryListing{
  }
  const ids=new Set<string>(),rows:DisplayRow[]=[];
  const observations=new Map<string,Observation>();
- const launchChoices=new Map<string,{manualLaunchAvailable?:boolean;manualLaunchEntry?:{path:string;cwd:string}}>();
+ const launchChoices=new Map<string,Pick<DisplayRow,"manualLaunchAvailable"|"manualLaunchEntry"|"launchChoices">>();
  const manual=new Map<string,{manualIgnored?:boolean;automaticEffective?:ManualCategory;manualCategory?:ManualCategory;categoryEditable?:boolean;additionalCollection?:DisplayRow["additionalCollection"]}>();
  for(const i of value.items){
   if(obj(i)&&typeof i.provisional_id==="string"){
    const entry=i.manual_launch_entry;
-   if(i.manual_launch_available===true){
+   if(i.manual_launch_available===true||i.launch_choices!==undefined){
     if(entry!==undefined&&(!obj(entry)||typeof entry.path!=="string"||typeof entry.cwd!=="string"))throw malformed();
-    launchChoices.set(i.provisional_id,{manualLaunchAvailable:true,...(obj(entry)?{manualLaunchEntry:{path:entry.path as string,cwd:entry.cwd as string}}:{})});
+    launchChoices.set(i.provisional_id,{manualLaunchAvailable:i.manual_launch_available===true,
+     launchChoices:i.launch_choices===undefined?undefined:readLaunchChoices(i.launch_choices),...(obj(entry)?{manualLaunchEntry:{path:entry.path as string,cwd:entry.cwd as string}}:{})});
    }
    const observation=observationOf(i.normal_observation);if(observation)observations.set(i.provisional_id,observation);
    if(i.manual_category!==undefined&&!isManualCategory(i.manual_category))throw malformed();
@@ -604,27 +617,44 @@ function OpenCandidateLocation({candidateId}:{candidateId:string}){
   <p role="status">{busy?"正在核对位置…":status}</p>
  </div>;
 }
-function LaunchCandidate({row}:{row:DisplayRow}){
+function LaunchCandidate({row,revision}:{row:DisplayRow;revision:number}){
  const active=useRef(false),[busy,setBusy]=useState(false),[status,setStatus]=useState("");
- const directory=row.manualLaunchEntry?.cwd??row.path.replaceAll("/","\\").replace(/\\+$/,"");
- const entry=row.manualLaunchEntry?.path??(directory+"\\"+row.mainEntry);
+ const choices=row.launchChoices??[];
+ const [entryId,setEntryId]=useState("");
+ const selected=choices.find(entry=>entry.id===entryId);
+ // An option removed by a refresh must be picked again explicitly.
+ const choice=selected??(!entryId?choices[0]:undefined);
+ const directory=choice?.cwd??row.manualLaunchEntry?.cwd??row.path.replaceAll("/","\\").replace(/\\+$/,"");
+ const entry=choice?.path??row.manualLaunchEntry?.path??(directory+"\\"+row.mainEntry);
  async function launch(){
-  if(active.current)return;
+  if(active.current||(choices.length>0&&!choice))return;
   active.current=true;setBusy(true);setStatus("");
   try{
-   const result=await rpc("scope.simple_launch_candidate",{candidate_id:row.id});
+   const result=await rpc("scope.simple_launch_candidate",choice?
+    {candidate_id:row.id,entry_id:choice.id,expected_revision:revision}:{candidate_id:row.id});
    if(!obj(result)||result.started!==true||!count(result.pid)||result.pid===0)throw malformed();
    setStatus("已发出启动请求（进程已创建）。程序内部是否准备就绪，请在原程序查看。");
   }catch(error){setStatus(message(error));}
   finally{active.current=false;setBusy(false);}
  }
  return <div className="actions">
-  <div>{row.manualLaunchEntry&&<p>启动入口来源：人工确认（不覆盖自动识别证据）</p>}<p>启动入口：{entry}</p><p>工作目录：{directory}；无额外参数或环境变量。</p></div>
-  <button type="button" disabled={busy} onClick={()=>void launch()}>启动</button>
+  {(choices.length>1||(choices.length===1&&!choice))&&<label style={{minWidth:0,maxWidth:"100%"}}>启动入口
+   <select style={{maxWidth:"100%"}} value={choice?.id??""} disabled={busy} onChange={e=>{setEntryId(e.target.value);setStatus("");}}>
+    {!choice&&<option value="" disabled>请选择启动入口</option>}
+    {choices.map((option,index)=><option key={option.id} value={option.id}>
+     {option.path}（{option.source==="manual"?"人工确认":"自动核对"}{index===0?"，首选":""}）
+    </option>)}
+   </select>
+  </label>}
+  {(choice||choices.length===0)&&<div>
+   {(choice||row.manualLaunchEntry)&&<p>启动入口来源：{choice?.source==="automatic"?"自动核对":"人工确认"}</p>}
+   <p>启动入口：{entry}</p><p>工作目录：{directory}；无额外参数或环境变量。</p>
+  </div>}
+  <button type="button" disabled={busy||(choices.length>0&&!choice)} onClick={()=>void launch()}>启动</button>
   <p role="status">{busy?"正在核对并启动…":status}</p>
  </div>;
 }
-function ChooseLaunchEntry({row,onSaved}:{row:DisplayRow;onSaved:(entry:{path:string;cwd:string},revision:number)=>void}){
+function ChooseLaunchEntry({row,onSaved}:{row:DisplayRow;onSaved:(entries:LaunchChoice[],revision:number)=>void}){
  type Preview={token:string;path:string;cwd:string;revision:number};
  const active=useRef(false),[pending,setPending]=useState<Preview|null>(null),[busy,setBusy]=useState(false),[status,setStatus]=useState("");
  async function choose(){
@@ -648,7 +678,9 @@ function ChooseLaunchEntry({row,onSaved}:{row:DisplayRow;onSaved:(entry:{path:st
    if(confirm){
     const r=await rpc("scope.simple_confirm_entry",{candidate_id:row.id,selection_token:pending.token,expected_revision:pending.revision,confirm:true});
     if(!obj(r)||r.saved!==true||r.path!==pending.path||r.cwd!==pending.cwd||!count(r.global_revision))throw malformed();
-    onSaved({path:pending.path,cwd:pending.cwd},r.global_revision);setStatus("已保存人工确认入口，尚未启动程序。");
+    const entries=readLaunchChoices(r.launch_choices);
+    if(!entries.some(entry=>entry.source==="manual"&&entry.path===pending.path&&entry.cwd===pending.cwd))throw malformed();
+    onSaved(entries,r.global_revision);setStatus("已保存人工确认入口，尚未启动程序。");
    }else{
     const r=await rpc("scope.simple_cancel_entry",{selection_token:pending.token});if(!obj(r)||r.canceled!==true)throw malformed();
     setStatus("已取消确认，没有修改入口。");
@@ -656,7 +688,7 @@ function ChooseLaunchEntry({row,onSaved}:{row:DisplayRow;onSaved:(entry:{path:st
   }catch(e){setStatus(message(e));}finally{setPending(null);active.current=false;setBusy(false);}
  }
  return <div className="actions">
-  {!pending?<button type="button" disabled={busy} onClick={()=>void choose()}>{row.manualLaunchEntry?"重新选择启动入口":"选择启动入口"}</button>:
+  {!pending?<button type="button" disabled={busy} onClick={()=>void choose()}>{row.launchChoices?.length||row.manualLaunchEntry||row.mainEntry?(row.manualFile?"重新确认启动入口":"添加另一个入口"):"选择启动入口"}</button>:
    <div><p>仅选择本对象自身目录内的日常启动 EXE，不是安装、卸载或更新工具。</p>
     <p>确认入口：{pending.path}</p><p>工作目录：{pending.cwd}；保存不会自动启动。</p>
     <button type="button" disabled={busy} onClick={()=>void finish(true)}>确认保存入口</button>
@@ -972,13 +1004,13 @@ export function UnclassifiedLibrary({ready,visible,category="unclassified",onCat
    <fieldset disabled={entryRefreshing} style={{border:0,padding:0,margin:0,minWidth:0}}>
    <OpenCandidateLocation key={"location-"+detail.id} candidateId={detail.id}/>
    {!detail.manualIgnored&&detail.manualLaunchAvailable&&(effective(detail)==="independent"||effective(detail)==="project"||effective(detail)==="bundle"||(effective(detail)==="installed"&&!detail.manualCategory))&&
-    <ChooseLaunchEntry key={"choose-entry-"+detail.id} row={detail} onSaved={(entry,next)=>setListing(current=>next<current.revision?current:{...current,revision:next,
-      rows:current.rows.map(row=>row.id===detail.id?{...row,manualLaunchEntry:entry}:row)})}/>}
+    <ChooseLaunchEntry key={"choose-entry-"+detail.id} row={detail} onSaved={(entries,next)=>setListing(current=>next<current.revision?current:{...current,revision:next,
+      rows:current.rows.map(row=>row.id===detail.id?{...row,launchChoices:entries}:row)})}/>}
    {!detail.manualIgnored&&(
-    (detail.manualLaunchAvailable&&detail.manualLaunchEntry&&(effective(detail)==="independent"||effective(detail)==="project"||effective(detail)==="bundle"||(effective(detail)==="installed"&&!detail.manualCategory)))
+    (detail.manualLaunchAvailable&&(detail.launchChoices?.some(choice=>choice.source==="manual")||detail.manualLaunchEntry)&&(effective(detail)==="independent"||effective(detail)==="project"||effective(detail)==="bundle"||(effective(detail)==="installed"&&!detail.manualCategory)))
     ||(detail.category==="independent"&&effective(detail)==="independent"&&!detail.manualAdded&&!detail.additionalCollection
     &&!detail.historical&&detail.observation?.state==="observed"&&detail.mainEntry))
-    &&<LaunchCandidate key={"launch-"+detail.id} row={detail}/>}
+    &&<LaunchCandidate key={"launch-"+detail.id} row={detail} revision={revision}/>}
    {!detail.manualIgnored&&<ChangeCandidateCategory key={"category-"+detail.id} row={detail} revision={revision} onSaved={(value,next)=>{
     setListing(current=>next<current.revision?current:{...current,revision:next,rows:current.rows.map(row=>row.id===detail.id?{...row,manualCategory:value}:row)});
     refreshEntryEligibility();

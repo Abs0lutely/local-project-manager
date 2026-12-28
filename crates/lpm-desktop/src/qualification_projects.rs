@@ -32,10 +32,13 @@ impl QualificationProjects {
             .open_candidate_location(id)
     }
 
-    pub(super) fn launch_normal_candidate(&self,id:&str)->Result<Value,lpm_core::CoreError>{
-        self.catalog.as_ref().filter(|_|self.classify_projects)
-            .ok_or_else(||lpm_core::CoreError{code:"ERR_AUTH_DENIED",message:"请先打开普通项目库。".into()})?
-            .launch_candidate(id)
+    pub(super) fn launch_normal_candidate(&self,id:&str,selection:Option<(&str,i64)>)->Result<Value,lpm_core::CoreError>{
+        let catalog = self.catalog.as_ref().filter(|_|self.classify_projects)
+            .ok_or_else(||lpm_core::CoreError{code:"ERR_AUTH_DENIED",message:"请先打开普通项目库。".into()})?;
+        match selection {
+            Some((entry,revision))=>catalog.launch_candidate_entry(id,entry,revision),
+            None=>catalog.launch_candidate(id),
+        }
     }
 
     pub(super) fn preview_normal_entry(&self,id:&str,path:&str)->Result<Value,lpm_core::CoreError>{
