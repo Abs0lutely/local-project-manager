@@ -23,7 +23,15 @@ fn validated(report:&Value,root:&Value)->R<Option<(String,Vec<Value>)>>{
            (verified_path(l,".bat")||verified_path(l,".cmd"))&&l["size_bytes"].as_u64().is_some_and(|n|n<=pandian_scanner::shallow_ai_bundle::MAX_LAUNCHER_BYTES as u64)&&
            verified_path(rt,"/python.exe")&&verified_path(app,".py");
         let given=p["resource_binding"].as_str();
-        let resource=member(r,root)&&r["relative_path"].as_str().is_some_and(pandian_scanner::shallow_ai_bundle::model_resource_path);
+        let probe_ok=p.get("resource_probe").is_none_or(|h|{
+            let parent=r["relative_path"].as_str().and_then(|s|s.rsplit_once('/')).map(|(d,_)|d);
+            let n=h["headers_checked"].as_u64().unwrap_or(0);
+            h["policy"]=="observed_model_folder_pytorch_metadata_v1"&&p["status"]=="verified"&&
+            parent.is_some_and(pandian_scanner::shallow_ai_bundle::resource_dir)&&h["model_payload_read"]==false&&
+            (1..=3).contains(&n)&&h["directories_considered"].as_u64().is_some_and(|v|(1..=4).contains(&v))&&
+            h["metadata_bytes_read"].as_u64().is_some_and(|v|v>0&&v<=n*4096)
+        });
+        let resource=probe_ok&&member(r,root)&&r["relative_path"].as_str().is_some_and(pandian_scanner::shallow_ai_bundle::model_resource_path);
         let tool_ok=member(tool,root)&&verified_path(tool,"/ffmpeg.exe")&&tool["identity"]!=rt["identity"]&&
             tool["relative_path"].as_str().and_then(|s|s.rsplit_once('/')).map(|(d,_)|d)==rt["relative_path"].as_str().and_then(|s|s.rsplit_once('/')).map(|(d,_)|d);
         let explicit=p["resource_reference"].as_str().is_some_and(|path|{
@@ -42,7 +50,7 @@ fn validated(report:&Value,root:&Value)->R<Option<(String,Vec<Value>)>>{
         };
         if !dirs::relative(path)||!paths.insert(path)||!ids.insert(id)||!dirs::local_id(&p["directory_identity"],root)||
             (path==".")!=(p["directory_identity"]==*root)||p["directory_stamp"]["identity"]!=p["directory_identity"]||
-            !status||p["launcher_text_retained"]!=false||p["resource_contents_read"]!=false||p["execution_verified"]!=false||
+            !probe_ok||!status||p["launcher_text_retained"]!=false||p["resource_contents_read"]!=false||p["execution_verified"]!=false||
             !p["launcher_bytes_read"].as_u64().is_some_and(|n|n<=((pandian_scanner::shallow_ai_bundle::MAX_LAUNCHER_BYTES*pandian_scanner::shallow_ai_bundle::MAX_LAUNCHERS) as u64)&&(!bound||n>=l["size_bytes"].as_u64().unwrap_or(u64::MAX))){return Err(invalid_report())}
     }
     Ok(Some((instance.to_owned(),items.clone())))

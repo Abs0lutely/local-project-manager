@@ -28,3 +28,25 @@ runtime-name groups whose entire evidence is explicitly witnessed python/ffmpeg
 paths; other descendants, installed registration and prior distinct physical
 identity are preserved. The raw source rows and historical reports are not
 deleted. No formal asset is registered and no schema or migration changes.
+
+### Same-scan bounded model-folder check
+
+When the default shallow walk has already seen an ordinary directory named
+`models`, `pretrained_models`, `model_weights`, or `checkpoints` exactly
+at its depth boundary, a candidate whose static launcher, local Python,
+application, and model argument or paired local media tool were verified
+can check the **direct entries of that directory only**. This is not a disk
+depth increase, dependency walk, or assertion of model ownership. No brand,
+fixed application name or fixed absolute path participates.
+
+A checkpoint extension is not evidence. The fallback pins and rechecks the
+local physical directory and file; it accepts only a ZIP-shaped PyTorch
+checkpoint with coherent central/local headers, nonempty `data.pkl` and a
+numbered `data/` entry within the same namespace. It reads container metadata
+only (no pickle, tensor data, script execution or deserialization). The older
+directly visible shallow witness is unchanged. Limits per candidate: four
+observed model directories, 48 direct entries each (overfull is withheld),
+three candidate headers, and 4 KiB format metadata per header. Each new proof
+records the checks and byte count. Empty, reparse, unsupported or ambiguous
+layouts do not become verified just because they contain a model-like name.
+Other real-world package ecosystems remain outside this narrow detector.

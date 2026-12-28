@@ -9,11 +9,16 @@ fn excluded(path:&str)->bool{path.split('/').any(|p|[".obsidian",".git","node_mo
 #[derive(Default)]pub(crate) struct Collector{
  launchers:BTreeMap<String,Vec<(String,u64)>>,
  members:BTreeMap<String,u64>,
+ resource_dirs:BTreeSet<String>,
 }
 impl Collector{
  pub(crate)fn observe(&mut self,event:&InventoryEvent){
   let InventoryEvent::Entry(row)=event else{return};
-  if row.kind!=EntryKind::File||excluded(&row.relative_path){return}
+  if excluded(&row.relative_path){return}
+  if row.kind==EntryKind::Directory&&row.depth==4&&self.resource_dirs.len()<2048&&pandian_scanner::shallow_ai_bundle::resource_dir(&row.relative_path){
+   self.resource_dirs.insert(row.relative_path.clone());return
+  }
+  if row.kind!=EntryKind::File{return}
   let Some(size)=row.size_bytes else{return};let path=&row.relative_path;
   let leaf=path.rsplit('/').next().unwrap_or("").to_ascii_lowercase();
   if leaf.ends_with(".bat")||leaf.ends_with(".cmd"){self.launchers.entry(parent(path).into()).or_default().push((leaf_path(path).to_owned(),size));}
@@ -40,7 +45,8 @@ impl Collector{
     }
    }
    for key in collision{members.remove(&key);}
-   let Some(proof)=pandian_scanner::shallow_ai_bundle::observe(root,identity,instance,base,&launchers,&members)else{withheld+=1;continue};
+   let extra:Vec<String>=self.resource_dirs.iter().filter(|p|!roots.iter().any(|inner|inner!=base&&relative_to(inner,base).is_some()&&relative_to(p,inner).is_some())).filter_map(|p|relative_to(p,base)).filter(|p|!p.is_empty()).take(4).map(str::to_owned).collect();
+   let Some(proof)=pandian_scanner::shallow_ai_bundle::observe(root,identity,instance,base,&launchers,&members,&extra)else{withheld+=1;continue};
    let Some(id)=proof["directory_identity"]["file_id"].as_str()else{withheld+=1;continue};
    if !seen.insert(id.to_owned()){withheld+=1;continue}
    items.push(json!({"relative_root":base,"proof":proof}));

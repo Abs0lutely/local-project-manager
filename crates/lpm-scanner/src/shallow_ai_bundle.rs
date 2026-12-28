@@ -3,6 +3,8 @@
 use crate::{clean_absolute,relative,pinned::Dir};
 use serde_json::{json,Value};
 use std::{collections::BTreeMap,io::{Read,Seek,SeekFrom},path::Path};
+#[path="shallow_bundle_resource_probe.rs"] mod resource_probe;
+pub use resource_probe::resource_dir;
 pub const MAX_LAUNCHER_BYTES:usize=16*1024;
 pub const MAX_LAUNCHERS:usize=8;
 fn same_volume(dir:&Dir,root:&Value,instance:&str)->bool{
@@ -84,8 +86,10 @@ fn pe_header(dir:&Dir,name:&str,stamp:&Value)->bool{
         matches!(magic,0x10b|0x20b)&&offset+24+optional<=size&&crate::pinned::stable_stamp(&file,false).ok().as_ref()==Some(stamp)&&dir.regular_stamp(name).ok().as_ref()==Some(stamp)
 }
 /// Paths are relative to the candidate root and already present in R4. A
-/// capped launcher count limits reads per root; no new directory enumeration.
-pub fn observe(root:&Path,identity:&Value,instance:&str,base_rel:&str,launchers:&[(String,u64)],files:&BTreeMap<String,(String,u64)>)->Option<Value>{
+/// capped launcher count limits reads per root. Only an already authenticated local
+/// runtime/app with a literal model argument or paired media tool can trigger the
+/// bounded metadata fallback on model directories the same shallow walk saw.
+pub fn observe(root:&Path,identity:&Value,instance:&str,base_rel:&str,launchers:&[(String,u64)],files:&BTreeMap<String,(String,u64)>,resource_dirs:&[String])->Option<Value>{
     if !clean_absolute(root)||!(base_rel=="."||relative(base_rel)){return None}
     let roots=Dir::chain(root).ok()?;let anchor=roots.last()?;
     if anchor.identity().as_ref()!=Some(identity)||!same_volume(anchor,identity,instance){return None}
@@ -97,6 +101,7 @@ pub fn observe(root:&Path,identity:&Value,instance:&str,base_rel:&str,launchers:
         "launcher":null,"runtime":null,"application":null,"resource":null,"resource_binding":null,"resource_reference":null,"supporting_tool":null,
         "launcher_bytes_read":0,"launcher_text_retained":false,"resource_contents_read":false,"execution_verified":false});
     let mut total=0usize;
+    let mut probed=false;
     for (launcher,size) in launchers.iter().take(MAX_LAUNCHERS){
         if *size==0||*size>MAX_LAUNCHER_BYTES as u64{continue}
         let Some((parent,name,launch_stamp))=checked_file(&base,&chain,identity,instance,launcher,*size)else{continue};
@@ -130,6 +135,21 @@ pub fn observe(root:&Path,identity:&Value,instance:&str,base_rel:&str,launchers:
                 proof["supporting_tool"]=tool.clone().unwrap_or(Value::Null);
                 proof["status"]=json!("verified");proof["reason"]=json!("ai_python_bundle_structure_v1");
                 break
+            }
+            if proof["status"]!="verified"&&!probed&&(tool.is_some()||declared.is_some()){
+                probed=true;
+                if let Some((path,_,s,hint))=resource_probe::probe(&base,&chain,identity,instance,resource_dirs,declared.as_deref(),tool.is_some()){
+                    let explicit=declared.as_ref().is_some_and(|d|key(&path)==key(d)||under(&key(&path),&key(d)));
+                    let distinct=[&launch_stamp["identity"],&rt_stamp["identity"],&app_stamp["identity"],&s["identity"]];
+                    if (explicit||tool.is_some())&&!distinct.iter().enumerate().any(|(i,x)|distinct[..i].contains(x)){
+                        proof["resource"]=witness(&path,&s);
+                        proof["resource_binding"]=json!(if explicit{"explicit_model_argument"}else{"local_tool_and_model_layout"});
+                        proof["resource_reference"]=if explicit{json!(declared)}else{Value::Null};
+                        proof["supporting_tool"]=tool.clone().unwrap_or(Value::Null);
+                        proof["resource_probe"]=hint;proof["status"]=json!("verified");
+                        proof["reason"]=json!("ai_python_bundle_structure_v1");
+                    }
+                }
             }
             if proof["status"]=="verified"{break}
         }
