@@ -20,6 +20,7 @@ NSIS_OFFICIAL = "https://sourceforge.net/projects/nsis/files/NSIS%203/3.11/nsis-
 INSTALLED_MARKER = b"PandianNormalInstalledV1\n"
 SCRIPT = "packaging/setup_normal_fresh.nsi"
 GUARD = "packaging/native_install_guard.nsh"
+LIFECYCLE = "packaging/normal_lifecycle.nsh"
 README = "packaging/README-SETUP.md"
 
 
@@ -62,6 +63,28 @@ def verified_nsis(archive, out):
     return root, compiler, env, receipt
 
 
+def removal_include(payload_names):
+    """Exact installed payload only. Never recurse-delete a directory."""
+    names = sorted(payload_names)
+    dirs = set()
+    for name in names:
+        parts = PurePosixPath(name).parts
+        p.require(parts and not any(c in name for c in '$"\\\r\n\t') and
+                  all(x not in {".", ".."} for x in parts), "unsafe uninstall payload name")
+        dirs.update("/".join(parts[:i]) for i in range(1,len(parts)))
+    files = [name for name in names if name != "PANDIAN-NORMAL.marker"]
+    lines = ['!macro RemoveInstalledPayload']
+    for name in files:
+        win = name.replace("/", "\\")
+        lines.extend([f'  Push "$INSTDIR\\{win}"', '  Call un.DeleteOwnedFile', '  Pop $0',
+                      '  StrCmp $0 "yes" +2', '  Goto uninstall_failed'])
+    lines.extend(['!macroend', '!macro PruneInstalledDirectories'])
+    for name in sorted(dirs, key=lambda n: (n.count("/"), n), reverse=True):
+        win = name.replace("/", "\\")
+        lines.extend([f'  Push "$INSTDIR\\{win}"', '  Call un.PruneOwnedDirectory'])
+    lines.extend(['!macroend',''])
+    return "\n".join(lines).encode("utf-8"), files, sorted(dirs)
+
 def setup(args):
     p.require(os.name == "nt", "native Windows NSIS compile required")
     source, payload, portable_manifest = p.safe_payload(args.build.resolve())
@@ -91,6 +114,9 @@ def setup(args):
                 "portable_manifest_sha256": p.sha(portable_manifest), "same_build_pe": pe,
                 "changed_from_portable": changed, "added_from_portable": added,
                 "no_user_data_or_cache": True, "manifest_excludes_itself": True,
+                "generated_installed_files": {"Uninstall.exe": "NSIS WriteUninstaller at install time; not embedded payload or a self-hash"},
+                "lifecycle": {"scope": "per-user", "registry_key": r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Abs0lutely.Pandian.Rebuild",
+                              "start_menu": "盘点（Abs0lutely）/盘点.lnk", "uninstall_retains_data": True},
                 "payload": {name: {"size": len(data), "sha256": p.sha(data)} for name, data in sorted(payload.items())}}
     installed_manifest = p.stable_json(manifest)
     p.add(payload, "MANIFEST-INSTALLED.json", installed_manifest)
@@ -102,13 +128,16 @@ def setup(args):
         dst.write_bytes(data)
     p.require(all(p.filehash(stage / name) == p.sha(data) for name, data in payload.items()),
               "installed staging payload changed")
+    delete_include, removal_files, removal_dirs = removal_include(payload)
+    delete_list = output / "REMOVE-PAYLOAD.nsh"
+    delete_list.write_bytes(delete_include)
     p.require(p.identity() == source, "source changed before installer compile")
     name = f"Pandian-preview-{source['workspace_version']}-{source['commit'][:12]}-schema{source['schema']}-win-x64-Setup.exe"
     exe = output / name
     # Build exact script and guard from current clean source, using official
     # compiler only; no historical package binaries or auto-run operations.
-    p.command([compiler, "/INPUTCHARSET", "UTF8", "/V3", f"/DOUT={exe}", f"/DPAYLOAD={stage}",
-               p.ROOT / SCRIPT], cwd=p.ROOT / "packaging", env=env)
+    p.command([compiler, "/INPUTCHARSET", "UTF8", "/V3", f"/DOUT={exe}", f"/DPAYLOAD={stage}", f"/DDELETE_LIST={delete_list}",
+               f"/DAPP_VERSION={source['workspace_version']}", p.ROOT / SCRIPT], cwd=p.ROOT / "packaging", env=env)
     p.require(p.identity() == source, "source changed during installer compile")
     data = exe.read_bytes()
     off = struct.unpack_from("<I", data, 0x3c)[0]
@@ -123,10 +152,13 @@ def setup(args):
     receipt = {"source": source, "same_build_pe": pe, "portable_manifest_sha256": p.sha(portable_manifest),
                "installed_manifest_sha256": p.sha(installed_manifest),
                "script_sha256": p.sha(p.gitblob(SCRIPT)), "guard_sha256": p.sha(p.gitblob(GUARD)),
+               "lifecycle_script_sha256": p.sha(p.gitblob(LIFECYCLE)), "removal_include_sha256": p.sha(delete_include),
+               "removal_payload_files": removal_files, "empty_directory_prune_order": removal_dirs,
+               "uninstaller_source": "NSIS WriteUninstaller, generated at installation",
                "nsis": nsis_receipt, "setup_stub": "x86 Unicode NSIS on Windows x64; app GUI and CLI AMD64",
                "setup_sha256": p.sha(data), "setup_size": len(data), "setup_filename": name,
                "setup_private_path_scan": hits, "request_execution_level": "user", "fresh_only": True,
-               "uninstaller_or_arp": False, "no_data_relocation_or_runtime_install": True,
+               "uninstaller_or_arp": True, "uninstall_retains_data_config_cache_logs": True, "no_data_relocation_or_runtime_install": True,
                "fresh_data_binding": "different physical drive, fresh-only sibling, atomic no-replace custom configuration"}
     (output / "MANIFEST-INSTALLED.json").write_bytes(installed_manifest)
     (output / "SETUP-RECEIPT.json").write_bytes(p.stable_json(receipt))

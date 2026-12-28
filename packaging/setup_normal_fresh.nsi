@@ -11,6 +11,9 @@ ShowInstDetails show
 !define MUI_PAGE_CUSTOMFUNCTION_LEAVE ValidatePage
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
+!define MUI_UNCONFIRMPAGE_TEXT_TOP "只卸载本次安装的程序文件和快捷方式。你的台账、配置、缓存、日志以及额外文件都将保留。"
+!insertmacro MUI_UNPAGE_CONFIRM
+!insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "SimpChinese"
 
 Var ProgramCanon
@@ -26,6 +29,8 @@ Var StandardDevice
 Var TempBinding
 Var CatalogCheckPath
 Var CatalogEmpty
+!include "${DELETE_LIST}"
+!include "normal_lifecycle.nsh"
 
 ; Component boundary comparison after local device and long-path checking.
 Function IsNested
@@ -414,6 +419,10 @@ no:
 FunctionEnd
 
 Function ValidateFresh
+  StrCpy $FailureReason "当前用户已存在盘点的卸载登记或开始菜单位置。请先核对现有安装；本次不会覆盖或接管。"
+  Call LifecycleFree
+  Pop $0
+  StrCmp $0 "yes" 0 invalid
   StrCpy $FailureReason "安装位置不是可验证的本机独立目录。请选择新文件夹，不要选择盘符根目录或链接。"
   Push $INSTDIR
   Call GuardCanonical
@@ -470,6 +479,8 @@ FunctionEnd
 ; Read original Win32 command line and confirm an explicit requested location.
 ; Silent fresh install requires an explicit unquoted final /D= path.
 Function .onInit
+  SetRegView 64
+  SetShellVarContext current
   System::Call 'kernel32::GetCommandLineW() w.r0'
   StrLen $1 $0
   IntCmp $1 1023 reject 0 reject
@@ -543,8 +554,13 @@ Section "Fresh ordinary installation"
   StrCpy $FailureReason "程序文件已复制，但未能完成同盘数据位置登记。没有替换现有位置，也没有建立台账。请核对位置并重新选择安装目录。"
   Goto message
 no_auto_binding:
-  ; No auto-start, ARP, fictitious uninstaller, data initialization,
-  ; relocation, or external runtime installation.
+  Call RegisterFreshLifecycle
+  Pop $0
+  StrCmp $0 "yes" registered
+  StrCpy $FailureReason "文件已复制，但未能完成开始菜单或卸载登记。安装未完成；现有数据位置、用户文件及其他软件不变。"
+  Goto message
+registered:
+  ; No auto-start, data initialization, relocation, upgrade, external runtime installation.
   Goto done
 unsafe:
   StrCmp $FailureReason "" 0 message

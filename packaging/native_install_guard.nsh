@@ -1,6 +1,7 @@
 !include "FileFunc.nsh"
 Var GuardCanonicalDevice
-Function GuardCanonical
+!macro PandianCanonicalFunction Prefix
+Function ${Prefix}GuardCanonical
   Pop $0
   StrCpy $GuardCanonicalDevice ""
   StrCmp $0 "" reject
@@ -165,3 +166,6 @@ reject:
   StrCpy $GuardCanonicalDevice ""
   Push ""
 FunctionEnd
+!macroend
+!insertmacro PandianCanonicalFunction ""
+!insertmacro PandianCanonicalFunction "un."
