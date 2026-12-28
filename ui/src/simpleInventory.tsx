@@ -148,6 +148,29 @@ function verifiedRust(i:Record<string,unknown>,reports:Map<string,Record<string,
  return {category:"project",historical:a.basis_report_digest!==i.last_report_digest,projectLanguage:"Rust",
     projectEntry:t.relative_path,projectBasis:(a.basis_report_digest!==i.last_report_digest?"上次已核 ":"")+"Rust Cargo 清单与本地源码文件 · "+p.package_name+" · "+t.relative_path+"（未读取源码）"};
 }
+function verifiedNode(i:Record<string,unknown>,reports:Map<string,Record<string,unknown>>):{category:"project"|"unclassified";historical:boolean;projectLanguage?:string;projectEntry?:string;projectBasis?:string}{
+ const base={category:"unclassified" as const,historical:false};
+ if(i.source_family!=="project_names"||!obj(i.group_evidence)||!obj(i.root_identity))return base;
+ const a=i.group_evidence.automatic_node_classification,role=i.automatic_node_role;
+ if(!obj(a)||a.policy!=="node_package_source_structure_v1"||a.relative_root!==i.relative_group_path||!digest(a.basis_report_digest))return base;
+ const original=reports.get(a.basis_report_digest);
+ if(!original||!identity(original.root_identity,i.root_identity))return base;
+ if(a.category==="unclassified"){
+  const reasons:Record<string,string>={node_workspace_unconfirmed:"Node 工作区，成员归属待核",node_nested_package_unconfirmed:"发现嵌套 package.json，归属待核",node_target_unconfirmed:"Node 本地源码入口未能核实",node_manifest_invalid:"package.json 清单无法核实",node_manifest_budget:"package.json 大小超出本次核对范围",node_exports_unconfirmed:"复杂 exports 入口待核",node_metadata_unconfirmed:"Node 项目元数据不足",node_manifest_unconfirmed:"package.json 无法读取或身份未核实",node_ambiguous_context:"Node 周边安装或资源归属不明，待核",node_incomplete_or_embedded:"Node 所在目录读取范围不足或归属不明",node_probe_budget:"本次未完成 Node 结构核对",node_directory_unconfirmed:"Node 所在目录身份未核实"};
+  return typeof a.reason==="string"&&Object.hasOwn(reasons,a.reason)?{...base,historical:a.basis_report_digest!==i.last_report_digest,projectBasis:(a.basis_report_digest!==i.last_report_digest?"上次观察：":"")+reasons[a.reason]}:base;
+ }
+ if(a.category!=="project"||a.reason!=="verified_node_package_source_root"||!obj(a.proof)||!obj(role)||role.policy!==a.policy||
+    role.basis_report_digest!==a.basis_report_digest||role.source_contents_read!==false||role.execution_verified!==false)return base;
+ const p=a.proof,m=p.manifest,t=p.source_target;
+ if(typeof p.package_name!=="string"||role.package_name!==p.package_name||!obj(m)||!obj(t)||!obj(role.source_target)||
+    !identity(t.identity,role.source_target.identity)||role.source_target.relative_path!==t.relative_path||
+    !sameVolumeIdentity(p.directory_identity,i.root_identity)||!sameVolumeIdentity(m.identity,i.root_identity)||!sameVolumeIdentity(t.identity,i.root_identity)||
+    m.path!=="package.json"||!digest(m.sha256)||!count(m.size_bytes)||m.size_bytes===0||m.size_bytes>65536||
+    !relative(t.relative_path)||t.relative_path==="."||!count(t.size_bytes)||t.size_bytes===0||
+    p.source_contents_read!==false||p.manifest_text_retained!==false||p.execution_verified!==false)return base;
+ return {category:"project",historical:a.basis_report_digest!==i.last_report_digest,projectLanguage:"Node/JS/TS",
+    projectEntry:t.relative_path,projectBasis:(a.basis_report_digest!==i.last_report_digest?"上次已核 ":"")+(t.basis==="vite_layout"?"Node/Vite 配置、package.json 与本地源码文件":t.basis==="script_start"||t.basis==="script_dev"?"Node package.json 与静态入口源码":"Node package.json 与本地源码文件")+" · "+p.package_name+" · "+t.relative_path+"（未读取源码）"};
+}
 function verifiedInstallation(i:Record<string,unknown>,reports:Map<string,Record<string,unknown>>) {
  if(i.source_family!=="software_names"||!obj(i.group_evidence)||!obj(i.root_identity))return;
  const a=i.group_evidence.automatic_installed_classification;
@@ -262,9 +285,13 @@ function displayRows(value:Json):DisplayRow[]{
   const root=r.root_path as string,rel=i.relative_group_path;
   const path=rel==="."?root:root.replace(/[\\/]$/,"")+"/"+rel;
   const python=verifiedAutomatic(i,reports);
-  const rust=verifiedRust(i,reports);
-  const projectProof=python.category==="project"?{...python,projectLanguage:rust.category==="project"?"Python / Rust":"Python",
-      ...(rust.category==="project"?{projectEntry:rust.projectEntry,projectBasis:(python.historical?"上次已核 Python 结构":"Python 源码与依赖结构已验证")+"；另有 "+rust.projectBasis}: {})}:rust;
+  const rust=verifiedRust(i,reports),node=verifiedNode(i,reports);
+  const rustOk=rust.category==="project",nodeOk=node.category==="project",pythonOk=python.category==="project";
+  const langs=[...(pythonOk?["Python"]:[]),...(rustOk?["Rust"]:[]),...(nodeOk?["Node/JS/TS"]:[])];
+  const evidence=[...(pythonOk?[python.historical?"上次已核 Python 结构":"Python 源码与依赖结构已验证"]:[]),...(rustOk?[rust.projectBasis]:[]),...(nodeOk?[node.projectBasis]:[])];
+  const projectProof=langs.length?{category:"project" as const,historical:(pythonOk&&python.historical)||(rustOk&&rust.historical)||(nodeOk&&node.historical),
+      projectLanguage:langs.join(" / "),projectEntry:[rustOk?rust.projectEntry:"",nodeOk?node.projectEntry:""].filter(Boolean).join(" "),
+      projectBasis:evidence.join("；另有 ")}:node.projectBasis?node:rust;
   rows.push({id:i.provisional_id,name:rel==="."?root:rel.split("/").at(-1)!,path,family:i.source_family==="project_names"?"项目名称线索":"运行软件名称线索",members:i.group_evidence.observed_members.length,...(verifiedInstallation(i,reports)??projectProof)});
  }
  return rows;
@@ -289,7 +316,7 @@ export function UnclassifiedLibrary({ready,visible,category="unclassified"}:{rea
     [r.name,r.path,r.modelFormat??"",r.family,r.mainEntry??"",r.installedBasis??"",r.projectLanguage??"",r.projectEntry??"",r.projectBasis??"",...(r.aliasPaths??[])].some(text=>text.toLowerCase().includes(query))));
  const project=category==="project",installed=category==="installed",component=category==="component",archive=category==="archive",model=category==="model",resource=category==="resource",bundle=category==="bundle",independent=category==="independent";
  const label=project?"开发项目（自动）":independent?"独立软件":installed?"已安装软件（自动）":component?"配套组件（自动）":archive?"安装包及归档":model?"AI 模型":resource?"资料与资源":bundle?"整合包":"未分类";
- return <section className="card simple-library" aria-label={label+"项目库"}><header><div><h2>{label}</h2><p>{project?"依据 Python 源码与依赖结构，或 Rust Cargo 清单与本地源码文件元数据自动识别。未执行项目，不代表已确认归属、运行或活跃状态。":independent?"已核安装登记与同根明确主入口（App Paths、可执行文件头）。这是安装登记的子集，不重复计数，未执行软件。":installed?"目录与安装注册位置已核对，含已核主入口的独立软件；同一候选不重复计数，配套组件另列。没有匹配不代表未安装。":component?"依据已核对的安装登记与明确的产品角色规则归入配套组件。未确认它专属于哪个软件，也不代表可独立启动。":archive?"根据普通文件的 ZIP 容器或 Windows MSI 安装数据库结构分类。载荷、可信度和可安装性未验证。":model?"已核对的 GGUF 或 Safetensors 模型文件。权重读取、实际用途和运行验证不在此项范围。":resource?"已核对 Obsidian 配置名称与本次浅查可见的笔记结构。按整个笔记库显示，不读取笔记正文。":bundle?"已核对有限启动引用及本地运行组件、应用和模型资源结构；不代表已经运行或验证权重。":"已保存的候选尚无足够可靠的类别证明，不把名称线索冒充已确认资产。"}</p></div><button type="button" disabled={!ready||loading} onClick={()=>setRefresh(x=>x+1)}>刷新{label}</button></header>
+ return <section className="card simple-library" aria-label={label+"项目库"}><header><div><h2>{label}</h2><p>{project?"依据 Python 源码与依赖结构，或 Rust Cargo / Node package.json 清单与本地源码文件元数据自动识别。未执行项目，不代表已确认归属、运行或活跃状态。":independent?"已核安装登记与同根明确主入口（App Paths、可执行文件头）。这是安装登记的子集，不重复计数，未执行软件。":installed?"目录与安装注册位置已核对，含已核主入口的独立软件；同一候选不重复计数，配套组件另列。没有匹配不代表未安装。":component?"依据已核对的安装登记与明确的产品角色规则归入配套组件。未确认它专属于哪个软件，也不代表可独立启动。":archive?"根据普通文件的 ZIP 容器或 Windows MSI 安装数据库结构分类。载荷、可信度和可安装性未验证。":model?"已核对的 GGUF 或 Safetensors 模型文件。权重读取、实际用途和运行验证不在此项范围。":resource?"已核对 Obsidian 配置名称与本次浅查可见的笔记结构。按整个笔记库显示，不读取笔记正文。":bundle?"已核对有限启动引用及本地运行组件、应用和模型资源结构；不代表已经运行或验证权重。":"已保存的候选尚无足够可靠的类别证明，不把名称线索冒充已确认资产。"}</p></div><button type="button" disabled={!ready||loading} onClick={()=>setRefresh(x=>x+1)}>刷新{label}</button></header>
   <p role="status">{ready?status:"先在首页开始盘点，创建本地项目库。"}</p>
   {(model||resource||bundle||independent||project)&&<label>搜索 {label} <input type="search" value={project?projectSearch:independent?independentSearch:bundle?bundleSearch:resource?resourceSearch:modelSearch} onChange={event=>(project?setProjectSearch:independent?setIndependentSearch:bundle?setBundleSearch:resource?setResourceSearch:setModelSearch)(event.target.value)} placeholder="按名称、位置或格式" /></label>}
   {!loading&&ready&&!!rows.length&&!shown.length&&<p>{(model||resource||bundle||independent||project)&&query?"没有匹配的 "+label+"。":"当前类别暂无候选。"}</p>}

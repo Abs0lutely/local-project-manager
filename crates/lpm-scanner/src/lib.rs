@@ -959,3 +959,4 @@ pub mod shallow_obsidian;
 pub mod shallow_ai_bundle;
 pub mod shallow_independent_entry;
 pub mod cargo_project_structure;
+pub mod node_project_structure;

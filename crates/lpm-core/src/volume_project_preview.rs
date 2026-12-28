@@ -224,6 +224,7 @@ fn scan_native_with(root: &Directory, installations: Option<&lpm_os_win::Install
     });
     crate::automatic_independent_entry::classify(path,&instance,report.as_json(),&mut installed);
     report.attach_installed_classification(installed);
+    report.classify_node_projects(path,&instance);
     Ok(report)
 }
 

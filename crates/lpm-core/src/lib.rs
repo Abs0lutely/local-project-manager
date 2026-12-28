@@ -27,6 +27,7 @@ mod automatic_installed_classification;
 mod automatic_independent_entry;
 mod automatic_python_classification;
 mod automatic_rust_classification;
+mod automatic_node_classification;
 mod provisional_library;
 pub use shallow_project_preview::preview_shallow_projects;
 pub mod volume_project_preview;

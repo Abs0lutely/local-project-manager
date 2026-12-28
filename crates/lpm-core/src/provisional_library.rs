@@ -193,6 +193,7 @@ fn persist(data: &Path, observed: &TrustedShallowReport, guard: Option<&std::fs:
         if !by_path.is_empty(){return Err(invalid_report());}
     }
     rust_project_roles::bind(&mut groups,report,identity,&report_digest)?;
+    node_project_roles::bind(&mut groups,report,identity,&report_digest)?;
     let mut installed_instance = None;
     if let Some(classification) = report.get("automatic_installed_classification") {
         let instance = required_text(classification, "root_volume_instance")?;
@@ -309,6 +310,10 @@ fn persist(data: &Path, observed: &TrustedShallowReport, guard: Option<&std::fs:
                 let text:String=tx.query_row("SELECT group_evidence_json FROM provisional_shallow_candidates WHERE provisional_id=?1",params![provisional_id],|r|r.get(0))?;
                 if let Some(prior)=decode(&text)?.get("automatic_rust_classification"){g.evidence["automatic_rust_classification"]=prior.clone();}
             }
+            if g.family=="project_names"&&g.evidence.get("automatic_node_classification").is_none(){
+                let text:String=tx.query_row("SELECT group_evidence_json FROM provisional_shallow_candidates WHERE provisional_id=?1",params![provisional_id],|r|r.get(0))?;
+                if let Some(prior)=decode(&text)?.get("automatic_node_classification"){g.evidence["automatic_node_classification"]=prior.clone();}
+            }
             let n = tx.execute(
                 "UPDATE provisional_shallow_candidates SET group_evidence_json=?1,last_report_digest=?2,last_seen=?3,last_seen_revision=?4
                  WHERE root_volume_id=?5 AND root_file_id=?6 AND source_family=?7 AND relative_group_path=?8 AND provisional_id=?9",
@@ -362,6 +367,7 @@ mod archive_files;
 mod resource_collections;
 mod bundle_collections;
 mod rust_project_roles;
+mod node_project_roles;
 
 fn list(data: &Path, p: &Value) -> R<Value> {
     list_with_roles(data, p, false)
@@ -401,6 +407,7 @@ fn list_with_roles(data: &Path, p: &Value, normal_roles: bool) -> R<Value> {
     let mut resource_basis = resource_collections::Basis::new();
     let mut bundle_basis = resource_collections::Basis::new();
     let mut rust_basis = rust_project_roles::Basis::new();
+    let mut node_basis = node_project_roles::Basis::new();
     let reports = {
         let mut q = tx.prepare(
             "SELECT report_digest,root_volume_id,root_file_id,root_path,report_json,first_seen,last_seen,last_seen_revision
@@ -419,6 +426,7 @@ fn list_with_roles(data: &Path, p: &Value, normal_roles: bool) -> R<Value> {
                 resource_collections::collect_basis(&mut resource_basis,&key,&evidence,&original,&identity)?;
                 bundle_collections::collect_basis(&mut bundle_basis,&key,&evidence,&original,&identity)?;
                 rust_project_roles::collect(&mut rust_basis,&key,&evidence,&original,&identity)?;
+                node_project_roles::collect(&mut node_basis,&key,&evidence,&original,&identity)?;
             }
             out.push(json!({
                 "report_digest":r.get::<_,String>(0)?,
@@ -443,6 +451,7 @@ fn list_with_roles(data: &Path, p: &Value, normal_roles: bool) -> R<Value> {
     if normal_roles {
         component_roles::project(&mut items, &roles);
         rust_project_roles::project(&mut items,&rust_basis);
+        node_project_roles::project(&mut items,&node_basis);
         items.extend(archive_files::list(&tx,&file_basis)?);
         resource_collections::project(&mut items,resource_collections::list(&tx,&resource_basis)?);
         bundle_collections::project(&mut items,bundle_collections::list(&tx,&bundle_basis)?);

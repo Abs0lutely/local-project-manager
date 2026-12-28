@@ -1009,3 +1009,5 @@ mod indexed_file_patterns_v54 {
 }
 
 pub mod cargo_manifest;
+
+pub mod node_manifest;

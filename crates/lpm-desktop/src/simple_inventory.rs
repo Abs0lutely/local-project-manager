@@ -130,7 +130,7 @@ impl SimpleInventory {
             let value = &result["result"];
             let vaults=value["report"]["resource_collections"]["items"].as_array();
             let bundles=value["report"]["bundle_collections"]["items"].as_array();
-            let automatic=["automatic_project_classification","automatic_rust_classification"].iter()
+            let automatic=["automatic_project_classification","automatic_rust_classification","automatic_node_classification"].iter()
                 .flat_map(|key|value["report"][*key]["groups"].as_array().into_iter().flatten())
                 .filter(|row|row["category"]=="project"&&!vaults.is_some_and(|items|items.iter().any(|vault|vault["proof"]["status"]=="verified"&&vault["relative_root"]==row["relative_root"]))&&!bundles.is_some_and(|items|items.iter().any(|bundle|bundle["proof"]["status"]=="verified"&&bundle["relative_root"]==row["relative_root"])))
                 .filter_map(|row|row["relative_root"].as_str()).collect::<std::collections::BTreeSet<_>>().len();
