@@ -339,3 +339,5 @@ mod tests{
 }
 
 mod shallow_archive_files;
+
+mod shallow_obsidian;

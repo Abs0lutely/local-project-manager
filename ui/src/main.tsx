@@ -93,7 +93,7 @@ function App(){
  const [fold,setFold]=useState(()=>{try{return window.localStorage.getItem("pandian.navigation.compact")==="yes"}catch{return false}});
  const [ruleRevision,setRuleRevision]=useState(0);
  const [busy,setBusy]=useState(false),[advancedVisited,setAdvancedVisited]=useState(false);
- const [libraryMode,setLibraryMode]=useState<"project"|"unclassified"|"installed"|"component"|"archive"|"model"|"registered">("unclassified");
+ const [libraryMode,setLibraryMode]=useState<"project"|"unclassified"|"installed"|"component"|"archive"|"model"|"resource"|"registered">("unclassified");
  const [batchSummary,setBatchSummary]=useState("");
  function navigate(target:Page){if(busy)return;if(target==="discovery")setAdvancedVisited(true);setTab(target);}
  useEffect(()=>{try{window.localStorage.setItem("pandian.navigation.compact",fold?"yes":"no")}catch{}},[fold]);
@@ -140,7 +140,7 @@ function App(){
  {advancedVisited&&<div hidden={tab!=="discovery"}><Discovery ready={ready} ruleRevision={ruleRevision} goLibrary={()=>{setLibraryMode("registered");navigate("library")}}/></div>}
  <div hidden={tab!=="library"}>
  {batchSummary&&<p className="simple-summary" role="status">{batchSummary}</p>}
- <div className="actions simple-library-tabs" aria-label="项目库分类"><button aria-pressed={libraryMode==="project"} onClick={()=>setLibraryMode("project")}>开发项目（自动）</button><button aria-pressed={libraryMode==="installed"} onClick={()=>setLibraryMode("installed")}>已安装软件（自动）</button><button aria-pressed={libraryMode==="component"} onClick={()=>setLibraryMode("component")}>配套组件（自动）</button><button aria-pressed={libraryMode==="model"} onClick={()=>setLibraryMode("model")}>AI 模型</button><button aria-pressed={libraryMode==="archive"} onClick={()=>setLibraryMode("archive")}>安装包及归档</button><button aria-pressed={libraryMode==="unclassified"} onClick={()=>setLibraryMode("unclassified")}>未分类</button><button aria-pressed={libraryMode==="registered"} onClick={()=>setLibraryMode("registered")}>已确认资产</button></div>
+ <div className="actions simple-library-tabs" aria-label="项目库分类"><button aria-pressed={libraryMode==="project"} onClick={()=>setLibraryMode("project")}>开发项目（自动）</button><button aria-pressed={libraryMode==="installed"} onClick={()=>setLibraryMode("installed")}>已安装软件（自动）</button><button aria-pressed={libraryMode==="component"} onClick={()=>setLibraryMode("component")}>配套组件（自动）</button><button aria-pressed={libraryMode==="model"} onClick={()=>setLibraryMode("model")}>AI 模型</button><button aria-pressed={libraryMode==="archive"} onClick={()=>setLibraryMode("archive")}>安装包及归档</button><button aria-pressed={libraryMode==="resource"} onClick={()=>setLibraryMode("resource")}>资料与资源</button><button aria-pressed={libraryMode==="unclassified"} onClick={()=>setLibraryMode("unclassified")}>未分类</button><button aria-pressed={libraryMode==="registered"} onClick={()=>setLibraryMode("registered")}>已确认资产</button></div>
  <div hidden={libraryMode==="registered"}><UnclassifiedLibrary ready={ready} visible={tab==="library"&&libraryMode!=="registered"} category={libraryMode==="registered"?"unclassified":libraryMode}/></div>
  <div hidden={libraryMode!=="registered"}><LibraryView ready={ready} focusedId={focusedId} visible={tab==="library"&&libraryMode==="registered"}/></div>
  </div>

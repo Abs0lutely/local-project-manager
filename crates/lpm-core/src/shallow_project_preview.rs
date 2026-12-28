@@ -127,6 +127,7 @@ fn preview_with_witness(root: &Path, expected: Option<(&Value, &str)>, witness: 
         .map_err(|_| err("ERR_INTERNAL", "内置项目名称条件不可用。"))?;
     let mut boundaries = Vec::new();
     let mut archive_collector=archives.then(crate::shallow_archive_files::Collector::default);
+    let mut vault_collector=archives.then(crate::shallow_obsidian::Collector::default);
     let observe = |event| {
         if let InventoryEvent::Coverage(coverage) = &event {
             let status = match coverage.status {
@@ -143,6 +144,7 @@ fn preview_with_witness(root: &Path, expected: Option<(&Value, &str)>, witness: 
             }
         }
         if let Some(files)=&mut archive_collector { files.observe(&event); }
+        if let Some(vaults)=&mut vault_collector { vaults.observe(&event); }
         collector.observe(event);
     };
     let summary = match (expected, witness) {
@@ -196,6 +198,12 @@ fn preview_with_witness(root: &Path, expected: Option<(&Value, &str)>, witness: 
         report["archive_files"] = archives;
         if let Some(models) = models {
             report["model_files"] = models;
+        }
+    }
+    if let Some(vaults)=vault_collector {
+        let (identity,instance)=expected.ok_or_else(||err("ERR_INTERNAL","资料证据缺少可信根。"))?;
+        if let Some(resources)=vaults.finish(root,identity,instance) {
+            report["resource_collections"]=resources;
         }
     }
     Ok(report)

@@ -954,3 +954,5 @@ pub mod shallow_msi_format;
 pub mod shallow_gguf_format;
 
 pub mod shallow_safetensors_format;
+
+pub mod shallow_obsidian;
