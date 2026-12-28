@@ -218,9 +218,10 @@ fn scan_native_with(root: &Directory, installations: Option<&lpm_os_win::Install
         },
     )?;
     report.classify_python_projects(path, Some(&instance));
-    let installed = pinned.classify(report.as_json(), &witnessed, |location| {
+    let mut installed = pinned.classify(report.as_json(), &witnessed, |location| {
         scopes::lease(location).ok().map(|lease| lease.directories)
     });
+    crate::automatic_independent_entry::classify(path,&instance,report.as_json(),&mut installed);
     report.attach_installed_classification(installed);
     Ok(report)
 }

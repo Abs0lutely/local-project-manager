@@ -957,3 +957,4 @@ pub mod shallow_safetensors_format;
 
 pub mod shallow_obsidian;
 pub mod shallow_ai_bundle;
+pub mod shallow_independent_entry;

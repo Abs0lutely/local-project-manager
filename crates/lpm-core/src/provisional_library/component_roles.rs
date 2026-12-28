@@ -43,6 +43,8 @@ fn matched_rule(proof: &Value) -> Option<&'static Rule> {
           product.eq_ignore_ascii_case(&format!("{} {}", r.product, version)))))
 }
 
+pub(super) fn is_known_component(proof:&Value)->bool {matched_rule(proof).is_some()}
+
 /// Build narrow candidates from the original, content-addressed reports read
 /// in the same SQLite transaction as the list. Invalid or absent evidence
 /// never adds a component role. No registry or filesystem access.
@@ -70,17 +72,20 @@ pub(super) fn collect(
             || proof["directory_identity"]["volume_instance"] != instance
             || !groups.iter().any(|g| g.family == "software_names" && g.relative_root == path)
         { continue; }
-        let Some(rule) = matched_rule(proof) else { continue };
+        let role=if let Some(rule)=matched_rule(proof) {
+            json!({"policy":"registered_component_role_v1", "rule_id":rule.id,
+                "role":rule.role, "reason":rule.reason, "source_url":rule.source,
+                "basis_report_digest":stored_digest, "owner_verified":false,
+                "execution_verified":false})
+        } else if let Some(entry)=proof.get("independent_entry").filter(|v|crate::automatic_independent_entry::valid(v,proof,identity)) {
+            json!({"policy":crate::automatic_independent_entry::POLICY,"basis_report_digest":stored_digest,
+                "entry_basename":entry["entry"]["basename"],"entry_identity":entry["entry"]["file_identity"],
+                "owner_verified":false,"execution_verified":false})
+        } else {continue};
         let mut bound = row.clone();
         bound["policy"] = json!(INSTALLED_POLICY);
         bound["basis_report_digest"] = json!(stored_digest);
-        out.insert((stored_digest.to_owned(), path.to_owned()), (
-            identity.clone(), bound, json!({
-                "policy":"registered_component_role_v1", "rule_id":rule.id,
-                "role":rule.role, "reason":rule.reason, "source_url":rule.source,
-                "basis_report_digest":stored_digest, "owner_verified":false,
-                "execution_verified":false
-            })));
+        out.insert((stored_digest.to_owned(), path.to_owned()),(identity.clone(),bound,role));
     }
 }
 
@@ -95,7 +100,9 @@ pub(super) fn project(items: &mut [Value], roles: &BTreeMap<(String,String),(Val
             || item["group_evidence"]["group"]["relative_root"] != path { continue; }
         let expected = digest(json!([identity["volume_id"],identity["file_id"],"software_names",path]).to_string().as_bytes());
         if item["provisional_id"] != expected { continue; }
-        item["automatic_component_role"] = role.clone();
+        if role["policy"]==crate::automatic_independent_entry::POLICY {
+            item["automatic_independent_role"]=role.clone();
+        }else{item["automatic_component_role"] = role.clone();}
     }
 }
 

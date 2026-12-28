@@ -26,10 +26,10 @@ function targets(value:Json):Target[]{
  }
  return out;
 }
-type Row={path:string; state:string; saved:boolean; added:number; revisited:number; automatic:number; installed:number; archive:number; archiveUnverified:number; model:number; modelUnverified:number; resource:number; resourceUnverified:number; bundle:number; bundleUnverified:number; registryPartial:boolean; positionLimited:boolean; gaps:number|null};
+type Row={path:string; state:string; saved:boolean; added:number; revisited:number; automatic:number; installed:number; independent:number; archive:number; archiveUnverified:number; model:number; modelUnverified:number; resource:number; resourceUnverified:number; bundle:number; bundleUnverified:number; registryPartial:boolean; positionLimited:boolean; gaps:number|null};
 function confirmed(value:Json,target:Target):Row{
  if(!obj(value)||!count(value.gaps)||!obj(value.saved))throw malformed();
- const fields=["saved","gaps",...["automatic_project_groups","automatic_installed_groups","installation_coverage","automatic_archive_files","archive_unverified","automatic_model_files","model_unverified","automatic_resource_collections","resource_unverified","automatic_bundle_collections","bundle_unverified"].filter(key=>Object.hasOwn(value,key))];
+ const fields=["saved","gaps",...["automatic_project_groups","automatic_installed_groups","automatic_independent_software","installation_coverage","automatic_archive_files","archive_unverified","automatic_model_files","model_unverified","automatic_resource_collections","resource_unverified","automatic_bundle_collections","bundle_unverified"].filter(key=>Object.hasOwn(value,key))];
  if(!exact(value,fields))throw malformed();
  const model=Object.hasOwn(value,"automatic_model_files")?value.automatic_model_files:0;
  const modelUnverified=Object.hasOwn(value,"model_unverified")?value.model_unverified:0;
@@ -42,14 +42,15 @@ function confirmed(value:Json,target:Target):Row{
  if(!obj(coverage)||!exact(coverage,["registry_partial","position_limited"])||typeof coverage.registry_partial!=="boolean"||typeof coverage.position_limited!=="boolean")throw malformed();
  const automatic=Object.hasOwn(value,"automatic_project_groups")?value.automatic_project_groups:0;
  const installed=Object.hasOwn(value,"automatic_installed_groups")?value.automatic_installed_groups:0;
+ const independent=Object.hasOwn(value,"automatic_independent_software")?value.automatic_independent_software:0;
  const archive=Object.hasOwn(value,"automatic_archive_files")?value.automatic_archive_files:0;
  const archiveUnverified=Object.hasOwn(value,"archive_unverified")?value.archive_unverified:0;
  if(!exact(s,["report_digest","root_identity","root_path","scope_complete","candidates_observed","inserted","revisited","category","global_revision","formal_assets_registered"])
    ||!digest(s.report_digest)||!obj(s.root_identity)||s.root_identity.volume_id!==target.volume_id||!identity(s.root_identity,s.root_identity)
    ||s.root_path!==target.path||s.scope_complete!==(value.gaps===0)||s.category!=="unclassified"||s.formal_assets_registered!==0
    ||!count(s.global_revision)||s.global_revision===0||!count(s.inserted)||!count(s.revisited)||!count(s.candidates_observed)
-   ||s.inserted+s.revisited!==s.candidates_observed||!count(automatic)||!count(installed)||!count(archive)||!count(archiveUnverified)||!count(model)||!count(modelUnverified)||!count(resource)||!count(resourceUnverified)||!count(bundle)||!count(bundleUnverified)||automatic+installed+archive+model+resource+bundle>s.candidates_observed)throw malformed();
- return {path:target.path,state:value.gaps===0?"本次范围已读取":"有 "+value.gaps+" 项读取缺口",saved:true,added:s.inserted,revisited:s.revisited,automatic,installed,archive,archiveUnverified,model,modelUnverified,resource,resourceUnverified,bundle,bundleUnverified,registryPartial:coverage.registry_partial,positionLimited:coverage.position_limited,gaps:value.gaps};
+   ||s.inserted+s.revisited!==s.candidates_observed||!count(automatic)||!count(installed)||!count(independent)||independent>installed||!count(archive)||!count(archiveUnverified)||!count(model)||!count(modelUnverified)||!count(resource)||!count(resourceUnverified)||!count(bundle)||!count(bundleUnverified)||automatic+installed+archive+model+resource+bundle>s.candidates_observed)throw malformed();
+ return {path:target.path,state:value.gaps===0?"本次范围已读取":"有 "+value.gaps+" 项读取缺口",saved:true,added:s.inserted,revisited:s.revisited,automatic,installed,independent,archive,archiveUnverified,model,modelUnverified,resource,resourceUnverified,bundle,bundleUnverified,registryPartial:coverage.registry_partial,positionLimited:coverage.position_limited,gaps:value.gaps};
 }
 export function SimpleHome({ready,canStart,status,checking,prepare,recheck,onBusy,onComplete,openLibrary}:{
  ready:boolean;canStart:boolean;status:string;checking:boolean;prepare:()=>Promise<void>;recheck:()=>void;onBusy:(v:boolean)=>void;onComplete:(summary:string,automatic:number,installed:number)=>void;openLibrary:()=>void
@@ -65,24 +66,24 @@ export function SimpleHome({ready,canStart,status,checking,prepare,recheck,onBus
    const list=targets(await rpc("scope.simple_begin",{}));
    if(!list.length){setProgress("没有可扫描的可用固定盘。");return;}
    const done:Row[]=[];
-   let inserted=0,revisited=0,automatic=0,installed=0,archive=0,archiveUnknown=0,models=0,modelsUnknown=0,resources=0,resourcesUnknown=0,bundles=0,bundlesUnknown=0;
+   let inserted=0,revisited=0,automatic=0,installed=0,independent=0,archive=0,archiveUnknown=0,models=0,modelsUnknown=0,resources=0,resourcesUnknown=0,bundles=0,bundlesUnknown=0;
    for(const target of list){
     setProgress(`正在盘点 ${target.path}（已完成 ${done.length}/${list.length}，发现 ${inserted+revisited} 组）…`);
     let row:Row;
     try{
      if(!target.volume_id)throw new Error("卷身份无法核对。");
      row=confirmed(await rpc("scope.simple_import",{letter:target.letter,volume_id:target.volume_id}),target);
-     inserted+=row.added;revisited+=row.revisited;automatic+=row.automatic;installed+=row.installed;archive+=row.archive;archiveUnknown+=row.archiveUnverified;models+=row.model;modelsUnknown+=row.modelUnverified;resources+=row.resource;resourcesUnknown+=row.resourceUnverified;bundles+=row.bundle;bundlesUnknown+=row.bundleUnverified;
+     inserted+=row.added;revisited+=row.revisited;automatic+=row.automatic;installed+=row.installed;independent+=row.independent;archive+=row.archive;archiveUnknown+=row.archiveUnverified;models+=row.model;modelsUnknown+=row.modelUnverified;resources+=row.resource;resourcesUnknown+=row.resourceUnverified;bundles+=row.bundle;bundlesUnknown+=row.bundleUnverified;
     }catch{
      // Failure/invalid receipt is never counted as persisted.
-     row={path:target.path,state:"未收到保存成功确认，请稍后重试。",saved:false,added:0,revisited:0,automatic:0,installed:0,archive:0,archiveUnverified:0,model:0,modelUnverified:0,resource:0,resourceUnverified:0,bundle:0,bundleUnverified:0,registryPartial:false,positionLimited:false,gaps:null};
+     row={path:target.path,state:"未收到保存成功确认，请稍后重试。",saved:false,added:0,revisited:0,automatic:0,installed:0,independent:0,archive:0,archiveUnverified:0,model:0,modelUnverified:0,resource:0,resourceUnverified:0,bundle:0,bundleUnverified:0,registryPartial:false,positionLimited:false,gaps:null};
     }
     done.push(row);setResults([...done]);
    }
    const saved=done.filter(r=>r.saved).length,partial=done.filter(r=>r.saved&&r.gaps!==0).length;
    const registryPartial=done.some(r=>r.saved&&r.registryPartial),positionLimited=done.some(r=>r.saved&&r.positionLimited);
    const coverageNote=(registryPartial?" 部分安装登记无法读取；已核实的条目仍已保存。":"")+(positionLimited?" 部分安装位置未能核对。":"")+" 安装登记只匹配本次范围；没有匹配不代表未安装。";
-   const summary=`盘点结束：保存 ${saved}/${list.length} 盘，新增 ${inserted} 组候选，更新 ${revisited} 组；本次自动分类为开发项目 ${automatic} 组、安装登记匹配 ${installed} 组（含配套组件），已核安装包及归档 ${archive} 个（另有 ${archiveUnknown} 个待核或身份未确认；有可靠身份的待核文件可在未分类查看），已核 AI 模型 ${models} 个（${modelsUnknown} 个待核或身份未确认），Obsidian 资料集合 ${resources} 组（${resourcesUnknown} 组待核或身份未确认），AI 整合包 ${bundles} 组（${bundlesUnknown} 组待核或身份未确认）；有读取缺口 ${partial} 盘，未确认保存 ${list.length-saved} 盘。${coverageNote}`;
+   const summary=`盘点结束：保存 ${saved}/${list.length} 盘，新增 ${inserted} 组候选，更新 ${revisited} 组；本次自动分类为开发项目 ${automatic} 组、安装登记匹配 ${installed} 组（其中已核独立软件 ${independent} 组，另含配套组件），已核安装包及归档 ${archive} 个（另有 ${archiveUnknown} 个待核或身份未确认；有可靠身份的待核文件可在未分类查看），已核 AI 模型 ${models} 个（${modelsUnknown} 个待核或身份未确认），Obsidian 资料集合 ${resources} 组（${resourcesUnknown} 组待核或身份未确认），AI 整合包 ${bundles} 组（${bundlesUnknown} 组待核或身份未确认）；有读取缺口 ${partial} 盘，未确认保存 ${list.length-saved} 盘。${coverageNote}`;
    setProgress(summary);
    if(saved)onComplete(summary,automatic,installed);
   }catch(e){setProgress(message(e));}
@@ -90,7 +91,7 @@ export function SimpleHome({ready,canStart,status,checking,prepare,recheck,onBus
  }
  return <section className="card simple-home" aria-labelledby="simple-home-heading">
   <h2 id="simple-home-heading">盘点我的软件与项目</h2>
-  <p>一键盘点所有可用固定盘，先浅查前三层目录名称，再有限核对项目依赖和源码结构。候选自动保存到项目库；符合证据要求的开发项目、已安装软件、已识别的配套组件、安装包及归档、AI 模型、整合包和资料集合自动分类，其余列入「未分类」，不会执行、移动或删除文件。</p>
+  <p>一键盘点所有可用固定盘，先浅查前三层目录名称，再有限核对项目依赖和源码结构。候选自动保存到项目库；符合证据要求的开发项目、已安装软件、已核主入口独立软件、已识别的配套组件、安装包及归档、AI 模型、整合包和资料集合自动分类，其余列入「未分类」，不会执行、移动或删除文件。</p>
   {!ready&&<p role="status">{status}</p>}
   <div className="actions"><button type="button" className="primary simple-start" disabled={busy||!canStart} onClick={()=>void start()}>{busy?"正在盘点…":"开始盘点"}</button>
    {ready&&<button disabled={busy} onClick={openLibrary}>打开项目库</button>}
@@ -99,8 +100,8 @@ export function SimpleHome({ready,canStart,status,checking,prepare,recheck,onBus
   {!!results.length&&<ul className="simple-results">{results.map(r=><li key={r.path}><strong>{r.path}</strong>　{r.state}{r.saved?` · 已保存，新增 ${r.added} 组，更新 ${r.revisited} 组，自动开发项目 ${r.automatic} 组，安装登记匹配 ${r.installed} 组（含配套组件），归档 ${r.archive} 个（待核或身份未确认 ${r.archiveUnverified} 个）`:""}</li>)}</ul>}
  </section>;
 }
-type Category="project"|"installed"|"component"|"unclassified"|"archive"|"model"|"resource"|"bundle";
-type DisplayRow={id:string;name:string;path:string;family:string;members:number;category:Category;historical:boolean;installedBasis?:string;componentReason?:string;componentSource?:string;archiveBasis?:string;aliasPaths?:string[];modelFormat?:string};
+type Category="project"|"independent"|"installed"|"component"|"unclassified"|"archive"|"model"|"resource"|"bundle";
+type DisplayRow={id:string;name:string;path:string;family:string;members:number;category:Category;historical:boolean;installedBasis?:string;mainEntry?:string;componentReason?:string;componentSource?:string;archiveBasis?:string;aliasPaths?:string[];modelFormat?:string};
 function sameVolumeIdentity(v:unknown,root:Record<string,unknown>):boolean{
  return obj(v)&&v.volume_id===root.volume_id&&typeof v.file_id==="string"&&!!v.file_id;
 }
@@ -145,7 +146,17 @@ function verifiedInstallation(i:Record<string,unknown>,reports:Map<string,Record
      ["microsoft_silverlight","browser_plugin","浏览器插件","https://www.microsoft.com/en-us/download/details.aspx?id=3873"],
      ["pawnio_driver","hardware_access_driver","硬件访问驱动","https://pawnio.eu/"],
      ["nvidia_frameview_sdk","verification_sdk","验证测试 SDK","https://developer.nvidia.com/rtx/streamline/get-started"]].some(([id,kind,reason,url])=>role.rule_id===id&&role.role===kind&&role.reason===reason&&role.source_url===url);
- return {category:component?"component" as const:"installed" as const,historical:a.basis_report_digest!==i.last_report_digest,
+ const independentRole=i.automatic_independent_role,independentProof=p.independent_entry;
+ const entry=obj(independentProof)?independentProof.entry:undefined,appPaths=obj(independentProof)?independentProof.app_paths:undefined;
+ const independent=!component&&obj(independentRole)&&exact(independentRole,["policy","basis_report_digest","entry_basename","entry_identity","owner_verified","execution_verified"])&&
+  independentRole.policy==="installed_literal_app_paths_entry_v1"&&independentRole.basis_report_digest===a.basis_report_digest&&independentRole.owner_verified===false&&independentRole.execution_verified===false&&
+  obj(independentProof)&&independentProof.policy===independentRole.policy&&independentProof.execution_verified===false&&independentProof.owner_verified===false&&
+  obj(entry)&&entry.execution_verified===false&&entry.basename===independentRole.entry_basename&&typeof entry.basename==="string"&&!entry.basename.includes("/")&&!entry.basename.includes("\\")&&
+  identity(entry.file_identity,independentRole.entry_identity)&&sameVolumeIdentity(entry.file_identity,i.root_identity)&&identity(entry.directory_identity,p.directory_identity)&&
+  obj(entry.pe)&&(entry.pe.subsystem===2||entry.pe.subsystem===3)&&entry.pe.bytes_checked===158&&
+  obj(appPaths)&&appPaths.policy==="literal_app_paths_four_views_v1"&&appPaths.exact_target===true&&appPaths.physical_match===true&&appPaths.scope_conflict===false;
+ return {category:component?"component" as const:independent?"independent" as const:"installed" as const,historical:a.basis_report_digest!==i.last_report_digest,
+    ...(independent?{mainEntry:entry.basename as string}:{}),
     ...(component?{componentReason:role.reason as string,componentSource:role.source_url as string}:{}),
     installedBasis:`${p.display_name} · ${p.publisher} · ${p.version}`};
 }
@@ -236,24 +247,25 @@ export function UnclassifiedLibrary({ready,visible,category="unclassified"}:{rea
  const [modelSearch,setModelSearch]=useState("");
  const [resourceSearch,setResourceSearch]=useState("");
  const [bundleSearch,setBundleSearch]=useState("");
+ const [independentSearch,setIndependentSearch]=useState("");
  useEffect(()=>{
   if(!ready||!visible)return;
   let active=true;setRows([]);setLoading(true);setStatus("正在读取本地项目库…");
   void rpc("scope.simple_list",{}).then(value=>{
-    const items=displayRows(value);if(active){setRows(items);setStatus(items.length?`已保存 ${items.length} 组候选，其中开发项目（自动） ${items.filter(i=>i.category==="project").length} 组，已安装软件（自动） ${items.filter(i=>i.category==="installed").length} 组，配套组件（自动） ${items.filter(i=>i.category==="component").length} 组，安装包及归档 ${items.filter(i=>i.category==="archive").length} 个，AI 模型 ${items.filter(i=>i.category==="model").length} 个，资料与资源 ${items.filter(i=>i.category==="resource").length} 组，整合包 ${items.filter(i=>i.category==="bundle").length} 组，未分类 ${items.filter(i=>i.category==="unclassified").length} 组`:"暂无候选。回首页开始盘点。");}
+    const items=displayRows(value);if(active){setRows(items);setStatus(items.length?`已保存 ${items.length} 组候选，其中开发项目（自动） ${items.filter(i=>i.category==="project").length} 组，独立软件 ${items.filter(i=>i.category==="independent").length} 组，其他安装登记 ${items.filter(i=>i.category==="installed").length} 组，配套组件（自动） ${items.filter(i=>i.category==="component").length} 组，安装包及归档 ${items.filter(i=>i.category==="archive").length} 个，AI 模型 ${items.filter(i=>i.category==="model").length} 个，资料与资源 ${items.filter(i=>i.category==="resource").length} 组，整合包 ${items.filter(i=>i.category==="bundle").length} 组，未分类 ${items.filter(i=>i.category==="unclassified").length} 组`:"暂无候选。回首页开始盘点。");}
   }).catch(e=>{if(active)setStatus(message(e));}).finally(()=>{if(active)setLoading(false);});
   return()=>{active=false;};
  },[ready,visible,refresh]);
- const query=(category==="bundle"?bundleSearch:category==="resource"?resourceSearch:modelSearch).trim().toLowerCase();
- const shown=rows.filter(r=>r.category===category&&((category!=="model"&&category!=="resource"&&category!=="bundle")||!query||
-    [r.name,r.path,r.modelFormat??"",r.family,...(r.aliasPaths??[])].some(text=>text.toLowerCase().includes(query))));
- const project=category==="project",installed=category==="installed",component=category==="component",archive=category==="archive",model=category==="model",resource=category==="resource",bundle=category==="bundle";
- const label=project?"开发项目（自动）":installed?"已安装软件（自动）":component?"配套组件（自动）":archive?"安装包及归档":model?"AI 模型":resource?"资料与资源":bundle?"整合包":"未分类";
- return <section className="card simple-library" aria-label={label+"项目库"}><header><div><h2>{label}</h2><p>{project?"已验证有限的 Python 源码与依赖结构并自动分类。不是确认独立身份、实际入口、归属或活跃开发状态。":installed?"目录已与安装注册位置核对，已识别的配套组件另列。未确认独立身份、软件归属或启动入口，仅匹配本次盘点范围；没有匹配不代表未安装，目录列表也不代表完整安装清单。":component?"依据已核对的安装登记与明确的产品角色规则归入配套组件。未确认它专属于哪个软件，也不代表可独立启动。":archive?"根据普通文件的 ZIP 容器或 Windows MSI 安装数据库结构分类。载荷、可信度和可安装性未验证。":model?"已核对的 GGUF 或 Safetensors 模型文件。权重读取、实际用途和运行验证不在此项范围。":resource?"已核对 Obsidian 配置名称与本次浅查可见的笔记结构。按整个笔记库显示，不读取笔记正文。":bundle?"已核对有限启动引用及本地运行组件、应用和模型资源结构；不代表已经运行或验证权重。":"已保存的候选尚无足够可靠的类别证明，不把名称线索冒充已确认资产。"}</p></div><button type="button" disabled={!ready||loading} onClick={()=>setRefresh(x=>x+1)}>刷新{label}</button></header>
+ const query=(category==="independent"?independentSearch:category==="bundle"?bundleSearch:category==="resource"?resourceSearch:modelSearch).trim().toLowerCase();
+ const shown=rows.filter(r=>(r.category===category||category==="installed"&&r.category==="independent")&&((category!=="model"&&category!=="resource"&&category!=="bundle"&&category!=="independent")||!query||
+    [r.name,r.path,r.modelFormat??"",r.family,r.mainEntry??"",r.installedBasis??"",...(r.aliasPaths??[])].some(text=>text.toLowerCase().includes(query))));
+ const project=category==="project",installed=category==="installed",component=category==="component",archive=category==="archive",model=category==="model",resource=category==="resource",bundle=category==="bundle",independent=category==="independent";
+ const label=project?"开发项目（自动）":independent?"独立软件":installed?"已安装软件（自动）":component?"配套组件（自动）":archive?"安装包及归档":model?"AI 模型":resource?"资料与资源":bundle?"整合包":"未分类";
+ return <section className="card simple-library" aria-label={label+"项目库"}><header><div><h2>{label}</h2><p>{project?"已验证有限的 Python 源码与依赖结构并自动分类。不是确认独立身份、实际入口、归属或活跃开发状态。":independent?"已核安装登记与同根明确主入口（App Paths、可执行文件头）。这是安装登记的子集，不重复计数，未执行软件。":installed?"目录与安装注册位置已核对，含已核主入口的独立软件；同一候选不重复计数，配套组件另列。没有匹配不代表未安装。":component?"依据已核对的安装登记与明确的产品角色规则归入配套组件。未确认它专属于哪个软件，也不代表可独立启动。":archive?"根据普通文件的 ZIP 容器或 Windows MSI 安装数据库结构分类。载荷、可信度和可安装性未验证。":model?"已核对的 GGUF 或 Safetensors 模型文件。权重读取、实际用途和运行验证不在此项范围。":resource?"已核对 Obsidian 配置名称与本次浅查可见的笔记结构。按整个笔记库显示，不读取笔记正文。":bundle?"已核对有限启动引用及本地运行组件、应用和模型资源结构；不代表已经运行或验证权重。":"已保存的候选尚无足够可靠的类别证明，不把名称线索冒充已确认资产。"}</p></div><button type="button" disabled={!ready||loading} onClick={()=>setRefresh(x=>x+1)}>刷新{label}</button></header>
   <p role="status">{ready?status:"先在首页开始盘点，创建本地项目库。"}</p>
-  {(model||resource||bundle)&&<label>搜索 {label} <input type="search" value={bundle?bundleSearch:resource?resourceSearch:modelSearch} onChange={event=>(bundle?setBundleSearch:resource?setResourceSearch:setModelSearch)(event.target.value)} placeholder="按名称、位置或格式" /></label>}
-  {!loading&&ready&&!!rows.length&&!shown.length&&<p>{(model||resource||bundle)&&query?"没有匹配的 "+label+"。":"当前类别暂无候选。"}</p>}
+  {(model||resource||bundle||independent)&&<label>搜索 {label} <input type="search" value={independent?independentSearch:bundle?bundleSearch:resource?resourceSearch:modelSearch} onChange={event=>(independent?setIndependentSearch:bundle?setBundleSearch:resource?setResourceSearch:setModelSearch)(event.target.value)} placeholder="按名称、位置或格式" /></label>}
+  {!loading&&ready&&!!rows.length&&!shown.length&&<p>{(model||resource||bundle||independent)&&query?"没有匹配的 "+label+"。":"当前类别暂无候选。"}</p>}
   {!!shown.length&&<div className="simple-table-wrap"><table><thead><tr><th scope="col">名称</th><th scope="col">类别</th><th scope="col">位置</th><th scope="col">识别线索</th></tr></thead>
-  <tbody>{shown.map(r=><tr key={r.id}><td>{r.name}</td><td>{label}</td><td title={r.path}>{r.path}</td><td>{r.archiveBasis??(project?(r.historical?"上次已验证 Python 结构":"Python 源码与依赖结构已验证"):(installed||component)?((r.historical?"上次核对":"本次核对")+"安装注册位置 · "+r.installedBasis+(component?" · "+r.componentReason+" · 规则来源："+r.componentSource:"")):r.family+" · "+r.members+" 条")}</td></tr>)}</tbody></table></div>}
+  <tbody>{shown.map(r=><tr key={r.id}><td>{r.name}</td><td>{r.category==="independent"?"独立软件 · 已安装":label}</td><td title={r.path}>{r.path}</td><td>{r.archiveBasis??(project?(r.historical?"上次已验证 Python 结构":"Python 源码与依赖结构已验证"):(installed||component||independent)?((r.historical?"上次核对":"本次核对")+"安装注册位置 · "+r.installedBasis+(r.mainEntry?" · 主入口："+r.mainEntry+"（未执行）":"")+(component?" · "+r.componentReason+" · 规则来源："+r.componentSource:"")):r.family+" · "+r.members+" 条")}</td></tr>)}</tbody></table></div>}
  </section>;
 }

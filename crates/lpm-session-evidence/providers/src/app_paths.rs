@@ -158,3 +158,17 @@ mod tests {
 
     }
 }
+
+/// Narrow production entry for a single already-observed ordinary executable.
+/// The four literal registry views are checked by the established adapter;
+/// no enumeration, environment expansion, PATH search, or shortcut execution.
+pub fn exact_observed(file:&crate::ObservedFile,root:&Path)->Evidence{
+    #[cfg(windows)] {
+        let Some(root)=key(root)else{return Evidence::default()};
+        let Some(path)=key(&file.path).filter(|p|within(p,&root))else{return Evidence::default()};
+        let observed=BTreeMap::from([(path,(file.volume_id.clone(),file.file_id.clone()))]);
+        let rows=read(&observed,std::slice::from_ref(file),&root,&mut |_|{});
+        evidence(&file.path,&root,&file.volume_id,&file.file_id,&claims(rows))
+    }
+    #[cfg(not(windows))] {let _=(file,root);Evidence::default()}
+}

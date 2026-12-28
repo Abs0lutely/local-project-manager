@@ -135,6 +135,7 @@ impl SimpleInventory {
             let installed = value["report"]["automatic_installed_classification"]["groups"]
                 .as_array().map_or(0, |groups| groups.iter().filter(|row|row["category"]=="installed").count());
             let coverage = &value["report"]["automatic_installed_classification"];
+            let independent=coverage["groups"].as_array().map_or(0,|rows|rows.iter().filter(|r|r["category"]=="installed"&&r["proof"]["independent_entry"]["policy"]=="installed_literal_app_paths_entry_v1").count());
             let registry_partial = coverage["registry_complete"] != true
                 || coverage["registry_fields_complete"] != true;
             let position_limited = ["positions_over_budget","position_unavailable","position_identity_mismatch","position_identity_changed","registration_position_uncertain"]
@@ -165,6 +166,7 @@ impl SimpleInventory {
                 summary["bundle_unverified"]=json!(value["report"]["bundle_collections"]["withheld"].as_u64().unwrap_or(0)
                     +items.iter().filter(|row|row["proof"]["status"]=="pending").count() as u64);
             }
+            if independent>0{summary["automatic_independent_software"]=json!(independent);}
             result["result"] = summary;
         }
         result

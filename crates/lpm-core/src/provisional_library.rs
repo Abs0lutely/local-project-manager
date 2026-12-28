@@ -16,6 +16,8 @@ use std::{
 pub(crate) const INSTALLED_POLICY: &str = "windows_installed_directory_v1";
 pub(crate) const INSTALLED_VERIFIED: &str = "verified_install_registration_and_directory";
 
+pub(crate) fn known_installed_component(proof:&Value)->bool{component_roles::is_known_component(proof)}
+
 fn verified_installation_proof(proof: &Value, root: &Value) -> bool {
     let directory = &proof["directory_identity"];
     let Some(digests) = proof["registration_digests"].as_array() else { return false };
@@ -28,6 +30,7 @@ fn verified_installation_proof(proof: &Value, root: &Value) -> bool {
         && !digests.is_empty()
         && digests.iter().all(|id|
             id.as_str().is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))))
+        && proof.get("independent_entry").is_none_or(|v| !known_installed_component(proof)&&crate::automatic_independent_entry::valid(v,proof,root))
         && proof.get("registration_sources").is_none_or(|v| {
             v.as_array().is_some_and(|sources| {
                 sources.len() == digests.len() && sources.iter().zip(digests).all(|(source, digest)| {
