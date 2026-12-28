@@ -107,7 +107,7 @@ function App(){
    if(state==="needs_initialization"){setCanInitialize(true);setStatus("首次盘点将创建你的本地项目库。");return false;}
    if(state!=="ready")throw new Error("没有收到有效的本地台账状态。");
    const h=obj(await rpc("system.health",{}));
-   if(h.quick_check!=="ok"||h.native!==true||h.schema_version!==11)throw new Error("本地台账未通过当前版本的检查。");
+   if(h.quick_check!=="ok"||h.native!==true||h.schema_version!==12)throw new Error("本地台账未通过当前版本的检查。");
    setReady(true);setStatus("本地项目库可用");return true;
   }catch(e){setStatus(e instanceof RpcError?e.message:"无法连接本机台账，请重新核对。");return false;}
   finally{setChecking(false);}
@@ -119,7 +119,7 @@ function App(){
   const state=obj(await rpc("scope.simple_status",{})).state;
   if(state==="needs_initialization"){
    const created=obj(await rpc("catalog.initialize",{confirm:true}));
-   if(created.created!==true||created.schema_version!==11)throw new Error("未收到项目库创建成功确认。");
+   if(created.created!==true||created.schema_version!==12)throw new Error("未收到项目库创建成功确认。");
   }else if(state!=="ready")throw new Error("本地项目库尚未就绪。");
   if(!await check())throw new Error("本地项目库未通过检查，未开始盘点。");
  }
@@ -140,7 +140,7 @@ function App(){
  {advancedVisited&&<div hidden={tab!=="discovery"}><Discovery ready={ready} ruleRevision={ruleRevision} goLibrary={()=>{setLibraryMode("registered");navigate("library")}}/></div>}
  <div hidden={tab!=="library"}>
  {batchSummary&&<p className="simple-summary" role="status">{batchSummary}</p>}
- <div className="actions simple-library-tabs" aria-label="项目库分类"><button aria-pressed={libraryMode==="project"} onClick={()=>setLibraryMode("project")}>开发项目（自动）</button><button aria-pressed={libraryMode==="independent"} onClick={()=>setLibraryMode("independent")}>独立软件</button><button aria-pressed={libraryMode==="installed"} onClick={()=>setLibraryMode("installed")}>已安装软件（自动）</button><button aria-pressed={libraryMode==="component"} onClick={()=>setLibraryMode("component")}>配套组件（自动）</button><button aria-pressed={libraryMode==="model"} onClick={()=>setLibraryMode("model")}>AI 模型</button><button aria-pressed={libraryMode==="archive"} onClick={()=>setLibraryMode("archive")}>安装包及归档</button><button aria-pressed={libraryMode==="bundle"} onClick={()=>setLibraryMode("bundle")}>整合包</button><button aria-pressed={libraryMode==="resource"} onClick={()=>setLibraryMode("resource")}>资料与资源</button><button aria-pressed={libraryMode==="unclassified"} onClick={()=>setLibraryMode("unclassified")}>未分类</button><button aria-pressed={libraryMode==="registered"} onClick={()=>setLibraryMode("registered")}>已确认资产</button></div>
+ <div className="actions simple-library-tabs" aria-label="项目库分类"><button aria-pressed={libraryMode==="project"} onClick={()=>setLibraryMode("project")}>开发项目</button><button aria-pressed={libraryMode==="independent"} onClick={()=>setLibraryMode("independent")}>独立软件</button><button aria-pressed={libraryMode==="installed"} onClick={()=>setLibraryMode("installed")}>已安装软件（自动）</button><button aria-pressed={libraryMode==="component"} onClick={()=>setLibraryMode("component")}>配套组件（自动）</button><button aria-pressed={libraryMode==="model"} onClick={()=>setLibraryMode("model")}>AI 模型</button><button aria-pressed={libraryMode==="archive"} onClick={()=>setLibraryMode("archive")}>安装包及归档</button><button aria-pressed={libraryMode==="bundle"} onClick={()=>setLibraryMode("bundle")}>整合包</button><button aria-pressed={libraryMode==="resource"} onClick={()=>setLibraryMode("resource")}>资料与资源</button><button aria-pressed={libraryMode==="unclassified"} onClick={()=>setLibraryMode("unclassified")}>未分类</button><button aria-pressed={libraryMode==="registered"} onClick={()=>setLibraryMode("registered")}>已确认资产</button></div>
  <div hidden={libraryMode==="registered"}><UnclassifiedLibrary ready={ready} visible={tab==="library"&&libraryMode!=="registered"} category={libraryMode==="registered"?"unclassified":libraryMode}/></div>
  <div hidden={libraryMode!=="registered"}><LibraryView ready={ready} focusedId={focusedId} visible={tab==="library"&&libraryMode==="registered"}/></div>
  </div>

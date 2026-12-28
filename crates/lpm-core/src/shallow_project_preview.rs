@@ -1,7 +1,7 @@
 //! Explicit catalogue-independent R4 → R5/R9 project and software-name preview.
 use crate::{err, shallow_software::SoftwareCandidateCollector, CoreError};
 use pandian_scanner::shallow_inventory::{
-    enumerate, enumerate_expected_root, CoverageReason, CoverageStatus, InventoryEvent,
+    enumerate, enumerate_expected_root, enumerate_expected_root_with_witness, CoverageReason, CoverageStatus, InventoryEvent,
 };
 use serde_json::{json, Value};
 use std::{io, path::Path};
@@ -157,7 +157,23 @@ fn preview_with_witness(root: &Path, expected: Option<(&Value, &str)>, witness: 
         if let Some(bundles)=&mut bundle_collector { bundles.observe(&event); }
         collector.observe(event);
     };
+    let mut directory_identities = std::collections::BTreeMap::<String, Value>::new();
     let summary = match (expected, witness) {
+        (Some((identity, instance)), mut witness) if archives => {
+            let mut collect = |relative: &str, observed: &Value| {
+                if let Some(prior) = directory_identities.get_mut(relative) {
+                    if prior != observed {
+                        *prior = Value::Null;
+                    }
+                } else if directory_identities.len() < 32_768 {
+                    directory_identities.insert(relative.to_owned(), observed.clone());
+                }
+                if let Some(witness) = &mut witness {
+                    witness(relative, observed);
+                }
+            };
+            enumerate_expected_root_with_witness(root, identity, instance, observe, &mut collect)
+        }
         (Some((identity, instance)), Some(witness)) =>
             pandian_scanner::shallow_inventory::enumerate_expected_root_with_witness(root, identity, instance, observe, witness),
         (Some((identity, instance)), None) => enumerate_expected_root(root, identity, instance, observe),
@@ -204,6 +220,19 @@ fn preview_with_witness(root: &Path, expected: Option<(&Value, &str)>, witness: 
     });
     if let Some(files)=archive_collector {
         let (identity,instance)=expected.ok_or_else(||err("ERR_INTERNAL","归档证据缺少可信根。"))?;
+        // Only keep receipts for actual candidate group roots. This reuses
+        // identities from the existing pinned walk and performs no new probes.
+        let mut receipts = serde_json::Map::new();
+        for family in ["project_groups", "software_groups"] {
+            for group in report[family]["groups"].as_array().into_iter().flatten() {
+                if let Some(path) = group["relative_root"].as_str() {
+                    if let Some(identity) = directory_identities.get(path).filter(|v| v.is_object()) {
+                        receipts.insert(path.to_owned(), identity.clone());
+                    }
+                }
+            }
+        }
+        report["manual_category_directory_identities"] = json!({"volume_instance":instance,"directories":receipts});
         let (archives, models) = files.finish(root, identity, instance);
         report["archive_files"] = archives;
         if let Some(models) = models {

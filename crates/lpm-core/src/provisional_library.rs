@@ -369,6 +369,7 @@ mod bundle_collections;
 mod rust_project_roles;
 mod node_project_roles;
 mod open_location;
+mod manual_category;
 
 fn list(data: &Path, p: &Value) -> R<Value> {
     list_with_roles(data, p, false)
@@ -460,8 +461,12 @@ fn list_snapshot(tx: &rusqlite::Transaction<'_>, normal_roles: bool) -> R<Value>
         rust_project_roles::project(&mut items,&rust_basis);
         node_project_roles::project(&mut items,&node_basis);
         items.extend(archive_files::list(tx,&file_basis)?);
+        manual_category::project(tx, &mut items, &reports)?;
+        let edited: Vec<Value> = items.iter().filter(|row| row.get("manual_category").is_some()).cloned().collect();
         resource_collections::project(&mut items,resource_collections::list(tx,&resource_basis)?);
         bundle_collections::project(&mut items,bundle_collections::list(tx,&bundle_basis)?);
+        manual_category::project(tx, &mut items, &reports)?;
+        manual_category::retain_absorbed_decisions(tx, &mut items, &edited)?;
     }
     Ok(json!({"items":items,"reports":reports,"global_revision":revision}))
 }

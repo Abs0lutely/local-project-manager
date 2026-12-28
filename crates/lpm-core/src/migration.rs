@@ -3,7 +3,7 @@ use super::*;
 use rusqlite::{backup::{Backup,StepResult},ErrorCode};
 use std::{io::Write,path::PathBuf,time::Instant};
 
-pub(super) const CURRENT:i64=11;
+pub(super) const CURRENT:i64=12;
 pub(super) const DDL2:&str=include_str!("../../../migrations/002.sql");
 pub(super) const DDL3:&str=include_str!("../../../migrations/003.sql");
 pub(super) const DDL4:&str=include_str!("../../../migrations/004.sql");
@@ -14,6 +14,7 @@ pub(super) const DDL8:&str=include_str!("../../../migrations/008.sql");
 pub(super) const DDL9:&str=include_str!("../../../migrations/009.sql");
 pub(super) const DDL10:&str=include_str!("../../../migrations/010.sql");
 pub(super) const DDL11:&str=include_str!("../../../migrations/011.sql");
+pub(super) const DDL12:&str=include_str!("../../../migrations/012.sql");
 
 fn db_error(e:rusqlite::Error)->CoreError{
     match e.sqlite_error_code(){
@@ -36,7 +37,7 @@ pub(super) fn validate_header(c:&Connection)->R<i64>{
     let mut q=c.prepare("SELECT version,name,applied_at FROM schema_migrations ORDER BY version").map_err(db_error)?;
     let rows=q.query_map([],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?)))
         .map_err(db_error)?.collect::<rusqlite::Result<Vec<_>>>().map_err(db_error)?;
-    let expected=vec![(1,"initial"),(2,"active_asset_search_index"),(3,"physical_resource_identity"),(4,"archive_package_health"),(5,"deployment_size_observations"),(6,"entry_runtime_intent"),(7,"user_output_backup_token"),(8,"asset_merge_token"),(9,"deployment_split_token"),(10,"provisional_shallow_library"),(11,"provisional_shallow_file_candidates")].into_iter().take(v as usize).collect::<Vec<_>>();
+    let expected=vec![(1,"initial"),(2,"active_asset_search_index"),(3,"physical_resource_identity"),(4,"archive_package_health"),(5,"deployment_size_observations"),(6,"entry_runtime_intent"),(7,"user_output_backup_token"),(8,"asset_merge_token"),(9,"deployment_split_token"),(10,"provisional_shallow_library"),(11,"provisional_shallow_file_candidates"),(12,"provisional_category_decisions")].into_iter().take(v as usize).collect::<Vec<_>>();
     if rows.len()!=expected.len() || rows.iter().zip(expected).any(|(a,b)|a.0!=b.0||a.1!=b.1||a.2.trim().is_empty()){
         return Err(schema_error("迁移版本日志与库版本不一致；不会补写。"));
     }
@@ -92,6 +93,14 @@ pub(super) fn validate_header(c:&Connection)->R<i64>{
         let found:Option<String>=c.query_row("SELECT sql FROM sqlite_schema WHERE name=?",[name],|r|r.get(0)).optional().map_err(db_error)?;
         if found.as_ref()!=Some(&expected.3){return Err(schema_error("文件候选结构缺失或不符；不会修补受损库。"))}
     }
+    if v>=12 {
+        let comparison=expected_schema(12)?;
+        for name in ["provisional_category_decisions","idx_provisional_category_decisions_object"] {
+            let expected=comparison.iter().find(|r|r.1==name).ok_or_else(||schema_error("缺少人工类别决定定义"))?;
+            let found:Option<String>=c.query_row("SELECT sql FROM sqlite_schema WHERE name=?",[name],|r|r.get(0)).optional().map_err(db_error)?;
+            if found.as_ref()!=Some(&expected.3){return Err(schema_error("人工类别决定结构缺失或不符；不会修补受损库。"))}
+        }
+    }
     revision(c)?;
     Ok(v)
 }
@@ -128,6 +137,7 @@ fn expected_schema_with_picker(v:i64,picker:bool)->R<Schema>{
     if v>=9{c.execute_batch(DDL9).map_err(db_error)?}
     if v>=10{c.execute_batch(DDL10).map_err(db_error)?}
     if v>=11{c.execute_batch(DDL11).map_err(db_error)?}
+    if v>=12{c.execute_batch(DDL12).map_err(db_error)?}
     if picker{pandian_m1_scopes::install_schema(&mut c).map_err(|_|schema_error("扫描范围辅助表定义无法核验"))?;}
     schema(&c)
 }
@@ -292,7 +302,8 @@ fn migrate_bound_impl(dir:&Path,bound:Option<&StartupMigrationPlan>,after_ddl:im
         if v<8{tx.execute_batch(DDL8).map_err(db_error)?;}
         if v<9{tx.execute_batch(DDL9).map_err(db_error)?;}
         if v<10{tx.execute_batch(DDL10).map_err(db_error)?;}
-        tx.execute_batch(DDL11).map_err(db_error)?;
+        if v<11{tx.execute_batch(DDL11).map_err(db_error)?;}
+        tx.execute_batch(DDL12).map_err(db_error)?;
         after_ddl(&tx)?;
         if tx.execute("UPDATE catalog_meta SET global_revision=global_revision+1,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=1 AND global_revision=?",[old_revision]).map_err(db_error)?!=1{
             return Err(schema_error("迁移修订号异常。"))
@@ -359,6 +370,45 @@ pub fn prepare_catalog_on_startup(dir:&Path)->R<Option<Value>>{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn v11_category_upgrade_backup_and_transaction_rollback(){
+        let d=tempfile::tempdir().unwrap();
+        let c=Connection::open(d.path().join(DB)).unwrap();
+        for ddl in [DDL,DDL2,DDL3,DDL4,DDL5,DDL6,DDL7,DDL8,DDL9,DDL10,DDL11] {
+            c.execute_batch(ddl).unwrap();
+        }
+        c.execute("INSERT INTO app_settings VALUES('v11-fixture','{}','t')",[]).unwrap();
+        c.execute("INSERT INTO user_overrides VALUES('old-manual','canonical_path','C:/Fixture','never_merge','{}','t')",[]).unwrap();
+        c.execute("INSERT INTO provisional_shallow_reports VALUES('old-report','volume','root','C:/Fixture','{}','t','t',1)",[]).unwrap();
+        c.execute("INSERT INTO provisional_shallow_candidates VALUES('old-item','volume','root','project_names','saved','unclassified','{}','old-report','t','t',1)",[]).unwrap();
+        let original_schema=schema(&c).unwrap();
+        drop(c);
+        assert!(migrate_impl(d.path(),|tx|{
+            assert_eq!(validate_header(tx).unwrap(),12);
+            assert!(tx.prepare("SELECT count(*) FROM provisional_category_decisions").is_ok());
+            Err(err("ERR_DB_INCOMPATIBLE","synthetic v12 post-DDL failure"))
+        }).unwrap_err().message.contains("synthetic v12"));
+        let rolled_back=raw_connection(d.path(),false).unwrap();
+        assert_eq!(validate_header(&rolled_back).unwrap(),11);
+        assert_eq!(schema(&rolled_back).unwrap(),original_schema);
+        assert_eq!(revision(&rolled_back).unwrap(),1);
+        drop(rolled_back);
+        let result=upgrade(d.path()).unwrap();
+        let backup_path=d.path().join(result["backup"]["backup_relative_path"].as_str().unwrap());
+        let old=Connection::open_with_flags(&backup_path,OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let live=raw_connection(d.path(),false).unwrap();
+        assert_eq!(validate_header(&old).unwrap(),11);
+        assert_eq!(schema(&old).unwrap(),original_schema);
+        assert_eq!(validate_header(&live).unwrap(),12);
+        assert_eq!(revision(&live).unwrap(),2);
+        assert_eq!(live.query_row("SELECT count(*) FROM provisional_category_decisions",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+        assert_eq!(live.query_row("SELECT value_json FROM app_settings WHERE key='v11-fixture'",[],|r|r.get::<_,String>(0)).unwrap(),"{}");
+        for catalog in [&old,&live] {
+            assert_eq!(catalog.query_row("SELECT override_kind FROM user_overrides WHERE id='old-manual'",[],|r|r.get::<_,String>(0)).unwrap(),"never_merge");
+            assert_eq!(catalog.query_row("SELECT group_evidence_json FROM provisional_shallow_candidates WHERE provisional_id='old-item'",[],|r|r.get::<_,String>(0)).unwrap(),"{}");
+        }
+        assert!(original_schema.iter().all(|entry|schema(&live).unwrap().contains(entry)));
+    }
     #[test]
     fn desktop_v3_proposal_decline_stale_and_confirm(){
         let d=tempfile::tempdir().unwrap();let path=d.path().join(DB);

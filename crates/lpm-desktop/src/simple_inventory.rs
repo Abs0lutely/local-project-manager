@@ -23,15 +23,49 @@ pub fn is_simple_request(raw: &Value) -> bool {
                 | "scope.simple_import"
                 | "scope.simple_list"
                 | "scope.simple_open_location"
+                | "scope.simple_change_category"
         )
     )
 }
 
 fn candidate_id(params: &Value) -> Option<&str> {
     let params = params.as_object().filter(|p| p.len() == 1)?;
-    params.get("candidate_id")?.as_str().filter(|id| {
+    valid_candidate_id(params.get("candidate_id")?)
+}
+
+fn valid_candidate_id(value: &Value) -> Option<&str> {
+    value.as_str().filter(|id| {
         id.len() == 64 && id.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
     })
+}
+
+fn category_change(params: &Value) -> Option<(&str, &str, i64)> {
+    let params = params.as_object().filter(|values| values.len() == 3)?;
+    let id = valid_candidate_id(params.get("candidate_id")?)?;
+    let category = params.get("category")?.as_str().filter(|category| QualificationCatalog::valid_manual_category(category))?;
+    let revision = params.get("expected_revision")?.as_i64().filter(|revision| *revision > 0)?;
+    Some((id, category, revision))
+}
+
+#[cfg(test)]
+#[test]
+fn manual_category_rejects_invalid_parameters_before_catalog_access() {
+    let temporary = tempfile::tempdir().unwrap();
+    let missing = temporary.path().join("catalog");
+    let host = SimpleInventory::new(missing.clone(), true);
+    let id = "b".repeat(64);
+    for params in [
+        json!({"candidate_id":id,"category":"component","expected_revision":1}),
+        json!({"candidate_id":"bad","category":"resource","expected_revision":1}),
+        json!({"candidate_id":id,"category":"model","expected_revision":0}),
+        json!({"candidate_id":id,"category":"bundle","expected_revision":1,"path":"D:\\other"}),
+        json!({"candidate_id":id,"category":"archive"}),
+    ] {
+        let request = json!({"jsonrpc":"2.0","id":1,"method":"scope.simple_change_category","params":params});
+        assert!(is_simple_request(&request));
+        assert_eq!(host.dispatch(request)["error"]["code"], -32602);
+        assert!(!missing.exists());
+    }
 }
 
 #[cfg(test)]
@@ -140,11 +174,13 @@ impl SimpleInventory {
                 req.method.as_str()
             }
             "scope.simple_open_location" if explicit && candidate_id(&req.params).is_some() => req.method.as_str(),
+            "scope.simple_change_category" if explicit && category_change(&req.params).is_some() => req.method.as_str(),
             "scope.simple_status"
             | "scope.simple_begin"
             | "scope.simple_import"
             | "scope.simple_list"
-            | "scope.simple_open_location" => {
+            | "scope.simple_open_location"
+            | "scope.simple_change_category" => {
                 return fault(req.id, -32602, "ERR_VALIDATION", "简易盘点参数无效。")
             }
             _ => return fault(req.id, -32601, "ERR_VALIDATION", "未知简易盘点方法。"),
@@ -183,6 +219,12 @@ impl SimpleInventory {
         if let Some(candidate) = candidate_id(&req.params).filter(|_| method == "scope.simple_open_location") {
             return match bound.as_ref().expect("bound above").open_normal_location(candidate) {
                 Ok(()) => json!({"jsonrpc":"2.0","id":req.id,"result":{"opened":true}}),
+                Err(e) => fault(req.id, rpc_code(e.code), e.code, &e.message),
+            };
+        }
+        if let Some((candidate, category, revision)) = category_change(&req.params).filter(|_| method == "scope.simple_change_category") {
+            return match bound.as_ref().expect("bound above").change_normal_category(candidate, category, revision) {
+                Ok(value) => json!({"jsonrpc":"2.0","id":req.id,"result":value}),
                 Err(e) => fault(req.id, rpc_code(e.code), e.code, &e.message),
             };
         }

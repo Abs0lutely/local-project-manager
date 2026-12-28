@@ -33,14 +33,14 @@ fn changed() -> CoreError {
     )
 }
 
-fn stable_id(value: &str) -> bool {
+pub(super) fn stable_id(value: &str) -> bool {
     value.len() == 64
         && value
             .bytes()
             .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
 }
 
-fn unique<'a>(array: &'a Value, field: &str, value: &str) -> R<&'a Value> {
+pub(super) fn unique<'a>(array: &'a Value, field: &str, value: &str) -> R<&'a Value> {
     let mut matches = array
         .as_array()
         .ok_or_else(unavailable)?
@@ -72,7 +72,7 @@ fn absolute(root: &str, relative: &str, file: bool) -> R<(String, String)> {
 /// Reports store either a bare local volume GUID (installed/group evidence)
 /// or the canonical Win32 volume GUID root (file/collection observations).
 /// The native path lease uses the bare GUID. Compare only validated GUIDs.
-fn saved_instance(value: &str) -> R<String> {
+pub(super) fn saved_instance(value: &str) -> R<String> {
     let normalized = value.to_ascii_lowercase();
     let guid = if let Some(rest) = normalized.strip_prefix(r"\\?\volume{") {
         rest.strip_suffix("}\\").ok_or_else(unavailable)?
@@ -108,7 +108,7 @@ fn identity(value: &Value, instance: &str) -> R<Identity> {
     })
 }
 
-fn group_proof<'a>(
+pub(super) fn group_proof<'a>(
     report: &'a Value,
     family: &str,
     relative: &str,

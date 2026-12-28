@@ -100,7 +100,11 @@ export function SimpleHome({ready,canStart,status,checking,prepare,recheck,onBus
   {!!results.length&&<ul className="simple-results">{results.map(r=><li key={r.path}><strong>{r.path}</strong>　{r.state}{r.saved?` · 已保存，新增 ${r.added} 组，更新 ${r.revisited} 组，自动开发项目 ${r.automatic} 组，安装登记匹配 ${r.installed} 组（含配套组件），归档 ${r.archive} 个（待核或身份未确认 ${r.archiveUnverified} 个）`:""}</li>)}</ul>}
  </section>;
 }
-type Category="project"|"independent"|"installed"|"component"|"unclassified"|"archive"|"model"|"resource"|"bundle";
+const manualLabels={independent:"独立软件",project:"开发项目",archive:"安装包及归档",model:"AI 模型",resource:"资料与资源",bundle:"整合包",unclassified:"未分类"} as const;
+type ManualCategory=keyof typeof manualLabels;
+type Category=ManualCategory|"installed"|"component";
+const isManualCategory=(value:unknown):value is ManualCategory=>typeof value==="string"&&Object.hasOwn(manualLabels,value);
+const categoryLabel=(category:Category)=>category==="installed"?"已安装软件（自动）":category==="component"?"配套组件（自动）":category==="project"?"开发项目（自动）":manualLabels[category];
 type SourceClue={language:string;path:string;historical:boolean;packageName?:string};
 type ProjectCheck={category:"project"|"unclassified";historical:boolean;source?:SourceClue;projectLanguage?:string;projectEntry?:string;projectBasis?:string};
 type DetailEvidence=
@@ -109,7 +113,7 @@ type DetailEvidence=
  | {kind:"bundle";paths:{label:string;path:string}[]}
  | {kind:"resource";marker?:string;config?:string}
  | {kind:"file";format:string|null;sizeBytes:number;model:boolean;basis:string};
-type DisplayRow={id:string;name:string;path:string;drive:string|null;family:string;members:number;category:Category;historical:boolean;projectLanguage?:string;projectEntry?:string;projectBasis?:string;installedBasis?:string;mainEntry?:string;componentReason?:string;componentSource?:string;archiveBasis?:string;aliasPaths?:string[];modelFormat?:string;detailEvidence?:DetailEvidence};
+type DisplayRow={id:string;additionalCollection?:{category:ManualCategory;path:string;report:string};manualCategory?:ManualCategory;categoryEditable?:boolean;name:string;path:string;drive:string|null;family:string;members:number;category:Category;historical:boolean;projectLanguage?:string;projectEntry?:string;projectBasis?:string;installedBasis?:string;mainEntry?:string;componentReason?:string;componentSource?:string;archiveBasis?:string;aliasPaths?:string[];modelFormat?:string;detailEvidence?:DetailEvidence};
 function sameVolumeIdentity(v:unknown,root:Record<string,unknown>):boolean{
  return obj(v)&&v.volume_id===root.volume_id&&typeof v.file_id==="string"&&!!v.file_id;
 }
@@ -223,7 +227,7 @@ function verifiedInstallation(i:Record<string,unknown>,reports:Map<string,Record
     installedBasis:`${p.display_name} · ${p.publisher} · ${p.version}`};
 }
 function relative(v:unknown):v is string{return typeof v==="string"&&(v==="."||v.length>0&&!v.includes("\\")&&!v.includes(":")&&v.split("/").every(p=>p!==""&&p!=="."&&p!==".."));}
-type LibraryListing={rows:DisplayRow[];drives:string[]};
+type LibraryListing={rows:DisplayRow[];drives:string[];revision:number};
 // Read the recorded drive from the catalog report's absolute Windows root.
 function savedDrive(root:string):string|null{
  return /^(?:\\\\\?\\)?([a-z]):[\\/]/i.exec(root)?.[1].toUpperCase()??null;
@@ -239,7 +243,17 @@ function displayRows(value:Json):LibraryListing{
   reports.set(r.report_digest,{...r,root_path:r.root_path,drive});
  }
  const ids=new Set<string>(),rows:DisplayRow[]=[];
+ const manual=new Map<string,{manualCategory?:ManualCategory;categoryEditable?:boolean;additionalCollection?:DisplayRow["additionalCollection"]}>();
  for(const i of value.items){
+  if(obj(i)&&typeof i.provisional_id==="string"){
+   if(i.manual_category!==undefined&&!isManualCategory(i.manual_category))throw malformed();
+   const collection=i.manual_category_current_collection;
+   const additionalCollection=obj(collection)&&collection.root_identity&&
+      (collection.category==="resource"||collection.category==="bundle"||collection.category==="unclassified")&&
+      typeof collection.relative_group_path==="string"&&digest(collection.last_report_digest)?
+      {category:collection.category as ManualCategory,path:collection.relative_group_path,report:collection.last_report_digest}:undefined;
+   manual.set(i.provisional_id,{manualCategory:i.manual_category,categoryEditable:i.manual_category_available===true,additionalCollection});
+  }
   if(obj(i)&&i.source_family==="bundle_collections"){
    const r=typeof i.last_report_digest==="string"?reports.get(i.last_report_digest):undefined;
    const e=i.bundle_evidence,p=obj(e)?e.proof:undefined;
@@ -329,7 +343,7 @@ function displayRows(value:Json):LibraryListing{
       projectBasis:evidence.join("；另有 ")}:node.projectBasis?node:rust;
   rows.push({id:i.provisional_id,name:rel==="."?root:rel.split("/").at(-1)!,path,drive:r.drive,family:i.source_family==="project_names"?"项目名称线索":"运行软件名称线索",members:i.group_evidence.observed_members.length,...(verifiedInstallation(i,reports)??projectProof)});
  }
- return {rows,drives:[...drives].sort()};
+ return {rows:rows.map(row=>({...row,...manual.get(row.id)})),drives:[...drives].sort(),revision:value.global_revision};
 }
 function CandidateFacts({row,label,basis}:{row:DisplayRow;label:string;basis:string}){
  const evidence=row.detailEvidence;
@@ -347,6 +361,11 @@ function CandidateFacts({row,label,basis}:{row:DisplayRow;label:string;basis:str
   ["版本",registration?registration.version+"（安装登记声明）":"未知"],["大小",size],
   ["用途","未知"],["归属","未知"],["核对状态",status],
  ];
+ if(row.manualCategory){
+  facts.push(["原自动分类",categoryLabel(row.category)],["人工分类说明","仅由用户指定类别，不代表其结构、归属或运行已验证。"]);
+  if(row.additionalCollection)facts.push(["新增自动核对",categoryLabel(row.additionalCollection.category)+"（同一物理目录）"],
+   ["新增自动证据位置",row.additionalCollection.path],["新增自动证据报告",row.additionalCollection.report]);
+ }
  if(pending){
   const clue=file?(file.model?"模型文件名线索":"归档文件名线索"):
     evidence?.kind==="resource"?"Obsidian 集合结构线索":evidence?.kind==="bundle"?"整合包静态结构线索":row.family;
@@ -402,8 +421,38 @@ function OpenCandidateLocation({candidateId}:{candidateId:string}){
   <p role="status">{busy?"正在核对位置…":status}</p>
  </div>;
 }
+function ChangeCandidateCategory({row,revision,onSaved}:{row:DisplayRow;revision:number;onSaved:(value:ManualCategory,revision:number)=>void}){
+ const [editing,setEditing]=useState(false),[target,setTarget]=useState<ManualCategory|"">(""),[busy,setBusy]=useState(false),[notice,setNotice]=useState("");
+ const active=useRef(false);
+ async function save(){
+  if(!target||active.current)return;
+  active.current=true;setBusy(true);setNotice("");
+  try{
+   const value=await rpc("scope.simple_change_category",{candidate_id:row.id,category:target,expected_revision:revision});
+   if(!obj(value)||value.manual_category!==target||!count(value.global_revision)||value.global_revision<revision)throw malformed();
+   onSaved(target,value.global_revision);setEditing(false);setNotice("已保存人工类别。");
+  }catch(error){setNotice(message(error));}
+  finally{active.current=false;setBusy(false);}
+ }
+ return <div>
+  {!editing?<button type="button" disabled={!row.categoryEditable} title={!row.categoryEditable?"请更新盘点以核对对象身份":undefined}
+   onClick={()=>{const prior=row.manualCategory??row.category;setTarget(isManualCategory(prior)?prior:"");setEditing(true);setNotice("");}}>改类别</button>:
+   <div className="actions">
+    <label>人工类别<select value={target} disabled={busy} onChange={event=>{const value=event.target.value;if(isManualCategory(value)||value==="")setTarget(value);}}>
+     <option value="">选择类别</option>
+     {Object.entries(manualLabels).map(([value,label])=><option key={value} value={value}>{label}</option>)}
+    </select></label>
+    <button type="button" disabled={!target||busy} onClick={()=>void save()}>确认改类别</button>
+    <button type="button" disabled={busy} onClick={()=>setEditing(false)}>取消</button>
+    <p>仅更改此对象的类别，保留自动识别线索及已观察的角色。</p>
+   </div>}
+  {!row.categoryEditable&&!editing&&<p>尚未核对该对象身份。请回首页更新盘点，再尝试改类别。</p>}
+  {notice&&<p role="status">{notice}</p>}
+ </div>;
+}
+
 export function UnclassifiedLibrary({ready,visible,category="unclassified"}:{ready:boolean;visible:boolean;category?:Category}){
- const [{rows,drives},setListing]=useState<LibraryListing>({rows:[],drives:[]});
+ const [{rows,drives,revision},setListing]=useState<LibraryListing>({rows:[],drives:[],revision:0});
  const [drive,setDrive]=useState("");
  const [status,setStatus]=useState(""),[loading,setLoading]=useState(false),[refresh,setRefresh]=useState(0);
  const [selectedId,setSelectedId]=useState<string|null>(null);
@@ -419,32 +468,45 @@ export function UnclassifiedLibrary({ready,visible,category="unclassified"}:{rea
   if(!ready||!visible)return;
   let active=true;setListing(listing=>({...listing,rows:[]}));setLoading(true);setStatus("正在读取本地项目库…");
   void rpc("scope.simple_list",{}).then(value=>{
-    const listing=displayRows(value),items=listing.rows;if(active){setListing(listing);setStatus(items.length?`已保存 ${items.length} 组候选，其中开发项目（自动） ${items.filter(i=>i.category==="project").length} 组，独立软件 ${items.filter(i=>i.category==="independent").length} 组，其他安装登记 ${items.filter(i=>i.category==="installed").length} 组，配套组件（自动） ${items.filter(i=>i.category==="component").length} 组，安装包及归档 ${items.filter(i=>i.category==="archive").length} 个，AI 模型 ${items.filter(i=>i.category==="model").length} 个，资料与资源 ${items.filter(i=>i.category==="resource").length} 组，整合包 ${items.filter(i=>i.category==="bundle").length} 组，未分类 ${items.filter(i=>i.category==="unclassified").length} 组`:"暂无候选。回首页开始盘点。");}
+    const listing=displayRows(value);if(active){setListing(listing);setStatus(listing.rows.length?"":"暂无候选。回首页开始盘点。");}
   }).catch(e=>{if(active)setStatus(message(e));}).finally(()=>{if(active)setLoading(false);});
   return()=>{active=false;};
  },[ready,visible,refresh]);
  const project=category==="project",installed=category==="installed",component=category==="component",archive=category==="archive",model=category==="model",resource=category==="resource",bundle=category==="bundle",independent=category==="independent";
- const label=project?"开发项目（自动）":independent?"独立软件":installed?"已安装软件（自动）":component?"配套组件（自动）":archive?"安装包及归档":model?"AI 模型":resource?"资料与资源":bundle?"整合包":"未分类";
- const rowLabel=(r:DisplayRow)=>r.category==="independent"?"独立软件 · 已安装":label;
- const rowBasis=(r:DisplayRow)=>r.archiveBasis??r.projectBasis??(project?(r.historical?"上次已验证 Python 结构":"Python 源码与依赖结构已验证"):(installed||component||independent)?((r.historical?"上次核对":"本次核对")+"安装注册位置 · "+r.installedBasis+(r.mainEntry?" · 主入口："+r.mainEntry+"（未执行）":"")+(component?" · "+r.componentReason+" · 规则来源："+r.componentSource:"")):r.family+" · "+r.members+" 条");
+ const label=project?"开发项目":independent?"独立软件":installed?"已安装软件（自动）":component?"配套组件（自动）":archive?"安装包及归档":model?"AI 模型":resource?"资料与资源":bundle?"整合包":"未分类";
+ const effective=(row:DisplayRow)=>row.manualCategory??row.category;
+ const totals=rows.reduce((counts,row)=>{const key=effective(row);counts[key]=(counts[key]??0)+1;return counts;},{} as Partial<Record<Category,number>>);
+ const tally=rows.length?("已保存 "+rows.length+" 组候选，其中 "+(["project","independent","installed","component","archive","model","resource","bundle","unclassified"] as const)
+    .map(key=>(key==="project"?manualLabels.project:categoryLabel(key))+" "+(totals[key]??0)+" "+(key==="archive"||key==="model"?"个":"组")).join("，")):status;
+ const rowLabel=(row:DisplayRow)=>row.manualCategory?manualLabels[row.manualCategory]+"（人工）":
+    row.category==="independent"?"独立软件 · 已安装":categoryLabel(row.category);
+ const rowBasis=(r:DisplayRow)=>{
+  const basis=r.archiveBasis??r.projectBasis;
+  if(basis!==undefined)return basis;
+  if(r.category==="project")return r.historical?"上次已验证 Python 结构":"Python 源码与依赖结构已验证";
+  if(!r.installedBasis)return r.family+" · "+r.members+" 条";
+  return (r.historical?"上次核对":"本次核对")+"安装注册位置 · "+r.installedBasis+
+    (r.mainEntry?" · 主入口："+r.mainEntry+"（未执行）":"")+
+    (r.category==="component"?" · "+r.componentReason+" · 规则来源："+r.componentSource:"");
+ };
  const searchBasis=archive||installed||component||category==="unclassified";
  const query=search.trim().toLowerCase();
  const pathQuery=query.replaceAll("\\","/");
- const shown=rows.filter(r=>(r.category===category||installed&&r.category==="independent")&&(!drive||r.drive===drive)&&(!query||
+ const shown=rows.filter(r=>(installed?(r.category==="installed"||r.category==="independent"):component?r.category==="component":effective(r)===category)&&(!drive||r.drive===drive)&&(!query||
     [r.path,...(r.aliasPaths??[])].some(path=>path.toLowerCase().replaceAll("\\","/").includes(pathQuery))||
     [r.name,r.modelFormat,r.family,r.mainEntry,r.installedBasis,r.projectLanguage,r.projectEntry,r.projectBasis].some(text=>text?.toLowerCase().includes(query))||
     searchBasis&&rowBasis(r).toLowerCase().includes(query)));
  const current=ready&&visible&&navigation?.category===category?navigation:null;
  const target=shown.find(row=>row.id===current?.id);
- const detail=current?.inDetail?target:undefined;
+ const detail=current?.inDetail?rows.find(row=>row.id===current.id):undefined;
  const detailId=detail?.id;
  const selectionVisible=shown.some(row=>row.id===selectedId);
  useEffect(()=>{setNavigation(null);setSelectedId(null);},[ready,visible,category]);
  useEffect(()=>{
   if(loading)return;
-  if(current&&!target)setNavigation(null);
+  if(current&&!target&&!detail)setNavigation(null);
   if(selectedId&&!selectionVisible)setSelectedId(null);
- },[loading,current,target,selectedId,selectionVisible]);
+ },[loading,current,target,detail,selectedId,selectionVisible]);
  useLayoutEffect(()=>{
   if(detailId){
    window.scrollTo(0,0);
@@ -475,9 +537,11 @@ export function UnclassifiedLibrary({ready,visible,category="unclassified"}:{rea
   {detail?<section className="card candidate-detail" aria-label="候选详情">
    <h2 ref={detailHeading} tabIndex={-1}>{detail.name}</h2>
    <OpenCandidateLocation key={detail.id} candidateId={detail.id}/>
+   <ChangeCandidateCategory key={detail.id} row={detail} revision={revision} onSaved={(value,next)=>setListing(current=>next<current.revision?current:{...current,revision:next,
+    rows:current.rows.map(row=>row.id===detail.id?{...row,manualCategory:value}:row)})}/>
    <CandidateFacts row={detail} label={rowLabel(detail)} basis={rowBasis(detail)}/>
-  </section>:<section className="card simple-library" aria-label={label+"项目库"}><header><div><h2>{label}</h2><p>{project?"依据 Python 源码与依赖结构，或 Rust Cargo / Node package.json 清单与本地源码文件元数据自动识别。未执行项目，不代表已确认归属、运行或活跃状态。":independent?"已核安装登记与同根明确主入口（App Paths、可执行文件头）。这是安装登记的子集，不重复计数，未执行软件。":installed?"目录与安装注册位置已核对，含已核主入口的独立软件；同一候选不重复计数，配套组件另列。没有匹配不代表未安装。":component?"依据已核对的安装登记与明确的产品角色规则归入配套组件。未确认它专属于哪个软件，也不代表可独立启动。":archive?"根据普通文件的 ZIP 容器或 Windows MSI 安装数据库结构分类。载荷、可信度和可安装性未验证。":model?"已核对的 GGUF 或 Safetensors 模型文件。权重读取、实际用途和运行验证不在此项范围。":resource?"已核对 Obsidian 配置名称与本次浅查可见的笔记结构。按整个笔记库显示，不读取笔记正文。":bundle?"已核对有限启动引用及本地运行组件、应用和模型资源结构；不代表已经运行或验证权重。":"已保存的候选尚无足够可靠的类别证明，不把名称线索冒充已确认资产。"}</p></div><button type="button" disabled={!ready||loading} onClick={()=>setRefresh(x=>x+1)}>刷新{label}</button></header>
-  <p role="status">{ready?status:"先在首页开始盘点，创建本地项目库。"}</p>
+  </section>:<section className="card simple-library" aria-label={label+"项目库"}><header><div><h2>{label}</h2><p>{project?"包含自动核对及人工归入的开发项目。自动识别可依据 Python、Rust Cargo、Node 清单及源码文件元数据；人工分类不代表结构、归属、运行或活跃状态已验证。":independent?"包含自动核对及人工归入的独立软件。自动核对可依据安装登记与主入口；人工分类不代表入口或运行已验证。":installed?"目录与安装注册位置已核对，含已核主入口的独立软件；同一候选不重复计数，配套组件另列。没有匹配不代表未安装。":component?"依据已核对的安装登记与明确的产品角色规则归入配套组件。未确认它专属于哪个软件，也不代表可独立启动。":archive?"包含自动核对及人工归入的安装包及归档。自动核对可依据 ZIP/MSI 容器结构；人工分类不代表格式、载荷或可安装性已验证。":model?"包含自动核对及人工归入的 AI 模型。自动核对可依据 GGUF 或 Safetensors 结构；人工分类不代表格式、权重、用途或运行已验证。":resource?"包含自动核对及人工归入的资料与资源。自动核对可依据 Obsidian 配置与笔记结构；人工分类不代表结构已验证，不读取笔记正文。":bundle?"包含自动核对及人工归入的整合包。自动核对可依据启动引用、运行组件、应用及资源结构；人工分类不代表结构、运行或权重已验证。":"包含尚缺可靠类别证据或人工归入未分类的对象，不把名称线索或人工决定冒充已验证资产。"}</p></div><button type="button" disabled={!ready||loading} onClick={()=>setRefresh(x=>x+1)}>刷新{label}</button></header>
+  <p role="status">{ready?tally:"先在首页开始盘点，创建本地项目库。"}</p>
   <div className="actions">
    <label className="simple-drive-filter">盘符
     <select value={drive} onChange={event=>setDrive(event.target.value)} disabled={!ready||loading}>
