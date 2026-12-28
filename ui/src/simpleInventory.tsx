@@ -1,4 +1,4 @@
-import React,{useEffect,useRef,useState} from "react";
+import React,{useEffect,useLayoutEffect,useRef,useState} from "react";
 import {rpc,Json,RpcError} from "./rpc";
 
 const obj=(v:unknown):v is Record<string,unknown>=>v!==null&&typeof v==="object"&&!Array.isArray(v);
@@ -298,6 +298,11 @@ function displayRows(value:Json):DisplayRow[]{
 }
 export function UnclassifiedLibrary({ready,visible,category="unclassified"}:{ready:boolean;visible:boolean;category?:Category}){
  const [rows,setRows]=useState<DisplayRow[]>([]),[status,setStatus]=useState(""),[loading,setLoading]=useState(false),[refresh,setRefresh]=useState(0);
+ const [selectedId,setSelectedId]=useState<string|null>(null);
+ const [navigation,setNavigation]=useState<{id:string;category:Category;inDetail:boolean}|null>(null);
+ const detailHeading=useRef<HTMLHeadingElement>(null),selectedButton=useRef<HTMLButtonElement>(null);
+ const tableWrap=useRef<HTMLDivElement>(null);
+ const listScroll=useRef({x:0,y:0,tableLeft:0}),restoreList=useRef(false);
  const [modelSearch,setModelSearch]=useState("");
  const [resourceSearch,setResourceSearch]=useState("");
  const [bundleSearch,setBundleSearch]=useState("");
@@ -316,13 +321,65 @@ export function UnclassifiedLibrary({ready,visible,category="unclassified"}:{rea
  const shown=rows.filter(r=>(r.category===category||category==="installed"&&r.category==="independent")&&((category!=="model"&&category!=="resource"&&category!=="bundle"&&category!=="independent"&&category!=="project")||!query||
     [r.path,...(r.aliasPaths??[])].some(path=>path.toLowerCase().replaceAll("\\","/").includes(pathQuery))||
     [r.name,r.modelFormat??"",r.family,r.mainEntry??"",r.installedBasis??"",r.projectLanguage??"",r.projectEntry??"",r.projectBasis??""].some(text=>text.toLowerCase().includes(query))));
+ const current=ready&&visible&&navigation?.category===category?navigation:null;
+ const target=shown.find(row=>row.id===current?.id);
+ const detail=current?.inDetail?target:undefined;
+ const detailId=detail?.id;
+ const selectionVisible=shown.some(row=>row.id===selectedId);
+ useEffect(()=>{setNavigation(null);setSelectedId(null);},[ready,visible,category]);
+ useEffect(()=>{
+  if(loading)return;
+  if(current&&!target)setNavigation(null);
+  if(selectedId&&!selectionVisible)setSelectedId(null);
+ },[loading,current,target,selectedId,selectionVisible]);
+ useLayoutEffect(()=>{
+  if(detailId){
+   window.scrollTo(0,0);
+   detailHeading.current?.focus({preventScroll:true});
+  }else if(restoreList.current){
+   restoreList.current=false;
+   selectedButton.current?.focus({preventScroll:true});
+   if(tableWrap.current)tableWrap.current.scrollLeft=listScroll.current.tableLeft;
+   window.scrollTo(listScroll.current.x,listScroll.current.y);
+  }
+ },[detailId]);
+ function openDetail(row:DisplayRow){
+  if(!ready||!visible||loading)return;
+  listScroll.current={x:window.scrollX,y:window.scrollY,tableLeft:tableWrap.current?.scrollLeft??0};
+  setSelectedId(row.id);
+  setNavigation({id:row.id,category,inDetail:true});
+ }
+ function returnToList(){
+  if(!current||!detail)return;
+  restoreList.current=true;
+  setNavigation({...current,inDetail:false});
+ }
  const project=category==="project",installed=category==="installed",component=category==="component",archive=category==="archive",model=category==="model",resource=category==="resource",bundle=category==="bundle",independent=category==="independent";
  const label=project?"开发项目（自动）":independent?"独立软件":installed?"已安装软件（自动）":component?"配套组件（自动）":archive?"安装包及归档":model?"AI 模型":resource?"资料与资源":bundle?"整合包":"未分类";
- return <section className="card simple-library" aria-label={label+"项目库"}><header><div><h2>{label}</h2><p>{project?"依据 Python 源码与依赖结构，或 Rust Cargo / Node package.json 清单与本地源码文件元数据自动识别。未执行项目，不代表已确认归属、运行或活跃状态。":independent?"已核安装登记与同根明确主入口（App Paths、可执行文件头）。这是安装登记的子集，不重复计数，未执行软件。":installed?"目录与安装注册位置已核对，含已核主入口的独立软件；同一候选不重复计数，配套组件另列。没有匹配不代表未安装。":component?"依据已核对的安装登记与明确的产品角色规则归入配套组件。未确认它专属于哪个软件，也不代表可独立启动。":archive?"根据普通文件的 ZIP 容器或 Windows MSI 安装数据库结构分类。载荷、可信度和可安装性未验证。":model?"已核对的 GGUF 或 Safetensors 模型文件。权重读取、实际用途和运行验证不在此项范围。":resource?"已核对 Obsidian 配置名称与本次浅查可见的笔记结构。按整个笔记库显示，不读取笔记正文。":bundle?"已核对有限启动引用及本地运行组件、应用和模型资源结构；不代表已经运行或验证权重。":"已保存的候选尚无足够可靠的类别证明，不把名称线索冒充已确认资产。"}</p></div><button type="button" disabled={!ready||loading} onClick={()=>setRefresh(x=>x+1)}>刷新{label}</button></header>
+ const rowLabel=(r:DisplayRow)=>r.category==="independent"?"独立软件 · 已安装":label;
+ const rowBasis=(r:DisplayRow)=>r.archiveBasis??r.projectBasis??(project?(r.historical?"上次已验证 Python 结构":"Python 源码与依赖结构已验证"):(installed||component||independent)?((r.historical?"上次核对":"本次核对")+"安装注册位置 · "+r.installedBasis+(r.mainEntry?" · 主入口："+r.mainEntry+"（未执行）":"")+(component?" · "+r.componentReason+" · 规则来源："+r.componentSource:"")):r.family+" · "+r.members+" 条");
+ return <>
+  <nav className="actions candidate-navigation" aria-label="项目库详情导航">
+   <button type="button" disabled={!detail} onClick={returnToList}>后退</button>
+   <button type="button" disabled={!!detail||!target||loading} onClick={()=>{if(target)openDetail(target);}}>前进</button>
+  </nav>
+  {detail?<section className="card candidate-detail" aria-label="候选详情">
+   <h2 ref={detailHeading} tabIndex={-1}>{detail.name}</h2>
+   <dl><dt>类别</dt><dd>{rowLabel(detail)}</dd><dt>位置</dt><dd>{detail.path}</dd><dt>识别线索</dt><dd>{rowBasis(detail)}</dd></dl>
+  </section>:<section className="card simple-library" aria-label={label+"项目库"}><header><div><h2>{label}</h2><p>{project?"依据 Python 源码与依赖结构，或 Rust Cargo / Node package.json 清单与本地源码文件元数据自动识别。未执行项目，不代表已确认归属、运行或活跃状态。":independent?"已核安装登记与同根明确主入口（App Paths、可执行文件头）。这是安装登记的子集，不重复计数，未执行软件。":installed?"目录与安装注册位置已核对，含已核主入口的独立软件；同一候选不重复计数，配套组件另列。没有匹配不代表未安装。":component?"依据已核对的安装登记与明确的产品角色规则归入配套组件。未确认它专属于哪个软件，也不代表可独立启动。":archive?"根据普通文件的 ZIP 容器或 Windows MSI 安装数据库结构分类。载荷、可信度和可安装性未验证。":model?"已核对的 GGUF 或 Safetensors 模型文件。权重读取、实际用途和运行验证不在此项范围。":resource?"已核对 Obsidian 配置名称与本次浅查可见的笔记结构。按整个笔记库显示，不读取笔记正文。":bundle?"已核对有限启动引用及本地运行组件、应用和模型资源结构；不代表已经运行或验证权重。":"已保存的候选尚无足够可靠的类别证明，不把名称线索冒充已确认资产。"}</p></div><button type="button" disabled={!ready||loading} onClick={()=>setRefresh(x=>x+1)}>刷新{label}</button></header>
   <p role="status">{ready?status:"先在首页开始盘点，创建本地项目库。"}</p>
   {(model||resource||bundle||independent||project)&&<label>搜索 {label} <input type="search" value={project?projectSearch:independent?independentSearch:bundle?bundleSearch:resource?resourceSearch:modelSearch} onChange={event=>(project?setProjectSearch:independent?setIndependentSearch:bundle?setBundleSearch:resource?setResourceSearch:setModelSearch)(event.target.value)} placeholder="按名称、位置或格式" /></label>}
   {!loading&&ready&&!!rows.length&&!shown.length&&<p>{(model||resource||bundle||independent||project)&&query?"没有匹配的 "+label+"。":"当前类别暂无候选。"}</p>}
-  {!!shown.length&&<div className="simple-table-wrap"><table><thead><tr><th scope="col">名称</th><th scope="col">类别</th><th scope="col">位置</th><th scope="col">识别线索</th></tr></thead>
-  <tbody>{shown.map(r=><tr key={r.id}><td>{r.name}</td><td>{r.category==="independent"?"独立软件 · 已安装":label}</td><td title={r.path}>{r.path}</td><td>{r.archiveBasis??r.projectBasis??(project?(r.historical?"上次已验证 Python 结构":"Python 源码与依赖结构已验证"):(installed||component||independent)?((r.historical?"上次核对":"本次核对")+"安装注册位置 · "+r.installedBasis+(r.mainEntry?" · 主入口："+r.mainEntry+"（未执行）":"")+(component?" · "+r.componentReason+" · 规则来源："+r.componentSource:"")):r.family+" · "+r.members+" 条")}</td></tr>)}</tbody></table></div>}
- </section>;
+  {!!shown.length&&<><p>单击选中，双击或按 Enter 查看详情。</p>
+   <div className="simple-table-wrap" ref={tableWrap}><table><thead><tr><th scope="col">名称</th><th scope="col">类别</th><th scope="col">位置</th><th scope="col">识别线索</th></tr></thead>
+   <tbody>{shown.map(r=><tr key={r.id} data-selected={r.id===selectedId} onClick={event=>{
+    setSelectedId(r.id);
+    event.currentTarget.querySelector("button")?.focus({preventScroll:true});
+   }} onDoubleClick={()=>openDetail(r)}>
+    <td><button type="button" className="candidate-name" aria-pressed={r.id===selectedId} ref={r.id===selectedId?selectedButton:null}
+     onKeyDown={event=>{if(event.key==="Enter"){event.preventDefault();openDetail(r);}}}>{r.name}</button></td>
+    <td>{rowLabel(r)}</td><td title={r.path}>{r.path}</td><td>{rowBasis(r)}</td>
+   </tr>)}</tbody></table></div></>}
+ </section>}
+ </>;
 }

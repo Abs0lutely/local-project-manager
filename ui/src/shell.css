@@ -13,4 +13,10 @@ main.app-frame{--ink:#17343b;--tone:#48636a;--line:#d9e5e3;display:grid;grid-tem
 .simple-library header p{margin:5px 0}.simple-table-wrap{overflow-x:auto}.simple-library table{width:100%;border-collapse:collapse;text-align:left;table-layout:fixed}
 .simple-library th,.simple-library td{padding:9px 6px;border-bottom:1px solid #d9e5e3;overflow-wrap:anywhere;vertical-align:top}
 .simple-library th:nth-child(1){width:20%}.simple-library th:nth-child(2){width:13%}.simple-library th:nth-child(3){width:43%}
+.candidate-navigation{position:sticky;top:0;z-index:1;padding:6px 0;background:#f3f7f6}
+.simple-library tbody tr{cursor:pointer}
+.simple-library tr[data-selected=true]{background:#d8ece8}
+.simple-library .candidate-name{padding:0;border:0;border-radius:0;background:none;color:inherit;text-align:left;max-width:100%;overflow-wrap:anywhere}
+.candidate-detail{overflow-wrap:anywhere}
+.candidate-detail dt{font-weight:600}.candidate-detail dd{margin:0 0 12px}
 @media(max-width:760px){.app-frame .app-rail nav{flex-wrap:wrap}.app-frame .simple-home{padding:15px}.simple-library header{align-items:flex-start}.simple-library table{min-width:460px}}
