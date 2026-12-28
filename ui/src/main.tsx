@@ -11,7 +11,7 @@ import RuntimeReview from "./runtimeReview";
 import RuntimeGroups from "./runtimeGroups";
 import RulePacks from "./rulePacks";
 import {ProjectFileBackupHistory} from "./userBackup";
-const CURRENT_CATALOG_SCHEMA=15;
+const CURRENT_CATALOG_SCHEMA=16;
 function text(x:unknown){return typeof x==="string"?x:"";}
 function obj(v:Json):Record<string,Json>{return v!==null&&typeof v==="object"&&!Array.isArray(v)?v:{};}
 function rows(v:Json):Json[]{if(Array.isArray(v))return v;const o=obj(v);for(const k of ["items","assets","rows"]){if(Array.isArray(o[k]))return o[k] as Json[];}return [];}

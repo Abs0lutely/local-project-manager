@@ -383,6 +383,7 @@ fn import_shallow(data: &Path, p: &Value) -> R<Value> {
 
 mod component_roles;
 mod launch;
+mod manual_entry;
 mod archive_files;
 mod resource_collections;
 mod bundle_collections;
@@ -497,6 +498,7 @@ fn list_snapshot(tx: &rusqlite::Transaction<'_>, normal_roles: bool) -> R<Value>
         manual_category::retain_absorbed_decisions(tx, &mut items, &edited)?;
         manual_items::project(tx,&mut items,&reports)?;
         refresh_basis.project(&mut items);
+        manual_entry::project(tx,&mut items,&json!(reports))?;
     }
     Ok(json!({"items":items,"reports":reports,"global_revision":revision}))
 }

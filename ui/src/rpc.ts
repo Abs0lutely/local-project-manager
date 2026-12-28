@@ -11,6 +11,8 @@ type Params = {
  "scope.simple_list":Record<string,never>;
  "scope.simple_open_location":{candidate_id:string};
  "scope.simple_launch_candidate":{candidate_id:string};
+ "scope.simple_confirm_entry":{candidate_id:string;selection_token:string;expected_revision:number;confirm:boolean};
+ "scope.simple_cancel_entry":{selection_token:string};
  "scope.simple_change_category":{candidate_id:string;category:string;expected_revision:number};
  "scope.simple_set_ignored":{candidate_id:string;ignored:boolean;expected_revision:number};
  "scope.simple_add_manual":{selection_token:string;display_name:string;category:string;expected_revision:number;confirm:true};

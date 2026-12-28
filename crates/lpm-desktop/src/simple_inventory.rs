@@ -26,6 +26,8 @@ pub fn is_simple_request(raw: &Value) -> bool {
                 | "scope.simple_list"
                 | "scope.simple_open_location"
                 | "scope.simple_launch_candidate"
+                | "scope.simple_confirm_entry"
+                | "scope.simple_cancel_entry"
                 | "scope.simple_change_category"
                 | "scope.simple_set_ignored"
                 | "scope.simple_add_manual"
@@ -47,6 +49,14 @@ fn valid_candidate_id(value: &Value) -> Option<&str> {
     })
 }
 
+fn entry_confirm_params(p:&Value)->Option<(&str,&str,i64)>{
+ let o=p.as_object().filter(|o|o.len()==4)?;
+ if o.get("confirm")?.as_bool()!=Some(true){return None}
+ Some((valid_candidate_id(o.get("candidate_id")?)?,valid_candidate_id(o.get("selection_token")?)?,o.get("expected_revision")?.as_i64().filter(|r|*r>0)?))
+}
+fn entry_cancel_params(p:&Value)->Option<&str>{
+ let o=p.as_object().filter(|o|o.len()==1)?;valid_candidate_id(o.get("selection_token")?)
+}
 fn category_change(params: &Value) -> Option<(&str, &str, i64)> {
     let params = params.as_object().filter(|values| values.len() == 3)?;
     let id = valid_candidate_id(params.get("candidate_id")?)?;
@@ -238,6 +248,7 @@ fn batch_stale(id:Value)->Value{
     fault(id,-32009,"ERR_STALE_REVISION","这次盘点已结束或批次不匹配，请重新开始。")
 }
 
+struct EntrySelection{token:String,id:String,path:String,revision:i64}
 struct ManualSelection{token:String,path:String,file:bool,revision:i64}
 
 pub struct SimpleInventory {
@@ -245,6 +256,7 @@ pub struct SimpleInventory {
     own_missing: bool,
     bound: Mutex<Option<QualificationProjects>>,
     manual_selection: Mutex<Option<ManualSelection>>,
+    entry_selection:Mutex<Option<EntrySelection>>,
     scan_batch:Mutex<Option<ScanBatch>>,
     scan_sequence:AtomicU64,
 }
@@ -256,6 +268,7 @@ impl SimpleInventory {
             own_missing,
             bound: Mutex::new(None),
             manual_selection: Mutex::new(None),
+            entry_selection:Mutex::new(None),
             scan_batch:Mutex::new(None),
             scan_sequence:AtomicU64::new(1),
         }
@@ -316,6 +329,20 @@ impl SimpleInventory {
         Ok(preview)
     }
 
+    pub fn discard_entry_selection(&self)->Result<(),String>{
+        *self.entry_selection.lock().map_err(|_|"入口选择状态不可用")?=None;Ok(())
+    }
+    pub fn preview_entry_selected(&self,id:&str,path:&str)->Result<Value,String>{
+        if valid_candidate_id(&json!(id)).is_none(){return Err("候选标识无效".into())}
+        if self.has_active_scan_batch(){return Err("请先等待本轮盘点结束。".into())}
+        let mut bound=self.bound.try_lock().map_err(|_|"当前盘点正在进行，请稍后")?;
+        if bound.is_none(){let catalog=QualificationCatalog::open(&self.data).map_err(|e|e.message)?;*bound=Some(QualificationProjects::with_classified_catalog(catalog));}
+        let preview=bound.as_ref().expect("bound").preview_normal_entry(id,path).map_err(|e|e.message)?;
+        *self.entry_selection.lock().map_err(|_|"入口选择状态不可用")?=Some(EntrySelection{
+            token:preview["selection_token"].as_str().ok_or("选择凭证无效")?.into(),id:id.into(),
+            path:preview["path"].as_str().ok_or("路径无效")?.into(),revision:preview["expected_revision"].as_i64().ok_or("版本无效")?});
+        Ok(preview)
+    }
     pub fn dispatch(&self, raw: Value) -> Value {
         let id = raw
             .get("id")
@@ -338,6 +365,8 @@ impl SimpleInventory {
             "scope.simple_import" if explicit && selected_volume(&req.params).is_some() => return batch_stale(req.id),
             "scope.simple_stop" | "scope.simple_finish" if explicit && scan_control_params(&req.params).is_some()=>req.method.as_str(),
             "scope.simple_open_location" | "scope.simple_launch_candidate" if explicit && candidate_id(&req.params).is_some() => req.method.as_str(),
+            "scope.simple_confirm_entry" if explicit && entry_confirm_params(&req.params).is_some()=>req.method.as_str(),
+            "scope.simple_cancel_entry" if explicit && entry_cancel_params(&req.params).is_some()=>req.method.as_str(),
             "scope.simple_change_category" if explicit && category_change(&req.params).is_some() => req.method.as_str(),
             "scope.simple_set_ignored" if explicit && visibility_change(&req.params).is_some() => req.method.as_str(),
             "scope.simple_add_manual" if explicit && manual_add_params(&req.params).is_some()=>req.method.as_str(),
@@ -351,6 +380,8 @@ impl SimpleInventory {
             | "scope.simple_list"
             | "scope.simple_open_location"
             | "scope.simple_launch_candidate"
+            | "scope.simple_confirm_entry"
+            | "scope.simple_cancel_entry"
             | "scope.simple_change_category"
             | "scope.simple_set_ignored"
             | "scope.simple_add_manual"
@@ -361,6 +392,12 @@ impl SimpleInventory {
             }
             _ => return fault(req.id, -32601, "ERR_VALIDATION", "未知简易盘点方法。"),
         };
+        if method=="scope.simple_cancel_entry"{
+            let token=entry_cancel_params(&req.params).expect("validated");
+            let Ok(mut pending)=self.entry_selection.lock()else{return fault(req.id,-32603,"ERR_INTERNAL","入口选择状态不可用。")};
+            if pending.as_ref().is_some_and(|p|p.token==token){*pending=None;return json!({"jsonrpc":"2.0","id":req.id,"result":{"canceled":true}})}
+            return fault(req.id,-32009,"ERR_STALE_REVISION","入口选择已失效。");
+        }
         // Stop does not acquire the long-lived catalogue/session scan locks.
         // A stale ID can neither cancel nor reset a later batch.
         if method=="scope.simple_stop"{
@@ -418,6 +455,17 @@ impl SimpleInventory {
             return match bound.as_ref().expect("bound above").open_normal_location(candidate) {
                 Ok(()) => json!({"jsonrpc":"2.0","id":req.id,"result":{"opened":true}}),
                 Err(e) => fault(req.id, rpc_code(e.code), e.code, &e.message),
+            };
+        }
+        if let Some((id,token,revision))=entry_confirm_params(&req.params).filter(|_|method=="scope.simple_confirm_entry"){
+            if self.has_active_scan_batch(){return fault(req.id,-32000,"ERR_BUSY","请先等待本轮盘点结束。")}
+            let Ok(mut slot)=self.entry_selection.lock()else{return fault(req.id,-32603,"ERR_INTERNAL","入口选择状态不可用。")};
+            if !slot.as_ref().is_some_and(|p|p.token==token&&p.id==id&&p.revision==revision){
+                return fault(req.id,-32009,"ERR_STALE_REVISION","入口选择已失效，请重新选择。");
+            }
+            let selection=slot.take().expect("validated");drop(slot);
+            return match bound.as_ref().expect("bound").confirm_normal_entry(id,&selection.path,token,revision){
+                Ok(value)=>json!({"jsonrpc":"2.0","id":req.id,"result":value}),Err(e)=>fault(req.id,rpc_code(e.code),e.code,&e.message)
             };
         }
         if let Some(candidate)=candidate_id(&req.params).filter(|_|method=="scope.simple_launch_candidate"){
@@ -643,5 +691,24 @@ fn ordinary_launch_does_not_accept_arbitrary_paths_arguments_or_unknown_id(){
  let before=std::fs::read(data.join("catalog.sqlite3")).unwrap();
  let response=host.dispatch(json!({"jsonrpc":"2.0","id":1,"method":"scope.simple_launch_candidate","params":{"candidate_id":id}}));
  assert_eq!(response["error"]["data"]["internal_code"],"ERR_LAUNCH_UNAVAILABLE");
+ assert_eq!(std::fs::read(data.join("catalog.sqlite3")).unwrap(),before);
+}
+
+#[cfg(test)]
+#[test]
+fn manual_entry_confirmation_rejects_renderer_path_and_unconfirmed_or_missing_picker(){
+ let tmp=tempfile::tempdir().unwrap();let data=tmp.path().join("catalog");let id="a".repeat(64);let token="b".repeat(64);
+ let host=SimpleInventory::new(data.clone(),true);
+ for p in [json!({"candidate_id":id,"selection_token":token,"expected_revision":1,"confirm":false}),
+    json!({"candidate_id":id,"selection_token":token,"expected_revision":1,"confirm":true,"path":"D:/arbitrary.exe"}),
+    json!({"candidate_id":id,"selection_token":token,"expected_revision":1,"confirm":true,"args":[]}),
+    json!({"candidate_id":id,"selection_token":"bad","expected_revision":1,"confirm":true})]{
+  assert_eq!(host.dispatch(json!({"jsonrpc":"2.0","id":1,"method":"scope.simple_confirm_entry","params":p}))["error"]["code"],-32602);
+  assert!(!data.exists());
+ }
+ std::fs::create_dir(&data).unwrap();lpm_core::initialize(&data).unwrap();
+ let before=std::fs::read(data.join("catalog.sqlite3")).unwrap();
+ assert_eq!(host.dispatch(json!({"jsonrpc":"2.0","id":1,"method":"scope.simple_confirm_entry","params":{"candidate_id":id,"selection_token":token,"expected_revision":1,"confirm":true}}))["error"]["code"],-32009);
+ assert_eq!(host.dispatch(json!({"jsonrpc":"2.0","id":1,"method":"scope.simple_cancel_entry","params":{"selection_token":token}}))["error"]["code"],-32009);
  assert_eq!(std::fs::read(data.join("catalog.sqlite3")).unwrap(),before);
 }

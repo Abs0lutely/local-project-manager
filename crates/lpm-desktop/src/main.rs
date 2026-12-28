@@ -233,6 +233,25 @@ async fn choose_manual_item(app:tauri::AppHandle,kind:String)->Result<Value,Stri
     #[cfg(not(windows))]{let _=(app,kind);Err("当前平台不支持本机文件选择。".into())}
 }
 
+#[tauri::command]
+async fn choose_manual_entry(app:tauri::AppHandle,candidate_id:String)->Result<Value,String>{
+    #[cfg(windows)]{
+       let ctx=app.state::<DesktopContext>();
+       if !matches!(ctx.claim(),Ok(Claim::Active)){return Err("请先打开普通项目库。".into())}
+       if candidate_id.len()!=64||!candidate_id.bytes().all(|b|b.is_ascii_digit()||matches!(b,b'a'..=b'f')){return Err("候选标识无效".into())}
+       let owner=app.get_webview_window("main").ok_or("主窗口不可用")?.hwnd().map_err(|_|"主窗口不可用")?.0 as usize;
+       let inventory=ctx.simple_inventory.clone();
+       static BUSY:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
+       if BUSY.swap(true,std::sync::atomic::Ordering::AcqRel){return Err("请选择当前入口或先取消".into())}
+       return tokio::task::spawn_blocking(move||{
+          struct Busy;impl Drop for Busy{fn drop(&mut self){BUSY.store(false,std::sync::atomic::Ordering::Release);}}let _busy=Busy;
+          inventory.discard_entry_selection()?;
+          let Some(path)=lpm_os_win::folder_picker::pick_manual_item(owner,true).map_err(str::to_owned)? else{return Ok(json!({"status":"canceled"}))};
+          inventory.preview_entry_selected(&candidate_id,path.to_str().ok_or("位置无法显示")?)
+       }).await.map_err(|_|"入口选择异常终止")?;
+    }
+    #[cfg(not(windows))]{let _=(app,candidate_id);Err("当前平台不支持本地 EXE 选择".into())}
+}
 #[cfg(windows)]
 fn wake_window(app:&tauri::AppHandle) {
     let handle=app.clone();
@@ -380,7 +399,7 @@ fn main() {
                 }
             }
         })
-        .invoke_handler(tauri::generate_handler![rpc,navigation_status,choose_scan_root,choose_backup_parent,choose_manual_item,ordinary_close_ready,ordinary_close_continue,ordinary_close_window,ordinary_close_recover_window])
+        .invoke_handler(tauri::generate_handler![rpc,navigation_status,choose_scan_root,choose_backup_parent,choose_manual_item,choose_manual_entry,ordinary_close_ready,ordinary_close_continue,ordinary_close_window,ordinary_close_recover_window])
         .run(tauri::generate_context!());
     if let Err(err)=result {
         #[cfg(windows)]

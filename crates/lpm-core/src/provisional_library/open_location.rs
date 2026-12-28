@@ -53,7 +53,7 @@ pub(super) fn unique<'a>(array: &'a Value, field: &str, value: &str) -> R<&'a Va
     Ok(result)
 }
 
-fn absolute(root: &str, relative: &str, file: bool) -> R<(String, String)> {
+pub(super) fn absolute(root: &str, relative: &str, file: bool) -> R<(String, String)> {
     let root = normalize(root).map_err(|_| unavailable())?;
     if !resource_collections::relative(relative) || (file && relative == ".") {
         return Err(unavailable());

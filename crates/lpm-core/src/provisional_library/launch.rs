@@ -57,6 +57,14 @@ impl QualificationCatalog{
         let mut connection=current_catalog(&self.data,false)?;
         let tx=connection.transaction()?;
         let listing=list_snapshot(&tx,true)?;
+        migration::verify_path(&self.data,&self.guard)?;
+        if let Some(selected)=super::manual_entry::prepare_launch(&tx,&listing,id)?{
+            tx.commit()?;
+            migration::verify_path(&self.data,&self.guard)?;
+            let pid=super::manual_entry::start_selected(&selected)?;
+            eprintln!("ordinary_launch_created candidate_id={id} pid={pid} source=manual");
+            return Ok(json!({"started":true,"pid":pid}));
+        }
         let row=unique(&listing["items"],"provisional_id",id).map_err(|_|unavailable())?;
         let key=row["last_report_digest"].as_str().filter(|s|stable_id(s)).ok_or_else(unavailable)?;
         let summary=unique(&listing["reports"],"report_digest",key)?;
@@ -72,7 +80,6 @@ impl QualificationCatalog{
 
 #[cfg(windows)]
 fn start(target:&Target)->R<u32>{
-    use std::os::windows::process::CommandExt;
     let (lease,leaf)=pandian_m1_scopes::lease_for_browse(&target.exe,true).map_err(|_|changed())?;
     if !leaf.path.eq_ignore_ascii_case(&target.exe)||leaf.identity!=target.identity
         ||!lease.directories.iter().any(|d|d.path.eq_ignore_ascii_case(&target.directory.root)&&d.identity==target.directory.root_id)
@@ -90,9 +97,14 @@ fn start(target:&Target)->R<u32>{
     // Normal CreateProcess, explicit executable and default parent directory.
     // Never ShellExecute, elevate, expand environment, try fallback or capture
     // the application's lifetime. A console app receives its own console.
-    let mut command=std::process::Command::new(&leaf.path);
-    command.current_dir(&target.directory.path);
-    if target.entry["pe"]["subsystem"]==3{command.creation_flags(0x00000010);}
+    spawn_direct(&leaf.path,&target.directory.path,target.entry["pe"]["subsystem"]==3)
+}
+#[cfg(windows)]
+pub(super) fn spawn_direct(exe:&str,cwd:&str,console:bool)->R<u32>{
+    use std::os::windows::process::CommandExt;
+    let mut command=std::process::Command::new(exe);
+    command.current_dir(cwd);
+    if console{command.creation_flags(0x00000010);}
     let child=command.spawn().map_err(|e|err("ERR_LAUNCH_UNAVAILABLE",&format!("未能启动程序：{e}")))?;
     Ok(child.id())
 }

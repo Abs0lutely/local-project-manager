@@ -249,7 +249,7 @@ function observationTime(v?:string|null){
  if(!v)return "未知";
  const date=new Date(v);return Number.isNaN(date.valueOf())?"未知":date.toLocaleString("zh-CN",{hour12:false});
 }
-type DisplayRow={id:string;observation?:Observation;manualRecordedAt?:string;manualAdded?:boolean;manualFile?:boolean;automaticMatches?:DisplayRow[];manualIgnored?:boolean;automaticEffective?:ManualCategory;additionalCollection?:{category:ManualCategory;path:string;report:string;observation?:Observation};manualCategory?:ManualCategory;categoryEditable?:boolean;name:string;path:string;drive:string|null;family:string;members:number;category:Category;historical:boolean;projectLanguage?:string;projectEntry?:string;projectBasis?:string;installedBasis?:string;mainEntry?:string;componentReason?:string;componentSource?:string;archiveBasis?:string;aliasPaths?:string[];modelFormat?:string;detailEvidence?:DetailEvidence};
+type DisplayRow={id:string;manualLaunchAvailable?:boolean;manualLaunchEntry?:{path:string;cwd:string};observation?:Observation;manualRecordedAt?:string;manualAdded?:boolean;manualFile?:boolean;automaticMatches?:DisplayRow[];manualIgnored?:boolean;automaticEffective?:ManualCategory;additionalCollection?:{category:ManualCategory;path:string;report:string;observation?:Observation};manualCategory?:ManualCategory;categoryEditable?:boolean;name:string;path:string;drive:string|null;family:string;members:number;category:Category;historical:boolean;projectLanguage?:string;projectEntry?:string;projectBasis?:string;installedBasis?:string;mainEntry?:string;componentReason?:string;componentSource?:string;archiveBasis?:string;aliasPaths?:string[];modelFormat?:string;detailEvidence?:DetailEvidence};
 function sameVolumeIdentity(v:unknown,root:Record<string,unknown>):boolean{
  return obj(v)&&v.volume_id===root.volume_id&&typeof v.file_id==="string"&&!!v.file_id;
 }
@@ -380,9 +380,15 @@ function displayRows(value:Json):LibraryListing{
  }
  const ids=new Set<string>(),rows:DisplayRow[]=[];
  const observations=new Map<string,Observation>();
+ const launchChoices=new Map<string,{manualLaunchAvailable?:boolean;manualLaunchEntry?:{path:string;cwd:string}}>();
  const manual=new Map<string,{manualIgnored?:boolean;automaticEffective?:ManualCategory;manualCategory?:ManualCategory;categoryEditable?:boolean;additionalCollection?:DisplayRow["additionalCollection"]}>();
  for(const i of value.items){
   if(obj(i)&&typeof i.provisional_id==="string"){
+   const entry=i.manual_launch_entry;
+   if(i.manual_launch_available===true){
+    if(entry!==undefined&&(!obj(entry)||typeof entry.path!=="string"||typeof entry.cwd!=="string"))throw malformed();
+    launchChoices.set(i.provisional_id,{manualLaunchAvailable:true,...(obj(entry)?{manualLaunchEntry:{path:entry.path as string,cwd:entry.cwd as string}}:{})});
+   }
    const observation=observationOf(i.normal_observation);if(observation)observations.set(i.provisional_id,observation);
    if(i.manual_category!==undefined&&!isManualCategory(i.manual_category))throw malformed();
    if(i.manual_ignored!==undefined&&typeof i.manual_ignored!=="boolean")throw malformed();
@@ -503,7 +509,7 @@ function displayRows(value:Json):LibraryListing{
     const staleObservation=!row.manualAdded&&observation?.state!=="observed";
     const historical=row.historical||staleObservation;
     const detailEvidence=row.detailEvidence?.kind==="project"?{...row.detailEvidence,sources:row.detailEvidence.sources.map(source=>({...source,historical:source.historical||staleObservation}))}:row.detailEvidence;
-    return {...row,...manual.get(row.id),observation,historical,detailEvidence};
+    return {...row,...manual.get(row.id),...launchChoices.get(row.id),observation,historical,detailEvidence};
  }),drives:[...drives].sort(),revision:value.global_revision};
 }
 function CandidateFacts({row,label,basis}:{row:DisplayRow;label:string;basis:string}){
@@ -600,8 +606,8 @@ function OpenCandidateLocation({candidateId}:{candidateId:string}){
 }
 function LaunchCandidate({row}:{row:DisplayRow}){
  const active=useRef(false),[busy,setBusy]=useState(false),[status,setStatus]=useState("");
- const directory=row.path.replaceAll("/","\\").replace(/\\+$/,"");
- const entry=directory+"\\"+row.mainEntry;
+ const directory=row.manualLaunchEntry?.cwd??row.path.replaceAll("/","\\").replace(/\\+$/,"");
+ const entry=row.manualLaunchEntry?.path??(directory+"\\"+row.mainEntry);
  async function launch(){
   if(active.current)return;
   active.current=true;setBusy(true);setStatus("");
@@ -613,9 +619,50 @@ function LaunchCandidate({row}:{row:DisplayRow}){
   finally{active.current=false;setBusy(false);}
  }
  return <div className="actions">
-  <div><p>启动入口：{entry}</p><p>工作目录：{directory}；无额外参数或环境变量。</p></div>
+  <div>{row.manualLaunchEntry&&<p>启动入口来源：人工确认（不覆盖自动识别证据）</p>}<p>启动入口：{entry}</p><p>工作目录：{directory}；无额外参数或环境变量。</p></div>
   <button type="button" disabled={busy} onClick={()=>void launch()}>启动</button>
   <p role="status">{busy?"正在核对并启动…":status}</p>
+ </div>;
+}
+function ChooseLaunchEntry({row,onSaved}:{row:DisplayRow;onSaved:(entry:{path:string;cwd:string},revision:number)=>void}){
+ type Preview={token:string;path:string;cwd:string;revision:number};
+ const active=useRef(false),[pending,setPending]=useState<Preview|null>(null),[busy,setBusy]=useState(false),[status,setStatus]=useState("");
+ async function choose(){
+  if(active.current)return;
+  active.current=true;setBusy(true);setPending(null);setStatus("");
+  try{
+   const result=await invoke<Json>("choose_manual_entry",{candidateId:row.id});
+   if(!obj(result))throw malformed();
+   if(result.status==="canceled"){setStatus("已取消选择，没有修改入口。");return;}
+   if(result.status!=="ready"||result.candidate_id!==row.id||!digest(result.selection_token)||typeof result.path!=="string"||typeof result.cwd!=="string"||!count(result.expected_revision))throw malformed();
+   setPending({token:result.selection_token as string,path:result.path,cwd:result.cwd,revision:result.expected_revision as number});
+  }catch(e){
+   const nativeMessage=typeof e==="string"&&e.length<=180&&/^(没有当前|对象或入口已变化|当前暂不支持|请先打开普通|请先等待|当前盘点正在进行|候选标识无效|入口选择状态|请选择当前入口|入口选择异常终止|位置无法显示|选择凭证无效|路径无效|版本无效)/.test(e)?e:message(e);
+   setStatus(nativeMessage);
+  }finally{active.current=false;setBusy(false);}
+ }
+ async function finish(confirm:boolean){
+  if(active.current||!pending)return;
+  active.current=true;setBusy(true);setStatus("");
+  try{
+   if(confirm){
+    const r=await rpc("scope.simple_confirm_entry",{candidate_id:row.id,selection_token:pending.token,expected_revision:pending.revision,confirm:true});
+    if(!obj(r)||r.saved!==true||r.path!==pending.path||r.cwd!==pending.cwd||!count(r.global_revision))throw malformed();
+    onSaved({path:pending.path,cwd:pending.cwd},r.global_revision);setStatus("已保存人工确认入口，尚未启动程序。");
+   }else{
+    const r=await rpc("scope.simple_cancel_entry",{selection_token:pending.token});if(!obj(r)||r.canceled!==true)throw malformed();
+    setStatus("已取消确认，没有修改入口。");
+   }
+  }catch(e){setStatus(message(e));}finally{setPending(null);active.current=false;setBusy(false);}
+ }
+ return <div className="actions">
+  {!pending?<button type="button" disabled={busy} onClick={()=>void choose()}>{row.manualLaunchEntry?"重新选择启动入口":"选择启动入口"}</button>:
+   <div><p>仅选择本对象自身目录内的日常启动 EXE，不是安装、卸载或更新工具。</p>
+    <p>确认入口：{pending.path}</p><p>工作目录：{pending.cwd}；保存不会自动启动。</p>
+    <button type="button" disabled={busy} onClick={()=>void finish(true)}>确认保存入口</button>
+    <button type="button" disabled={busy} onClick={()=>void finish(false)}>取消选择</button>
+   </div>}
+  <p role="status">{busy?"正在核对入口…":status}</p>
  </div>;
 }
 function ChangeCandidateCategory({row,revision,onSaved}:{row:DisplayRow;revision:number;onSaved:(value:ManualCategory,revision:number)=>void}){
@@ -807,6 +854,7 @@ export function UnclassifiedLibrary({ready,visible,category="unclassified",onCat
  const [{rows,drives,revision},setListing]=useState<LibraryListing>({rows:[],drives:[],revision:0});
  const [drive,setDrive]=useState("");
  const [status,setStatus]=useState(""),[loading,setLoading]=useState(false),[refresh,setRefresh]=useState(0);
+ const [entryRefreshing,setEntryRefreshing]=useState(false),entryRefreshSequence=useRef(0);
  const [selectedId,setSelectedId]=useState<string|null>(null);
  const [locate,setLocate]=useState<{id:string;category:Category}|null>(null);
  const [navigation,setNavigation]=useState<{id:string;category:Category;inDetail:boolean}|null>(null);
@@ -817,6 +865,17 @@ export function UnclassifiedLibrary({ready,visible,category="unclassified",onCat
  const searchInput=useRef<HTMLInputElement>(null);
  const search=searches[category]??"";
  const setSearch=(value:string)=>setSearches(previous=>({...previous,[category]:value}));
+ // Re-read eligibility after a successful existing manual decision without
+ // unmounting its detail/actions or losing the just-saved receipt.
+ function refreshEntryEligibility(){
+  const sequence=++entryRefreshSequence.current;setEntryRefreshing(true);
+  void rpc("scope.simple_list",{}).then(value=>{
+   const fresh=displayRows(value);
+   setListing(current=>fresh.revision>=current.revision?fresh:current);
+  }).catch(e=>setStatus(message(e))).finally(()=>{
+   if(sequence===entryRefreshSequence.current)setEntryRefreshing(false);
+  });
+ }
  useEffect(()=>{
   if(!ready||!visible)return;
   let active=true;setListing(listing=>({...listing,rows:[]}));setLoading(true);setStatus("正在读取本地项目库…");
@@ -906,17 +965,29 @@ export function UnclassifiedLibrary({ready,visible,category="unclassified",onCat
    <button type="button" disabled={!detail} onClick={returnToList}>后退</button>
    <button type="button" disabled={!!detail||!target||loading} onClick={()=>{if(target)openDetail(target);}}>前进</button>
   </nav>
-  <UndoRecentAction ready={ready&&visible&&!loading} onUndone={()=>{setNavigation(null);setSelectedId(null);setRefresh(x=>x+1)}}/>
+  <UndoRecentAction ready={ready&&visible&&!loading&&!entryRefreshing} onUndone={()=>{setNavigation(null);setSelectedId(null);setRefresh(x=>x+1)}}/>
   {detail?<section className="card candidate-detail" aria-label="候选详情">
    <h2 ref={detailHeading} tabIndex={-1}>{detail.name}</h2>
+   {entryRefreshing&&<p role="status">正在更新此对象的入口资格，请稍候。</p>}
+   <fieldset disabled={entryRefreshing} style={{border:0,padding:0,margin:0,minWidth:0}}>
    <OpenCandidateLocation key={"location-"+detail.id} candidateId={detail.id}/>
-   {detail.category==="independent"&&effective(detail)==="independent"&&!detail.manualAdded&&!detail.manualIgnored&&!detail.additionalCollection
-    &&!detail.historical&&detail.observation?.state==="observed"&&detail.mainEntry
+   {!detail.manualIgnored&&detail.manualLaunchAvailable&&(effective(detail)==="independent"||effective(detail)==="project"||effective(detail)==="bundle"||(effective(detail)==="installed"&&!detail.manualCategory))&&
+    <ChooseLaunchEntry key={"choose-entry-"+detail.id} row={detail} onSaved={(entry,next)=>setListing(current=>next<current.revision?current:{...current,revision:next,
+      rows:current.rows.map(row=>row.id===detail.id?{...row,manualLaunchEntry:entry}:row)})}/>}
+   {!detail.manualIgnored&&(
+    (detail.manualLaunchAvailable&&detail.manualLaunchEntry&&(effective(detail)==="independent"||effective(detail)==="project"||effective(detail)==="bundle"||(effective(detail)==="installed"&&!detail.manualCategory)))
+    ||(detail.category==="independent"&&effective(detail)==="independent"&&!detail.manualAdded&&!detail.additionalCollection
+    &&!detail.historical&&detail.observation?.state==="observed"&&detail.mainEntry))
     &&<LaunchCandidate key={"launch-"+detail.id} row={detail}/>}
-   {!detail.manualIgnored&&<ChangeCandidateCategory key={"category-"+detail.id} row={detail} revision={revision} onSaved={(value,next)=>setListing(current=>next<current.revision?current:{...current,revision:next,
-    rows:current.rows.map(row=>row.id===detail.id?{...row,manualCategory:value}:row)})}/>}
-   <CandidateVisibility key={"visibility-"+detail.id} row={detail} revision={revision} onSaved={(value,next)=>setListing(current=>next<current.revision?current:{...current,revision:next,
-    rows:current.rows.map(row=>row.id===detail.id?{...row,manualIgnored:value}:row)})}/>
+   {!detail.manualIgnored&&<ChangeCandidateCategory key={"category-"+detail.id} row={detail} revision={revision} onSaved={(value,next)=>{
+    setListing(current=>next<current.revision?current:{...current,revision:next,rows:current.rows.map(row=>row.id===detail.id?{...row,manualCategory:value}:row)});
+    refreshEntryEligibility();
+   }}/> }
+   <CandidateVisibility key={"visibility-"+detail.id} row={detail} revision={revision} onSaved={(value,next)=>{
+    setListing(current=>next<current.revision?current:{...current,revision:next,rows:current.rows.map(row=>row.id===detail.id?{...row,manualIgnored:value}:row)});
+    refreshEntryEligibility();
+   }}/>
+   </fieldset>
    <CandidateFacts row={detail} label={rowLabel(detail)} basis={rowBasis(detail)}/>
   </section>:<section className="card simple-library" aria-label={label+"项目库"}><header><div><h2>{label}</h2><p>{ignoredView?"已忽略对象仅从普通项目库隐藏；原类别、识别证据及文件仍保留。可查看详情并恢复显示。":project?"包含自动核对及人工归入的开发项目。自动识别可依据 Python、Rust Cargo、Node 清单及源码文件元数据；人工分类不代表结构、归属、运行或活跃状态已验证。":independent?"包含自动核对及人工归入的独立软件。自动核对可依据安装登记与主入口；人工分类不代表入口或运行已验证。":installed?"目录与安装注册位置已核对，含已核主入口的独立软件；同一候选不重复计数，配套组件另列。没有匹配不代表未安装。":component?"依据已核对的安装登记与明确的产品角色规则归入配套组件。未确认它专属于哪个软件，也不代表可独立启动。":archive?"包含自动核对及人工归入的安装包及归档。自动核对可依据 ZIP/MSI 容器结构；人工分类不代表格式、载荷或可安装性已验证。":model?"包含自动核对及人工归入的 AI 模型。自动核对可依据 GGUF 或 Safetensors 结构；人工分类不代表格式、权重、用途或运行已验证。":resource?"包含自动核对及人工归入的资料与资源。自动核对可依据 Obsidian 配置与笔记结构；人工分类不代表结构已验证，不读取笔记正文。":bundle?"包含自动核对及人工归入的整合包。自动核对可依据启动引用、运行组件、应用及资源结构；人工分类不代表结构、运行或权重已验证。":"包含尚缺可靠类别证据或人工归入未分类的对象，不把名称线索或人工决定冒充已验证资产。"}</p></div><button type="button" disabled={!ready||loading} onClick={()=>setRefresh(x=>x+1)}>刷新{label}</button></header>
   <AddMissingItem ready={ready&&!loading} onLocate={id=>locateItem(id)} onAdded={(id,cat)=>locateItem(id,cat)}/>

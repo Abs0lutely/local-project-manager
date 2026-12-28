@@ -38,6 +38,16 @@ impl QualificationProjects {
             .launch_candidate(id)
     }
 
+    pub(super) fn preview_normal_entry(&self,id:&str,path:&str)->Result<Value,lpm_core::CoreError>{
+        self.catalog.as_ref().filter(|_|self.classify_projects)
+          .ok_or_else(||lpm_core::CoreError{code:"ERR_AUTH_DENIED",message:"请先打开普通项目库。".into()})?
+          .preview_manual_entry(id,path)
+    }
+    pub(super) fn confirm_normal_entry(&self,id:&str,path:&str,token:&str,revision:i64)->Result<Value,lpm_core::CoreError>{
+        self.catalog.as_ref().filter(|_|self.classify_projects)
+          .ok_or_else(||lpm_core::CoreError{code:"ERR_AUTH_DENIED",message:"请先打开普通项目库。".into()})?
+          .confirm_manual_entry(id,path,token,revision)
+    }
     pub(super) fn change_normal_category(&self, id: &str, category: &str, revision: i64) -> Result<Value, lpm_core::CoreError> {
         self.catalog.as_ref().filter(|_| self.classify_projects)
             .ok_or_else(||lpm_core::CoreError{code:"ERR_AUTH_DENIED",message:"请先打开普通项目库。".into()})?
