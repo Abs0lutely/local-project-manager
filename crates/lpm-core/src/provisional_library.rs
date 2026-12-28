@@ -164,6 +164,7 @@ fn persist(data: &Path, observed: &TrustedShallowReport, guard: Option<&std::fs:
     let mut groups = observed_groups(&report, identity)?;
     let files=archive_files::validated(report,identity)?;
     let resources=resource_collections::validated(report,identity)?;
+    let bundles=bundle_collections::prepare(report,identity)?;
     let text = report.to_string();
     let report_digest = digest(text.as_bytes());
     // Persist the real automatic decision as versioned evidence in the
@@ -313,7 +314,8 @@ fn persist(data: &Path, observed: &TrustedShallowReport, guard: Option<&std::fs:
     }
     let (file_inserted,file_revisited)=archive_files::persist(&tx,identity,&files,&report_digest,&seen,revision)?;
     let (dir_inserted,dir_revisited)=resource_collections::persist(&tx,identity,&resources,&report_digest,&seen,revision)?;
-    inserted+=file_inserted+dir_inserted; revisited+=file_revisited+dir_revisited;
+    let (bundle_inserted,bundle_revisited)=bundle_collections::persist(&tx,identity,&bundles,&report_digest,&seen,revision)?;
+    inserted+=file_inserted+dir_inserted+bundle_inserted; revisited+=file_revisited+dir_revisited+bundle_revisited;
     if tx.execute("UPDATE catalog_meta SET global_revision=?1,updated_at=?2 WHERE id=1 AND global_revision=?3",
                   params![revision,seen,previous])? != 1 {
         return Err(err("ERR_STALE_REVISION", "暂定观察保存时台账修订号已改变。"));
@@ -325,7 +327,7 @@ fn persist(data: &Path, observed: &TrustedShallowReport, guard: Option<&std::fs:
         "root_identity":identity,
         "root_path":root_path,
         "scope_complete":report["inventory"]["scope_complete"],
-        "candidates_observed":groups.len()+file_inserted+file_revisited+dir_inserted+dir_revisited,
+        "candidates_observed":groups.len()+file_inserted+file_revisited+dir_inserted+dir_revisited+bundle_inserted+bundle_revisited,
         "inserted":inserted,
         "revisited":revisited,
         "category":"unclassified",
@@ -350,6 +352,7 @@ fn import_shallow(data: &Path, p: &Value) -> R<Value> {
 mod component_roles;
 mod archive_files;
 mod resource_collections;
+mod bundle_collections;
 
 fn list(data: &Path, p: &Value) -> R<Value> {
     list_with_roles(data, p, false)
@@ -387,6 +390,7 @@ fn list_with_roles(data: &Path, p: &Value, normal_roles: bool) -> R<Value> {
     let mut roles = BTreeMap::new();
     let mut file_basis = archive_files::Basis::new();
     let mut resource_basis = resource_collections::Basis::new();
+    let mut bundle_basis = resource_collections::Basis::new();
     let reports = {
         let mut q = tx.prepare(
             "SELECT report_digest,root_volume_id,root_file_id,root_path,report_json,first_seen,last_seen,last_seen_revision
@@ -403,6 +407,7 @@ fn list_with_roles(data: &Path, p: &Value, normal_roles: bool) -> R<Value> {
                 component_roles::collect(&mut roles, &key, &evidence, &original,&identity);
                 archive_files::collect_basis(&mut file_basis,&key,&evidence,&original,&identity)?;
                 resource_collections::collect_basis(&mut resource_basis,&key,&evidence,&original,&identity)?;
+                bundle_collections::collect_basis(&mut bundle_basis,&key,&evidence,&original,&identity)?;
             }
             out.push(json!({
                 "report_digest":r.get::<_,String>(0)?,
@@ -428,6 +433,7 @@ fn list_with_roles(data: &Path, p: &Value, normal_roles: bool) -> R<Value> {
         component_roles::project(&mut items, &roles);
         items.extend(archive_files::list(&tx,&file_basis)?);
         resource_collections::project(&mut items,resource_collections::list(&tx,&resource_basis)?);
+        bundle_collections::project(&mut items,bundle_collections::list(&tx,&bundle_basis)?);
     }
     tx.commit()?;
     Ok(json!({"items":items,"reports":reports,"global_revision":revision}))

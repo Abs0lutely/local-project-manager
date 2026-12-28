@@ -5,10 +5,10 @@ use rusqlite::{params,Transaction};
 use serde_json::{json,Value};
 use std::collections::{BTreeMap,BTreeSet};
 
-fn relative(s:&str)->bool {
+pub(super) fn relative(s:&str)->bool {
     s=="."||(!s.is_empty()&&!s.contains(['\\',':','\0'])&&s.split('/').all(|p|!p.is_empty()&&p!="."&&p!=".."))
 }
-fn local_id(v:&Value,root:&Value)->bool{
+pub(super) fn local_id(v:&Value,root:&Value)->bool{
     v["volume_id"]==root["volume_id"]&&required_text(v,"file_id").is_ok()
 }
 pub(super) fn validated(report:&Value,root:&Value)->R<Option<(String,Vec<Value>)>>{
@@ -41,24 +41,27 @@ pub(super) fn validated(report:&Value,root:&Value)->R<Option<(String,Vec<Value>)
     }
     Ok(Some((instance.to_owned(),items.clone())))
 }
-fn stable_id(volume:&str,root:&str,instance:&str,dir:&str)->String{
-    digest(json!([volume,root,instance,"resource_collections",dir]).to_string().as_bytes())
+fn stable_id(volume:&str,root:&str,instance:&str,dir:&str,family:&str)->String{
+    digest(json!([volume,root,instance,family,dir]).to_string().as_bytes())
 }
 pub(super) fn persist(tx:&Transaction<'_>,root:&Value,records:&Option<(String,Vec<Value>)>,key:&str,seen:&str,revision:i64)->R<(usize,usize)>{
+    persist_family(tx,root,records,key,seen,revision,"resource_collections")
+}
+pub(super) fn persist_family(tx:&Transaction<'_>,root:&Value,records:&Option<(String,Vec<Value>)>,key:&str,seen:&str,revision:i64,family:&str)->R<(usize,usize)>{
     let Some((instance,items))=records else{return Ok((0,0))};
     let volume=required_text(root,"volume_id")?;let root_file=required_text(root,"file_id")?;
     let mut inserted=0;let mut revisited=0;
     for item in items{
         let file_id=required_text(&item["proof"]["directory_identity"],"file_id")?;
-        let path=required_text(item,"relative_root")?;let id=stable_id(volume,root_file,instance,file_id);let raw=item.to_string();
+        let path=required_text(item,"relative_root")?;let id=stable_id(volume,root_file,instance,file_id,family);let raw=item.to_string();
         let n=tx.execute("INSERT INTO provisional_shallow_file_candidates(
             provisional_id,root_volume_id,root_file_id,volume_instance,file_id,source_family,relative_file_path,file_evidence_json,last_report_digest,first_seen,last_seen,last_seen_revision)
-            VALUES(?1,?2,?3,?4,?5,'resource_collections',?6,?7,?8,?9,?9,?10) ON CONFLICT(provisional_id) DO NOTHING",
-            params![id,volume,root_file,instance,file_id,path,raw,key,seen,revision])?;
+            VALUES(?1,?2,?3,?4,?5,?11,?6,?7,?8,?9,?9,?10) ON CONFLICT(provisional_id) DO NOTHING",
+            params![id,volume,root_file,instance,file_id,path,raw,key,seen,revision,family])?;
         if n==1{inserted+=1}else{
             let updated=tx.execute("UPDATE provisional_shallow_file_candidates SET relative_file_path=?1,file_evidence_json=?2,last_report_digest=?3,last_seen=?4,last_seen_revision=?5
-                WHERE provisional_id=?6 AND root_volume_id=?7 AND root_file_id=?8 AND volume_instance=?9 AND file_id=?10 AND source_family='resource_collections'",
-                params![path,raw,key,seen,revision,id,volume,root_file,instance,file_id])?;
+                WHERE provisional_id=?6 AND root_volume_id=?7 AND root_file_id=?8 AND volume_instance=?9 AND file_id=?10 AND source_family=?11",
+                params![path,raw,key,seen,revision,id,volume,root_file,instance,file_id,family])?;
             if updated!=1{return Err(invalid_report())}revisited+=1;
         }
     }
@@ -67,6 +70,9 @@ pub(super) fn persist(tx:&Transaction<'_>,root:&Value,records:&Option<(String,Ve
 pub(super) type Basis=BTreeMap<(String,String),(Value,String,Value)>;
 pub(super) fn collect_basis(out:&mut Basis,key:&str,text:&str,report:&Value,root:&Value)->R<()>{
     let Some((instance,items))=validated(report,root)?else{return Ok(())};
+    collect_family(out,key,text,root,instance,items)
+}
+pub(super) fn collect_family(out:&mut Basis,key:&str,text:&str,root:&Value,instance:String,items:Vec<Value>)->R<()>{
     if digest(text.as_bytes())!=key{return Err(invalid_report())}
     for item in items{
         let id=required_text(&item["proof"]["directory_identity"],"file_id")?.to_owned();
@@ -75,9 +81,12 @@ pub(super) fn collect_basis(out:&mut Basis,key:&str,text:&str,report:&Value,root
     Ok(())
 }
 pub(super) fn list(tx:&Transaction<'_>,basis:&Basis)->R<Vec<Value>>{
+    list_family(tx,basis,"resource_collections","resource","resource_evidence")
+}
+pub(super) fn list_family(tx:&Transaction<'_>,basis:&Basis,family:&str,category:&str,evidence_field:&str)->R<Vec<Value>>{
     let mut q=tx.prepare("SELECT provisional_id,root_volume_id,root_file_id,volume_instance,file_id,relative_file_path,file_evidence_json,last_report_digest,first_seen,last_seen,last_seen_revision
-        FROM provisional_shallow_file_candidates WHERE source_family='resource_collections' ORDER BY root_volume_id,root_file_id,relative_file_path,provisional_id")?;
-    let mut rows=q.query([])?;let mut result=Vec::new();
+        FROM provisional_shallow_file_candidates WHERE source_family=?1 ORDER BY root_volume_id,root_file_id,relative_file_path,provisional_id")?;
+    let mut rows=q.query([family])?;let mut result=Vec::new();
     while let Some(r)=rows.next()?{
         let id:String=r.get(0)?;let volume:String=r.get(1)?;let root_file:String=r.get(2)?;
         let instance:String=r.get(3)?;let file_id:String=r.get(4)?;let path:String=r.get(5)?;let key:String=r.get(7)?;
@@ -85,11 +94,12 @@ pub(super) fn list(tx:&Transaction<'_>,basis:&Basis)->R<Vec<Value>>{
         let root=json!({"volume_id":volume,"file_id":root_file});
         let (expected_root,expected_instance,expected)=basis.get(&(key.clone(),file_id.clone())).ok_or_else(invalid_report)?;
         if *expected_root!=root||expected_instance!=&instance||expected!=&evidence||evidence["relative_root"]!=path||
-            stable_id(&volume,&root_file,&instance,&file_id)!=id{return Err(invalid_report())}
-        result.push(json!({"provisional_id":id,"root_identity":root,"source_family":"resource_collections","relative_group_path":path,
-            "category":if evidence["proof"]["status"]=="verified"{"resource"}else{"unclassified"},
-            "resource_evidence":evidence,"last_report_digest":key,"first_seen":r.get::<_,String>(8)?,
-            "last_seen":r.get::<_,String>(9)?,"last_seen_revision":r.get::<_,i64>(10)?}));
+            stable_id(&volume,&root_file,&instance,&file_id,family)!=id{return Err(invalid_report())}
+        let mut row=json!({"provisional_id":id,"root_identity":root,"source_family":family,"relative_group_path":path,
+            "category":if evidence["proof"]["status"]=="verified"{category}else{"unclassified"},
+            "last_report_digest":key,"first_seen":r.get::<_,String>(8)?,
+            "last_seen":r.get::<_,String>(9)?,"last_seen_revision":r.get::<_,i64>(10)?});
+        row[evidence_field]=evidence;result.push(row);
     }
     Ok(result)
 }

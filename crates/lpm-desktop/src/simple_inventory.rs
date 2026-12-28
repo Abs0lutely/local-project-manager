@@ -129,8 +129,9 @@ impl SimpleInventory {
             // R18 evidence. Simple UI only needs its exact receipt and gaps.
             let value = &result["result"];
             let vaults=value["report"]["resource_collections"]["items"].as_array();
+            let bundles=value["report"]["bundle_collections"]["items"].as_array();
             let automatic=value["report"]["automatic_project_classification"]["groups"]
-                .as_array().map_or(0,|groups|groups.iter().filter(|row|row["category"]=="project"&&!vaults.is_some_and(|items|items.iter().any(|vault|vault["proof"]["status"]=="verified"&&vault["relative_root"]==row["relative_root"]))).count());
+                .as_array().map_or(0,|groups|groups.iter().filter(|row|row["category"]=="project"&&!vaults.is_some_and(|items|items.iter().any(|vault|vault["proof"]["status"]=="verified"&&vault["relative_root"]==row["relative_root"]))&&!bundles.is_some_and(|items|items.iter().any(|bundle|bundle["proof"]["status"]=="verified"&&bundle["relative_root"]==row["relative_root"]))).count());
             let installed = value["report"]["automatic_installed_classification"]["groups"]
                 .as_array().map_or(0, |groups| groups.iter().filter(|row|row["category"]=="installed").count());
             let coverage = &value["report"]["automatic_installed_classification"];
@@ -157,6 +158,11 @@ impl SimpleInventory {
             if let Some(items)=vaults {
                 summary["automatic_resource_collections"]=json!(items.iter().filter(|row|row["proof"]["status"]=="verified").count());
                 summary["resource_unverified"]=json!(value["report"]["resource_collections"]["withheld"].as_u64().unwrap_or(0)
+                    +items.iter().filter(|row|row["proof"]["status"]=="pending").count() as u64);
+            }
+            if let Some(items)=bundles {
+                summary["automatic_bundle_collections"]=json!(items.iter().filter(|row|row["proof"]["status"]=="verified").count());
+                summary["bundle_unverified"]=json!(value["report"]["bundle_collections"]["withheld"].as_u64().unwrap_or(0)
                     +items.iter().filter(|row|row["proof"]["status"]=="pending").count() as u64);
             }
             result["result"] = summary;

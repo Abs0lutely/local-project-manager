@@ -341,3 +341,4 @@ mod tests{
 mod shallow_archive_files;
 
 mod shallow_obsidian;
+mod shallow_ai_bundle;
