@@ -24,7 +24,7 @@ pub(super) fn unsupported_identity() -> crate::CoreError {
     )
 }
 
-fn canonical_instance(instance: &str) -> Option<String> {
+pub(super) fn canonical_instance(instance: &str) -> Option<String> {
     #[cfg(target_os = "linux")]
     if instance
         .strip_prefix("mount-")

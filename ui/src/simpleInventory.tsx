@@ -114,7 +114,32 @@ type DetailEvidence=
  | {kind:"bundle";paths:{label:string;path:string}[]}
  | {kind:"resource";marker?:string;config?:string}
  | {kind:"file";format:string|null;sizeBytes:number;model:boolean;basis:string};
-type DisplayRow={id:string;manualAdded?:boolean;manualFile?:boolean;automaticMatches?:DisplayRow[];manualIgnored?:boolean;automaticEffective?:ManualCategory;additionalCollection?:{category:ManualCategory;path:string;report:string};manualCategory?:ManualCategory;categoryEditable?:boolean;name:string;path:string;drive:string|null;family:string;members:number;category:Category;historical:boolean;projectLanguage?:string;projectEntry?:string;projectBasis?:string;installedBasis?:string;mainEntry?:string;componentReason?:string;componentSource?:string;archiveBasis?:string;aliasPaths?:string[];modelFormat?:string;detailEvidence?:DetailEvidence};
+type Observation={state:"observed"|"not_seen"|"partial"|"not_covered"|"identity_unconfirmed";firstAt:string|null;lastAt:string|null;rootAt:string|null;rootPartial:boolean|null};
+function observationOf(v:unknown):Observation|undefined{
+ if(!obj(v)||!["observed","not_seen","partial","not_covered","identity_unconfirmed"].includes(String(v.state))||
+    (v.first_observed_at!==null&&typeof v.first_observed_at!=="string")||
+    (v.last_observed_at!==null&&typeof v.last_observed_at!=="string")||
+    (v.root_last_saved_at!==null&&typeof v.root_last_saved_at!=="string")||
+    (v.root_partial!==null&&typeof v.root_partial!=="boolean"))return undefined;
+ return {state:v.state as Observation["state"],firstAt:v.first_observed_at as string|null,lastAt:v.last_observed_at as string|null,rootAt:v.root_last_saved_at as string|null,rootPartial:v.root_partial as boolean|null};
+}
+function observationShort(o?:Observation){
+ switch(o?.state){
+  case "observed":return (o.firstAt&&o.firstAt===o.lastAt?"本盘最近保存首次观察":"本盘最近保存已观察")+(o.rootPartial?"（该盘有未读取位置）":"");
+  case "not_seen":return "本盘最近保存未再次识别";
+  case "partial":return "本盘最近保存有读取缺口，未确认此记录";
+  case "not_covered":return "本盘最近保存未覆盖该位置";
+  default:return "旧记录的磁盘位置仍待核对";
+ }
+}
+function observationStatus(o?:Observation){
+ return observationShort(o)+(o?.state==="observed"?"":"（保留历史记录，不代表删除）");
+}
+function observationTime(v?:string|null){
+ if(!v)return "未知";
+ const date=new Date(v);return Number.isNaN(date.valueOf())?"未知":date.toLocaleString("zh-CN",{hour12:false});
+}
+type DisplayRow={id:string;observation?:Observation;manualRecordedAt?:string;manualAdded?:boolean;manualFile?:boolean;automaticMatches?:DisplayRow[];manualIgnored?:boolean;automaticEffective?:ManualCategory;additionalCollection?:{category:ManualCategory;path:string;report:string;observation?:Observation};manualCategory?:ManualCategory;categoryEditable?:boolean;name:string;path:string;drive:string|null;family:string;members:number;category:Category;historical:boolean;projectLanguage?:string;projectEntry?:string;projectBasis?:string;installedBasis?:string;mainEntry?:string;componentReason?:string;componentSource?:string;archiveBasis?:string;aliasPaths?:string[];modelFormat?:string;detailEvidence?:DetailEvidence};
 function sameVolumeIdentity(v:unknown,root:Record<string,unknown>):boolean{
  return obj(v)&&v.volume_id===root.volume_id&&typeof v.file_id==="string"&&!!v.file_id;
 }
@@ -244,16 +269,18 @@ function displayRows(value:Json):LibraryListing{
   reports.set(r.report_digest,{...r,root_path:r.root_path,drive});
  }
  const ids=new Set<string>(),rows:DisplayRow[]=[];
+ const observations=new Map<string,Observation>();
  const manual=new Map<string,{manualIgnored?:boolean;automaticEffective?:ManualCategory;manualCategory?:ManualCategory;categoryEditable?:boolean;additionalCollection?:DisplayRow["additionalCollection"]}>();
  for(const i of value.items){
   if(obj(i)&&typeof i.provisional_id==="string"){
+   const observation=observationOf(i.normal_observation);if(observation)observations.set(i.provisional_id,observation);
    if(i.manual_category!==undefined&&!isManualCategory(i.manual_category))throw malformed();
    if(i.manual_ignored!==undefined&&typeof i.manual_ignored!=="boolean")throw malformed();
    const collection=i.manual_category_current_collection;
    const additionalCollection=obj(collection)&&collection.root_identity&&
       (collection.category==="resource"||collection.category==="bundle"||collection.category==="unclassified")&&
       typeof collection.relative_group_path==="string"&&digest(collection.last_report_digest)?
-      {category:collection.category as ManualCategory,path:collection.relative_group_path,report:collection.last_report_digest}:undefined;
+      {category:collection.category as ManualCategory,path:collection.relative_group_path,report:collection.last_report_digest,observation:observationOf(collection.normal_observation)}:undefined;
    const automaticEffective=additionalCollection&&isManualCategory(i.normal_effective_collection_category)&&
       i.normal_effective_collection_category===additionalCollection.category?i.normal_effective_collection_category:undefined;
    manual.set(i.provisional_id,{manualIgnored:i.manual_ignored,automaticEffective,manualCategory:i.manual_category,categoryEditable:i.manual_category_available===true,additionalCollection});
@@ -267,7 +294,7 @@ function displayRows(value:Json):LibraryListing{
    const automaticMatches=Array.isArray(auto)?displayRows({items:auto as Json[],reports:value.reports as Json[],global_revision:value.global_revision}).rows:[];
    ids.add(i.provisional_id);
    const drive=savedDrive(i.manual_path);if(drive)drives.add(drive);
-   rows.push({id:i.provisional_id,manualAdded:true,manualFile:i.manual_is_file,name:i.manual_name,path:i.manual_path.replaceAll("\\","/"),
+   rows.push({id:i.provisional_id,manualAdded:true,manualFile:i.manual_is_file,manualRecordedAt:typeof i.manual_created_at==="string"?i.manual_created_at:undefined,name:i.manual_name,path:i.manual_path.replaceAll("\\","/"),
      drive,family:"人工补录",members:1,category:"unclassified",historical:false,manualCategory:i.manual_category,
      categoryEditable:true,manualIgnored:i.manual_ignored===true,automaticMatches});
    continue;
@@ -361,29 +388,39 @@ function displayRows(value:Json):LibraryListing{
       projectBasis:evidence.join("；另有 ")}:node.projectBasis?node:rust;
   rows.push({id:i.provisional_id,name:rel==="."?root:rel.split("/").at(-1)!,path,drive:r.drive,family:i.source_family==="project_names"?"项目名称线索":"运行软件名称线索",members:i.group_evidence.observed_members.length,...(verifiedInstallation(i,reports)??projectProof)});
  }
- return {rows:rows.map(row=>({...row,...manual.get(row.id)})),drives:[...drives].sort(),revision:value.global_revision};
+ return {rows:rows.map(row=>{
+    const observation=observations.get(row.id);
+    const staleObservation=!row.manualAdded&&observation?.state!=="observed";
+    const historical=row.historical||staleObservation;
+    const detailEvidence=row.detailEvidence?.kind==="project"?{...row.detailEvidence,sources:row.detailEvidence.sources.map(source=>({...source,historical:source.historical||staleObservation}))}:row.detailEvidence;
+    return {...row,...manual.get(row.id),observation,historical,detailEvidence};
+ }),drives:[...drives].sort(),revision:value.global_revision};
 }
 function CandidateFacts({row,label,basis}:{row:DisplayRow;label:string;basis:string}){
  const evidence=row.detailEvidence;
  const file=evidence?.kind==="file"?evidence:undefined;
  const registration=evidence?.kind==="installation"?evidence:undefined;
  const pending=row.category==="unclassified";
- const status=row.manualAdded?"人工添加（对象位置已核对，类型和运行未自动验证）":pending?(row.historical?"待核（沿用上次保存的观察）":"待核（最近一次保存的观察）"):
-   row.historical?"含上次保存的核对证据":"已核对（最近一次保存的观察）";
+ const status=row.manualAdded?"人工添加（登记时核对过对象位置，当前状态未自动验证）":
+    row.observation?.state!=="observed"?observationStatus(row.observation):
+    (pending?"待核":row.historical?"含以前保存的识别证据":"已核对")+"（"+observationShort(row.observation)+"）";
  const detailBasis=file?.basis??(registration?"安装登记与保存的目录位置已核对；运行未验证。":
    pending&&!row.archiveBasis&&!row.projectBasis?"现有名称线索不足以核实类别。":basis);
  const size=file?(file.sizeBytes===0?"空文件（已记录的单文件长度）":
-   file.sizeBytes.toLocaleString("zh-CN")+" 字节（单文件长度）"):"未知";
+   file.sizeBytes.toLocaleString("zh-CN")+" 字节（"+(row.observation?.state==="observed"?"单文件长度":"上次记录的单文件长度")+"）"):"未知";
  const facts:[string,string][]=[
   ["类别",label],["盘符",row.drive?row.drive+":":"未知"],["位置",row.path],
-  ["版本",registration?registration.version+"（安装登记声明）":"未知"],["大小",size],
+  ["版本",registration?registration.version+(row.historical?"（保存的安装登记声明）":"（安装登记声明）"):"未知"],["大小",size],
   ["用途","未知"],["归属","未知"],["核对状态",status],
- ];
+  ];
+ if(!row.manualAdded)facts.push(["首次观察",observationTime(row.observation?.firstAt)],["本记录最后观察",observationTime(row.observation?.lastAt)],["本盘最近保存",observationTime(row.observation?.rootAt)]);
  if(row.manualAdded){
+  facts.push(["人工登记时间",observationTime(row.manualRecordedAt)]);
   facts.push(["来源",row.manualFile?"人工添加 · 本机文件":"人工添加 · 本机目录"],["自动核实","人工记录不代表格式、版本、用途或启动能力已验证。"]);
   for(const [index,auto] of (row.automaticMatches??[]).entries()){
    const lead=auto.archiveBasis??auto.projectBasis??auto.installedBasis??auto.family;
    facts.push(["后来自动识别 "+(index+1),categoryLabel(auto.category)+" · "+auto.path],
+     ["后来识别观察状态 "+(index+1),observationStatus(auto.observation)+" · "+observationTime(auto.observation?.lastAt)],
     ["后来识别证据 "+(index+1),lead+(auto.mainEntry?" · 入口线索 "+auto.mainEntry+"（未执行）":"")+(auto.componentReason?" · "+auto.componentReason:"")]);
   }
  }
@@ -392,8 +429,9 @@ function CandidateFacts({row,label,basis}:{row:DisplayRow;label:string;basis:str
   if(!row.manualAdded)facts.push(["原自动分类",categoryLabel(row.category)]);
   facts.push(["人工分类说明","仅由用户指定类别，不代表其结构、归属或运行已验证。"]);
  }
- if(row.automaticEffective)facts.push(["当前自动分类",categoryLabel(row.automaticEffective)]);
- if(row.additionalCollection)facts.push(["新增自动核对",categoryLabel(row.additionalCollection.category)+"（同一物理目录）"],
+ if(row.automaticEffective)facts.push([row.additionalCollection?.observation?.state==="observed"?"当前自动分类":"保存的自动分类",categoryLabel(row.automaticEffective)]);
+ if(row.additionalCollection)facts.push([row.additionalCollection.observation?.state==="observed"?"新增自动核对":"保存的集合证据",categoryLabel(row.additionalCollection.category)+"（同一物理目录）"],
+   ["集合证据观察状态",observationStatus(row.additionalCollection.observation)+" · "+observationTime(row.additionalCollection.observation?.lastAt)],
   ["新增自动证据位置",row.additionalCollection.path],["新增自动证据报告",row.additionalCollection.report]);
  if(pending){
   const clue=file?(file.model?"模型文件名线索":"归档文件名线索"):
@@ -409,7 +447,7 @@ function CandidateFacts({row,label,basis}:{row:DisplayRow;label:string;basis:str
  if(row.componentSource)facts.push(["角色依据",row.componentSource]);
  if(evidence?.kind==="project")for(const source of evidence.sources){
   if(source.packageName!==undefined)facts.push([source.language+" 包名（清单）",source.packageName||"未知"]);
-  const when=source.historical?"上次保存的观察":"最近一次保存的观察";
+  const when=source.historical?"以前保存的观察":"本盘最近保存的观察";
   facts.push([source.language+" 源码线索",source.path+"（"+when+"，未执行）"]);
  }
  if(evidence?.kind==="bundle"){
@@ -666,19 +704,20 @@ export function UnclassifiedLibrary({ready,visible,category="unclassified",onCat
  const tally=rows.length?("已保存 "+(rows.length-hiddenCount)+" 组可见候选，其中 "+(["project","independent","installed","component","archive","model","resource","bundle","unclassified"] as const)
     .map(key=>(key==="project"?manualLabels.project:categoryLabel(key))+" "+(totals[key]??0)+" "+(key==="archive"||key==="model"?"个":"组")).join("，")+"；已忽略 "+hiddenCount+" 组"):status;
  const rowLabel=(row:DisplayRow)=>row.manualAdded?manualLabels[row.manualCategory??"unclassified"]+"（人工添加）":row.manualCategory?manualLabels[row.manualCategory]+"（人工）":
-    row.category==="independent"?"独立软件 · 已安装":categoryLabel(effective(row));
- const rowBasis=(r:DisplayRow)=>{
+    row.category==="independent"?(row.historical?"独立软件 · 已保存安装线索":"独立软件 · 已安装"):categoryLabel(effective(row));
+ const recognitionBasis=(r:DisplayRow)=>{
   if(r.manualAdded)return "人工添加（未自动核实）"+((r.automaticMatches?.length??0)>0?" · 已保留后来自动识别证据":"");
   const basis=r.archiveBasis??r.projectBasis;
   if(r.automaticEffective&&r.additionalCollection)
-   return "同一目录的当前自动集合证据："+categoryLabel(r.automaticEffective)+" · 原线索："+(basis??r.family);
+   return (r.additionalCollection.observation?.state==="observed"?"同一目录的当前自动集合证据：":"同一目录保存的自动集合证据：")+categoryLabel(r.automaticEffective)+" · 原线索："+(basis??r.family);
   if(basis!==undefined)return basis;
   if(r.category==="project")return r.historical?"上次已验证 Python 结构":"Python 源码与依赖结构已验证";
   if(!r.installedBasis)return r.family+" · "+r.members+" 条";
-  return (r.historical?"上次核对":"本次核对")+"安装注册位置 · "+r.installedBasis+
+  return (r.historical?"以前核对":"本盘最近保存核对")+"安装注册位置 · "+r.installedBasis+
     (r.mainEntry?" · 主入口："+r.mainEntry+"（未执行）":"")+
     (r.category==="component"?" · "+r.componentReason+" · 规则来源："+r.componentSource:"");
  };
+ const rowBasis=(r:DisplayRow)=>r.manualAdded?recognitionBasis(r):observationShort(r.observation)+" · "+recognitionBasis(r);
  const searchBasis=ignoredView||archive||installed||component||category==="unclassified";
  const query=search.trim().toLowerCase();
  const pathQuery=query.replaceAll("\\","/");

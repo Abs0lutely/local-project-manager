@@ -373,6 +373,7 @@ mod manual_category;
 mod manual_visibility;
 mod manual_items;
 mod manual_undo;
+mod refresh_observation;
 
 fn list(data: &Path, p: &Value) -> R<Value> {
     list_with_roles(data, p, false)
@@ -413,6 +414,7 @@ fn list_snapshot(tx: &rusqlite::Transaction<'_>, normal_roles: bool) -> R<Value>
         }
         out
     };
+    let mut refresh_basis=refresh_observation::Basis::default();
     let mut roles = BTreeMap::new();
     let mut file_basis = archive_files::Basis::new();
     let mut resource_basis = resource_collections::Basis::new();
@@ -432,6 +434,7 @@ fn list_snapshot(tx: &rusqlite::Transaction<'_>, normal_roles: bool) -> R<Value>
             if normal_roles {
                 let identity=json!({"volume_id":r.get::<_,String>(1)?,"file_id":r.get::<_,String>(2)?});
                 let key:String=r.get(0)?;
+                refresh_basis.collect(&key,&identity,&r.get::<_,String>(3)?,&original,&r.get::<_,String>(6)?,r.get::<_,i64>(7)?);
                 component_roles::collect(&mut roles, &key, &evidence, &original,&identity);
                 archive_files::collect_basis(&mut file_basis,&key,&evidence,&original,&identity)?;
                 resource_collections::collect_basis(&mut resource_basis,&key,&evidence,&original,&identity)?;
@@ -473,6 +476,7 @@ fn list_snapshot(tx: &rusqlite::Transaction<'_>, normal_roles: bool) -> R<Value>
         manual_visibility::project(tx, &mut items, &reports)?;
         manual_category::retain_absorbed_decisions(tx, &mut items, &edited)?;
         manual_items::project(tx,&mut items,&reports)?;
+        refresh_basis.project(&mut items);
     }
     Ok(json!({"items":items,"reports":reports,"global_revision":revision}))
 }
