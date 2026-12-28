@@ -313,11 +313,10 @@ export function UnclassifiedLibrary({ready,visible,category="unclassified"}:{rea
  const detailHeading=useRef<HTMLHeadingElement>(null),selectedButton=useRef<HTMLButtonElement>(null);
  const tableWrap=useRef<HTMLDivElement>(null);
  const listScroll=useRef({x:0,y:0,tableLeft:0}),restoreList=useRef(false);
- const [modelSearch,setModelSearch]=useState("");
- const [resourceSearch,setResourceSearch]=useState("");
- const [bundleSearch,setBundleSearch]=useState("");
- const [independentSearch,setIndependentSearch]=useState("");
- const [projectSearch,setProjectSearch]=useState("");
+ const [searches,setSearches]=useState<Partial<Record<Category,string>>>({});
+ const searchInput=useRef<HTMLInputElement>(null);
+ const search=searches[category]??"";
+ const setSearch=(value:string)=>setSearches(previous=>({...previous,[category]:value}));
  useEffect(()=>{
   if(!ready||!visible)return;
   let active=true;setListing(listing=>({...listing,rows:[]}));setLoading(true);setStatus("正在读取本地项目库…");
@@ -326,12 +325,17 @@ export function UnclassifiedLibrary({ready,visible,category="unclassified"}:{rea
   }).catch(e=>{if(active)setStatus(message(e));}).finally(()=>{if(active)setLoading(false);});
   return()=>{active=false;};
  },[ready,visible,refresh]);
- const searchable=category==="model"||category==="resource"||category==="bundle"||category==="independent"||category==="project";
- const query=(category==="project"?projectSearch:category==="independent"?independentSearch:category==="bundle"?bundleSearch:category==="resource"?resourceSearch:modelSearch).trim().toLowerCase();
+ const project=category==="project",installed=category==="installed",component=category==="component",archive=category==="archive",model=category==="model",resource=category==="resource",bundle=category==="bundle",independent=category==="independent";
+ const label=project?"开发项目（自动）":independent?"独立软件":installed?"已安装软件（自动）":component?"配套组件（自动）":archive?"安装包及归档":model?"AI 模型":resource?"资料与资源":bundle?"整合包":"未分类";
+ const rowLabel=(r:DisplayRow)=>r.category==="independent"?"独立软件 · 已安装":label;
+ const rowBasis=(r:DisplayRow)=>r.archiveBasis??r.projectBasis??(project?(r.historical?"上次已验证 Python 结构":"Python 源码与依赖结构已验证"):(installed||component||independent)?((r.historical?"上次核对":"本次核对")+"安装注册位置 · "+r.installedBasis+(r.mainEntry?" · 主入口："+r.mainEntry+"（未执行）":"")+(component?" · "+r.componentReason+" · 规则来源："+r.componentSource:"")):r.family+" · "+r.members+" 条");
+ const searchBasis=archive||installed||component||category==="unclassified";
+ const query=search.trim().toLowerCase();
  const pathQuery=query.replaceAll("\\","/");
- const shown=rows.filter(r=>(r.category===category||category==="installed"&&r.category==="independent")&&(!drive||r.drive===drive)&&(!searchable||!query||
+ const shown=rows.filter(r=>(r.category===category||installed&&r.category==="independent")&&(!drive||r.drive===drive)&&(!query||
     [r.path,...(r.aliasPaths??[])].some(path=>path.toLowerCase().replaceAll("\\","/").includes(pathQuery))||
-    [r.name,r.modelFormat??"",r.family,r.mainEntry??"",r.installedBasis??"",r.projectLanguage??"",r.projectEntry??"",r.projectBasis??""].some(text=>text.toLowerCase().includes(query))));
+    [r.name,r.modelFormat,r.family,r.mainEntry,r.installedBasis,r.projectLanguage,r.projectEntry,r.projectBasis].some(text=>text?.toLowerCase().includes(query))||
+    searchBasis&&rowBasis(r).toLowerCase().includes(query)));
  const current=ready&&visible&&navigation?.category===category?navigation:null;
  const target=shown.find(row=>row.id===current?.id);
  const detail=current?.inDetail?target:undefined;
@@ -365,10 +369,6 @@ export function UnclassifiedLibrary({ready,visible,category="unclassified"}:{rea
   restoreList.current=true;
   setNavigation({...current,inDetail:false});
  }
- const project=category==="project",installed=category==="installed",component=category==="component",archive=category==="archive",model=category==="model",resource=category==="resource",bundle=category==="bundle",independent=category==="independent";
- const label=project?"开发项目（自动）":independent?"独立软件":installed?"已安装软件（自动）":component?"配套组件（自动）":archive?"安装包及归档":model?"AI 模型":resource?"资料与资源":bundle?"整合包":"未分类";
- const rowLabel=(r:DisplayRow)=>r.category==="independent"?"独立软件 · 已安装":label;
- const rowBasis=(r:DisplayRow)=>r.archiveBasis??r.projectBasis??(project?(r.historical?"上次已验证 Python 结构":"Python 源码与依赖结构已验证"):(installed||component||independent)?((r.historical?"上次核对":"本次核对")+"安装注册位置 · "+r.installedBasis+(r.mainEntry?" · 主入口："+r.mainEntry+"（未执行）":"")+(component?" · "+r.componentReason+" · 规则来源："+r.componentSource:"")):r.family+" · "+r.members+" 条");
  return <>
   <nav className="actions candidate-navigation" aria-label="项目库详情导航">
    <button type="button" disabled={!detail} onClick={returnToList}>后退</button>
@@ -387,9 +387,10 @@ export function UnclassifiedLibrary({ready,visible,category="unclassified"}:{rea
      {drive&&!drives.includes(drive)&&<option value={drive}>{drive}:（暂无保存记录）</option>}
     </select>
    </label>
-   {searchable&&<label>搜索 {label} <input type="search" value={project?projectSearch:independent?independentSearch:bundle?bundleSearch:resource?resourceSearch:modelSearch} onChange={event=>(project?setProjectSearch:independent?setIndependentSearch:bundle?setBundleSearch:resource?setResourceSearch:setModelSearch)(event.target.value)} placeholder="按名称、位置或格式" /></label>}
+   <label>搜索 {label} <input ref={searchInput} type="search" value={search} onChange={event=>setSearch(event.target.value)} placeholder="按名称、位置或识别线索" /></label>
+   <button type="button" disabled={!search} onClick={()=>{setSearch("");searchInput.current?.focus();}}>清除搜索</button>
   </div>
-  {!loading&&ready&&!!rows.length&&!shown.length&&<p>{(drive||searchable&&query)?"没有匹配的 "+label+"。":"当前类别暂无候选。"}</p>}
+  {!loading&&ready&&!!rows.length&&!shown.length&&<p>{(drive||query)?"没有匹配的 "+label+"。":"当前类别暂无候选。"}</p>}
   {!!shown.length&&<><p>单击选中，双击或按 Enter 查看详情。</p>
    <div className="simple-table-wrap" ref={tableWrap}><table><thead><tr><th scope="col">名称</th><th scope="col">类别</th><th scope="col">位置</th><th scope="col">识别线索</th></tr></thead>
    <tbody>{shown.map(r=><tr key={r.id} data-selected={r.id===selectedId} onClick={event=>{
