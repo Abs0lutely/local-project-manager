@@ -10,7 +10,7 @@ const identity=(x:unknown,y:unknown)=>obj(x)&&obj(y)&&typeof x.file_id==="string
 const exact=(v:Record<string,unknown>,fields:string[])=>Object.keys(v).length===fields.length&&fields.every(k=>Object.hasOwn(v,k));
 const malformed=()=>new Error("无法核对本机核心返回结果。");
 const message=(e:unknown)=>e instanceof RpcError?e.message:e instanceof Error?e.message:"本机操作未完成，请重试。";
-type Row={path:string; state:string; saved:boolean; added:number; revisited:number; automatic:number; installed:number; independent:number; archive:number; archiveUnverified:number; model:number; modelUnverified:number; resource:number; resourceUnverified:number; bundle:number; bundleUnverified:number; registryPartial:boolean; positionLimited:boolean; gaps:number|null};
+type Row={path:string; state:string; saved:boolean; added:number; revisited:number; automatic:number; installed:number; independent:number; archive:number; archiveUnverified:number; model:number; modelUnverified:number; resource:number; resourceUnverified:number; bundle:number; bundleUnverified:number; registryPartial:boolean; positionLimited:boolean; gaps:number|null;canceled?:boolean;dispatched?:boolean};
 function confirmed(value:Json,target:Target):Row{
  if(!obj(value)||!count(value.gaps)||!obj(value.saved))throw malformed();
  const fields=["saved","gaps",...["gap_reasons","automatic_project_groups","automatic_installed_groups","automatic_independent_software","installation_coverage","automatic_archive_files","archive_unverified","automatic_model_files","model_unverified","automatic_resource_collections","resource_unverified","automatic_bundle_collections","bundle_unverified"].filter(key=>Object.hasOwn(value,key))];
@@ -39,49 +39,90 @@ function confirmed(value:Json,target:Target):Row{
 export function SimpleHome({ready,canStart,status,checking,prepare,recheck,onBusy,onComplete,openLibrary}:{
  ready:boolean;canStart:boolean;status:string;checking:boolean;prepare:()=>Promise<void>;recheck:()=>void;onBusy:(v:boolean)=>void;onComplete:(summary:string,automatic:number,installed:number)=>void;openLibrary:()=>void
 }){
- const running=useRef(false);
- const [busy,setBusy]=useState(false),[progress,setProgress]=useState(""),[results,setResults]=useState<Row[]>([]),[skipped,setSkipped]=useState<SkippedDrive[]>([]);
+ const running=useRef(false),stopWanted=useRef(false),finishing=useRef(false),scanId=useRef<string|null>(null),stopSignal=useRef<Promise<boolean>|null>(null);
+ const [busy,setBusy]=useState(false),[stopping,setStopping]=useState(false),[ending,setEnding]=useState(false),[progress,setProgress]=useState(""),[results,setResults]=useState<Row[]>([]),[skipped,setSkipped]=useState<SkippedDrive[]>([]);
+ function signalStop(id:string):Promise<boolean>{
+  if(!stopSignal.current){
+   stopSignal.current=rpc("scope.simple_stop",{scan_id:id}).then(value=>{
+    if(!obj(value)||value.stop_requested!==true||typeof value.commit_in_progress!=="boolean")throw malformed();
+    return true;
+   }).catch(()=>false);
+  }
+  return stopSignal.current;
+ }
+ function requestStop(){
+  if(!running.current||stopWanted.current||finishing.current)return;
+  stopWanted.current=true;setStopping(true);
+  setProgress("正在停止盘点… 等待当前读取或已经开始的原子保存结束；不再启动其他盘，已保存记录保留。");
+  if(scanId.current)void signalStop(scanId.current);
+ }
  async function start(){
   if(!canStart||running.current)return;
-  running.current=true;setBusy(true);onBusy(true);setResults([]);setSkipped([]);setProgress("正在准备本地项目库…");
+  running.current=true;stopWanted.current=false;finishing.current=false;scanId.current=null;stopSignal.current=null;
+  setBusy(true);setStopping(false);setEnding(false);onBusy(true);setResults([]);setSkipped([]);setProgress("正在准备本地项目库…");
+  let completed:{summary:string;automatic:number;installed:number}|null=null;
   try{
    await prepare();
+   if(stopWanted.current){setProgress("盘点已停止：还没有开始读取任何盘，原有记录保留。");return;}
    setProgress("正在读取可用固定盘…");
-   const plan=scanPlan(await rpc("scope.simple_begin",{}));
-   const list=plan.targets;setSkipped(plan.skipped);
-   if(!list.length){setProgress(scanOutcome(plan,[],0,0));return;}
-   const done:Row[]=[];
-   let inserted=0,revisited=0,automatic=0,installed=0;
+   const begin=await rpc("scope.simple_begin",{});
+   if(!obj(begin)||typeof begin.scan_id!=="string"||!/^[0-9a-f]{16}$/.test(begin.scan_id))throw malformed();
+   const id=begin.scan_id;scanId.current=id;
+   const plan=scanPlan(begin),list=plan.targets;setSkipped(plan.skipped);
+   if(stopWanted.current)await signalStop(id);
+   const done:Row[]=[];let inserted=0,revisited=0,automatic=0,installed=0;
    for(const target of list){
+    if(stopWanted.current)break;
     setProgress(`正在盘点 ${target.path}（已处理 ${done.length}/${list.length}，已确认保存的观察 ${inserted+revisited} 组）…`);
-    let row:Row;
+    let row:Row;let dispatched=false;
     try{
      if(!target.volume_id)throw new Error("卷身份无法核对。");
-     row=confirmed(await rpc("scope.simple_import",{letter:target.letter,volume_id:target.volume_id}),target);
+     dispatched=true;
+     row=confirmed(await rpc("scope.simple_import",{letter:target.letter,volume_id:target.volume_id,scan_id:id}),target);
      inserted+=row.added;revisited+=row.revisited;automatic+=row.automatic;installed+=row.installed;
     }catch(e){
-     // Failure/invalid receipt is never counted as persisted.
      const kind=!target.volume_id?"identity_unknown":e instanceof RpcError?e.kind:"";
-     row={path:target.path,state:unconfirmedDescription(kind)+"，未收到保存成功确认，请稍后重试。",saved:false,added:0,revisited:0,automatic:0,installed:0,independent:0,archive:0,archiveUnverified:0,model:0,modelUnverified:0,resource:0,resourceUnverified:0,bundle:0,bundleUnverified:0,registryPartial:false,positionLimited:false,gaps:null};
+     const canceled=dispatched&&kind==="ERR_SCAN_CANCELED";
+     row={path:target.path,state:canceled?"本盘已取消，未提交本盘新观察":!dispatched?"卷身份无法核对，未开始读取":unconfirmedDescription(kind)+"，未收到保存成功确认，请稍后重试。",saved:false,canceled,dispatched,added:0,revisited:0,automatic:0,installed:0,independent:0,archive:0,archiveUnverified:0,model:0,modelUnverified:0,resource:0,resourceUnverified:0,bundle:0,bundleUnverified:0,registryPartial:false,positionLimited:false,gaps:null};
+     // The core can report cancellation independently; don't dispatch a later
+     // disk once cancellation is confirmed by the worker.
+     if(canceled){stopWanted.current=true;setStopping(true);}
     }
     done.push(row);setResults([...done]);
    }
+   finishing.current=true;setEnding(true);
+   const stopConfirmed=stopWanted.current?await signalStop(id):true;
    const saved=done.filter(r=>r.saved).length;
    const registryPartial=done.some(r=>r.saved&&r.registryPartial),positionLimited=done.some(r=>r.saved&&r.positionLimited);
-   const coverageNote=(registryPartial?" 部分安装登记无法读取；已核实的条目仍已保存。":"")+(positionLimited?" 部分安装位置未能核对。":"")+" 安装登记只匹配本次范围；没有匹配不代表未安装。";
+   const coverageNote=saved?((registryPartial?" 部分安装登记无法读取；已核实的条目仍已保存。":"")+(positionLimited?" 部分安装位置未能核对。":"")+" 安装登记只匹配本次范围；没有匹配不代表未安装。"):"";
    const total=(key:"automatic"|"installed"|"independent"|"archive"|"archiveUnverified"|"model"|"modelUnverified"|"resource"|"resourceUnverified"|"bundle"|"bundleUnverified")=>done.reduce((sum,row)=>sum+(row.saved?row[key]:0),0);
    const classTotals=saved?` 本次确认保存结果的自动分类：开发项目 ${total("automatic")} 组、安装登记匹配 ${total("installed")} 组（其中已核独立软件 ${total("independent")} 组，另有配套组件）、已核安装包及归档 ${total("archive")} 个（${total("archiveUnverified")} 个待核或身份未确认）、AI 模型 ${total("model")} 个（${total("modelUnverified")} 个待核或身份未确认）、Obsidian 资料集合 ${total("resource")} 组（${total("resourceUnverified")} 组待核或身份未确认）、AI 整合包 ${total("bundle")} 组（${total("bundleUnverified")} 组待核或身份未确认）。有可靠身份的待核文件可在未分类查看。`:"";
-   const summary=scanOutcome(plan,done,inserted,revisited)+classTotals+coverageNote;
+   const summary=scanOutcome(plan,done,inserted,revisited,stopWanted.current,stopConfirmed)+classTotals+coverageNote;
    setProgress(summary);
-   if(saved)onComplete(summary,automatic,installed);
+   if(saved)completed={summary,automatic,installed};
   }catch(e){setProgress(message(e));}
-  finally{running.current=false;setBusy(false);onBusy(false);}
+  finally{
+   finishing.current=true;setEnding(true);
+   let finishOk=true;
+   if(scanId.current){
+    const id=scanId.current;
+    if(stopWanted.current)await signalStop(id);
+    try{
+     const result=await rpc("scope.simple_finish",{scan_id:id});
+     if(!obj(result)||result.finished!==true)throw malformed();
+    }catch{finishOk=false;setProgress(previous=>previous+" 本轮调用已结束，但批次收尾未确认，请重开应用。");}
+   }
+   scanId.current=null;stopSignal.current=null;running.current=false;stopWanted.current=false;finishing.current=false;
+   setBusy(false);setStopping(false);setEnding(false);onBusy(false);
+   if(finishOk&&completed)onComplete(completed.summary,completed.automatic,completed.installed);
+  }
  }
  return <section className="card simple-home" aria-labelledby="simple-home-heading">
   <h2 id="simple-home-heading">盘点我的软件与项目</h2>
   <p>一键盘点所有可用固定盘，先浅查前三层目录名称，再有限核对项目依赖和源码结构。候选自动保存到项目库；符合证据要求的开发项目、已安装软件、已核主入口独立软件、已识别的配套组件、安装包及归档、AI 模型、整合包和资料集合自动分类，其余列入「未分类」，不会执行、移动或删除文件。</p>
   {!ready&&<p role="status">{status}</p>}
   <div className="actions"><button type="button" className="primary simple-start" disabled={busy||!canStart} onClick={()=>void start()}>{busy?"正在盘点…":"开始盘点"}</button>
+   {busy&&<button type="button" disabled={stopping||ending} onClick={requestStop}>{stopping?"正在停止…":"停止盘点"}</button>}
    {ready&&<button disabled={busy} onClick={openLibrary}>打开项目库</button>}
    {!canStart&&!busy&&<button disabled={checking} onClick={recheck}>重新核对</button>}</div>
   {progress&&<p role="status" aria-live="polite">{progress}</p>}

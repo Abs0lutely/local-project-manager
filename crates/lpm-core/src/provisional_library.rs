@@ -156,6 +156,11 @@ fn observed_groups(report: &Value, root: &Value) -> R<Vec<Group>> {
 /// report from CLI/renderer input. History is content-addressed; incomplete
 /// and empty observations may update/add evidence, never erase unseen rows.
 fn persist(data: &Path, observed: &TrustedShallowReport, guard: Option<&std::fs::File>) -> R<Value> {
+    persist_stoppable(data,observed,guard,None)
+}
+fn persist_stoppable(data:&Path,observed:&TrustedShallowReport,guard:Option<&std::fs::File>,stop:Option<&crate::volume_project_preview::ScanCancellation>)->R<Value>{
+    use crate::volume_project_preview::{check_scan,scan_canceled};
+    check_scan(stop)?;
     let report = observed.as_json();
     let identity = &report["inventory"]["root_identity"];
     let volume = required_text(identity, "volume_id")?;
@@ -165,8 +170,11 @@ fn persist(data: &Path, observed: &TrustedShallowReport, guard: Option<&std::fs:
         return Err(invalid_report());
     }
     let mut groups = observed_groups(&report, identity)?;
+    check_scan(stop)?;
     let files=archive_files::validated(report,identity)?;
+    check_scan(stop)?;
     let resources=resource_collections::validated(report,identity)?;
+    check_scan(stop)?;
     let bundles=bundle_collections::prepare(report,identity)?;
     let text = report.to_string();
     let report_digest = digest(text.as_bytes());
@@ -227,9 +235,11 @@ fn persist(data: &Path, observed: &TrustedShallowReport, guard: Option<&std::fs:
         }
         if !by_path.is_empty() { return Err(invalid_report()); }
     }
+    check_scan(stop)?;
     if let Some(guard) = guard { migration::verify_path(data, guard)?; }
     let mut c = current_catalog(data, true)?;
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    check_scan(stop)?;
     if let Some(guard) = guard { migration::verify_path(data, guard)?; }
     if let Some(instance) = installed_instance {
         // v10's stable keys predate GUID evidence. Refuse a colliding physical
@@ -270,6 +280,7 @@ fn persist(data: &Path, observed: &TrustedShallowReport, guard: Option<&std::fs:
     let mut inserted = 0;
     let mut revisited = 0;
     for g in &mut groups {
+        check_scan(stop)?;
         // Exact path within one physical observation root and one source
         // family, not a claim that a product persists there. Project and
         // executable-name evidence never become one silently merged entity.
@@ -325,15 +336,23 @@ fn persist(data: &Path, observed: &TrustedShallowReport, guard: Option<&std::fs:
             revisited += 1;
         }
     }
+    check_scan(stop)?;
     let (file_inserted,file_revisited)=archive_files::persist(&tx,identity,&files,&report_digest,&seen,revision)?;
+    check_scan(stop)?;
     let (dir_inserted,dir_revisited)=resource_collections::persist(&tx,identity,&resources,&report_digest,&seen,revision)?;
+    check_scan(stop)?;
     let (bundle_inserted,bundle_revisited)=bundle_collections::persist(&tx,identity,&bundles,&report_digest,&seen,revision)?;
+    check_scan(stop)?;
     inserted+=file_inserted+dir_inserted+bundle_inserted; revisited+=file_revisited+dir_revisited+bundle_revisited;
     if tx.execute("UPDATE catalog_meta SET global_revision=?1,updated_at=?2 WHERE id=1 AND global_revision=?3",
                   params![revision,seen,previous])? != 1 {
         return Err(err("ERR_STALE_REVISION", "暂定观察保存时台账修订号已改变。"));
     }
     if let Some(guard) = guard { migration::verify_path(data, guard)?; }
+    // The CAS immediately before the single SQLite commit is the stop/commit
+    // boundary. A preceding stop rolls back this entire transaction; a
+    // subsequent stop preserves only this truly complete atomic receipt.
+    let _commit=stop.map(|stop|stop.begin_atomic_commit().map_err(|_|scan_canceled())).transpose()?;
     tx.commit()?;
     Ok(json!({
         "report_digest":report_digest,
@@ -537,6 +556,12 @@ impl QualificationCatalog {
         persist(&self.data, observed, Some(&self.guard))
     }
 
+    pub(crate) fn save_stoppable(&self,observed:&TrustedShallowReport,stop:&crate::volume_project_preview::ScanCancellation)->R<Value>{
+        crate::volume_project_preview::check_scan(Some(stop))?;
+        self.ensure_current()?;
+        persist_stoppable(&self.data,observed,Some(&self.guard),Some(stop))
+    }
+
     /// Previously observed drive roots only. This is a read-only label for the
     /// ordinary scan outcome, never a new search target or proof of current
     /// physical availability. The saved root identity must be present.
@@ -606,6 +631,36 @@ pub(crate) fn route(data: &Path, method: &str, p: &Value) -> R<Value> {
         "discovery.provisional_report" => read_report(data, p),
         _ => Err(invalid_request()),
     }
+}
+
+#[cfg(all(test,any(windows,target_os="linux")))]
+#[test]
+fn stop_preserves_complete_prior_receipt_and_never_commits_canceled_report(){
+    use crate::volume_project_preview::ScanCancellation;
+    let t=tempfile::tempdir().unwrap();let root=t.path().join("tree");let data=t.path().join("db");
+    std::fs::create_dir_all(root.join("app")).unwrap();
+    std::fs::write(root.join("app/package.json"),b"{}").unwrap();
+    std::fs::create_dir_all(&data).unwrap();
+    crate::initialize(&data).unwrap();
+    let db=data.join(crate::DB);let catalog=QualificationCatalog::open(&data).unwrap();
+    let initial=catalog.list().unwrap()["global_revision"].as_i64().unwrap();
+    let report=observe_shallow_report(&root).unwrap();
+    let fresh=ScanCancellation::default();
+    let saved=catalog.save_stoppable(&report,&fresh).unwrap();
+    assert_eq!(saved["global_revision"],initial+1);
+    let prior=catalog.list().unwrap();
+    assert!(!prior["items"].as_array().unwrap().is_empty());
+    let before=std::fs::read(&db).unwrap();
+    std::fs::create_dir_all(root.join("new")).unwrap();
+    std::fs::write(root.join("new/package.json"),b"{}").unwrap();
+    let other=observe_shallow_report(&root).unwrap();
+    assert!(!fresh.request_stop());
+    assert_eq!(catalog.save_stoppable(&other,&fresh).unwrap_err().code,"ERR_SCAN_CANCELED");
+    assert_eq!(std::fs::read(&db).unwrap(),before);
+    let list=catalog.list().unwrap();
+    assert_eq!(list["global_revision"],initial+1);
+    assert_eq!(list,prior);
+    eprintln!("initial revision {initial}; complete prior receipt revision {}; canceled following report left exact DB bytes unchanged",initial+1);
 }
 
 #[cfg(test)]

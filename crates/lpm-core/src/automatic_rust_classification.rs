@@ -33,9 +33,13 @@ fn eligibility(report:&Value,group:&Value,path:&str)->Result<u64,&'static str>{
     marker["size_bytes"].as_u64().filter(|n|*n>0&&*n<=manifest::MAX_MANIFEST_BYTES as u64).ok_or("cargo_manifest_budget")
 }
 pub(crate) fn classify(root:&Path,instance:&str,report:&Value)->Value{
+    classify_stoppable(root,instance,report,None)
+}
+pub(crate) fn classify_stoppable(root:&Path,instance:&str,report:&Value,stop:Option<&crate::volume_project_preview::ScanCancellation>)->Value{
     let mut rows=Vec::new();let mut attempts=0;
     if let Some(groups)=report["project_groups"]["groups"].as_array(){
         for g in groups{
+            if crate::volume_project_preview::scan_requested(stop){break;}
             let Some(path)=g["relative_root"].as_str()else{continue};
             let result=match eligibility(report,g,path){
                 Err(e)=>Err(e),

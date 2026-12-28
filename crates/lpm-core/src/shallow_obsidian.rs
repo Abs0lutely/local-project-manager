@@ -31,7 +31,8 @@ impl Collector {
             }
         }
     }
-    pub(crate) fn finish(self,root:&Path,identity:&Value,instance:&str)->Option<Value>{
+    pub(crate) fn finish(self,root:&Path,identity:&Value,instance:&str)->Option<Value>{self.finish_stoppable(root,identity,instance,None)}
+ pub(crate) fn finish_stoppable(self,root:&Path,identity:&Value,instance:&str,stop:Option<&crate::volume_project_preview::ScanCancellation>)->Option<Value>{
         if self.roots.is_empty(){return None;}
         let mut notes=BTreeMap::<String,(String,u64)>::new();
         // Choose a representative note from the nearest visible vault; do not
@@ -44,6 +45,7 @@ impl Collector {
         let name_candidates=self.roots.len();
         let mut items=Vec::new();let mut withheld=0;let mut seen=BTreeSet::new();
         for (path,marker) in self.roots{
+   if crate::volume_project_preview::scan_requested(stop){return None;}
             let note=notes.get(&path).map(|(p,n)|(p.as_str(),*n));
             let Some(proof)=pandian_scanner::shallow_obsidian::observe(root,identity,instance,&path,&marker,note)else{
                 withheld+=1;continue;

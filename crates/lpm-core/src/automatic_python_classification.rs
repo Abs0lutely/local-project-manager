@@ -129,6 +129,9 @@ fn eligibility(report: &Value, path: &str) -> Result<Eligible, &'static str> {
 /// old name-only CLI and qualification preview never call this function.
 /// The full original name facts stay intact.
 pub(crate) fn classify(root: &Path, report: &Value, instance: Option<&str>) -> Value {
+    classify_stoppable(root,report,instance,None)
+}
+pub(crate) fn classify_stoppable(root:&Path,report:&Value,instance:Option<&str>,stop:Option<&crate::volume_project_preview::ScanCancellation>)->Value {
     let mut rows = Vec::new();
     let mut attempts = 0;
     if report["project_groups"]["state"] == "grouped" {
@@ -137,6 +140,7 @@ pub(crate) fn classify(root: &Path, report: &Value, instance: Option<&str>) -> V
             .into_iter()
             .flatten()
         {
+            if crate::volume_project_preview::scan_requested(stop){break;}
             let Some(path) = g["relative_root"].as_str() else {
                 continue;
             };

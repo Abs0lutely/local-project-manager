@@ -1,5 +1,5 @@
 //! Explicit catalogue-independent R4 → R5/R9 project and software-name preview.
-use crate::{err, shallow_software::SoftwareCandidateCollector, CoreError};
+use crate::{err, shallow_software::SoftwareCandidateCollector, CoreError,volume_project_preview::{ScanCancellation,check_scan,scan_canceled}};
 use pandian_scanner::shallow_inventory::{
     enumerate, enumerate_expected_root, enumerate_expected_root_with_witness, CoverageReason, CoverageStatus, InventoryEvent,
 };
@@ -66,6 +66,19 @@ impl TrustedShallowReport {
         let result=crate::automatic_node_classification::classify(root,instance,&self.0);
         self.0["automatic_node_classification"]=result;
     }
+    pub(crate) fn classify_python_stoppable(&mut self,root:&Path,instance:Option<&str>,stop:Option<&ScanCancellation>)->Result<(),CoreError>{
+        check_scan(stop)?;let value=crate::automatic_python_classification::classify_stoppable(root,&self.0,instance,stop);check_scan(stop)?;
+        self.0["automatic_project_classification"]=value;Ok(())
+    }
+    pub(crate) fn classify_rust_stoppable(&mut self,root:&Path,instance:&str,stop:Option<&ScanCancellation>)->Result<(),CoreError>{
+        check_scan(stop)?;let value=crate::automatic_rust_classification::classify_stoppable(root,instance,&self.0,stop);check_scan(stop)?;
+        self.0["automatic_rust_classification"]=value;Ok(())
+    }
+    pub(crate) fn classify_node_stoppable(&mut self,root:&Path,instance:&str,stop:Option<&ScanCancellation>)->Result<(),CoreError>{
+        check_scan(stop)?;let value=crate::automatic_node_classification::classify_stoppable(root,instance,&self.0,stop);check_scan(stop)?;
+        self.0["automatic_node_classification"]=value;Ok(())
+    }
+
 }
 
 pub(crate) fn observe_shallow_report(root: &Path) -> Result<TrustedShallowReport, CoreError> {
@@ -105,7 +118,7 @@ type Witness<'a> = &'a mut dyn FnMut(&str, &Value);
 pub(crate) fn observe_expected_root_with_installations(
     root: &Path, identity: &Value, instance: &str, witness: Witness<'_>,
 ) -> Result<TrustedShallowReport, CoreError> {
-    preview_with_witness(root, Some((identity, instance)), Some(witness), false).map(TrustedShallowReport)
+    preview_with_witness(root, Some((identity, instance)), Some(witness), false,None).map(TrustedShallowReport)
 }
 
 #[cfg(any(windows,test))]
@@ -119,14 +132,20 @@ impl TrustedShallowReport {
 pub(crate) fn observe_expected_root_with_archives(
     root: &Path, identity: &Value, instance: &str, witness: Witness<'_>,
 ) -> Result<TrustedShallowReport, CoreError> {
-    preview_with_witness(root, Some((identity, instance)), Some(witness), true).map(TrustedShallowReport)
+    observe_expected_root_with_archives_stoppable(root,identity,instance,witness,None)
+}
+
+#[cfg(any(windows,test))]
+pub(crate) fn observe_expected_root_with_archives_stoppable(root:&Path,identity:&Value,instance:&str,witness:Witness<'_>,stop:Option<&ScanCancellation>)->Result<TrustedShallowReport,CoreError>{
+    preview_with_witness(root,Some((identity,instance)),Some(witness),true,stop).map(TrustedShallowReport)
 }
 
 fn preview_inner(root: &Path, expected: Option<(&Value, &str)>) -> Result<Value, CoreError> {
-    preview_with_witness(root, expected, None, false)
+    preview_with_witness(root, expected, None, false,None)
 }
 
-fn preview_with_witness(root: &Path, expected: Option<(&Value, &str)>, witness: Option<Witness<'_>>, archives: bool) -> Result<Value, CoreError> {
+fn preview_with_witness(root: &Path, expected: Option<(&Value, &str)>, witness: Option<Witness<'_>>, archives: bool,stop:Option<&ScanCancellation>) -> Result<Value, CoreError> {
+    check_scan(stop)?;
     let root_path = root
         .to_str()
         .filter(|_| root.is_absolute())
@@ -172,19 +191,21 @@ fn preview_with_witness(root: &Path, expected: Option<(&Value, &str)>, witness: 
                     witness(relative, observed);
                 }
             };
-            enumerate_expected_root_with_witness(root, identity, instance, observe, &mut collect)
+            if let Some(stop)=stop{pandian_scanner::shallow_inventory::enumerate_expected_root_stoppable(root,identity,instance,observe,&mut collect,stop)}else{enumerate_expected_root_with_witness(root, identity, instance, observe, &mut collect)}
         }
         (Some((identity, instance)), Some(witness)) =>
             pandian_scanner::shallow_inventory::enumerate_expected_root_with_witness(root, identity, instance, observe, witness),
         (Some((identity, instance)), None) => enumerate_expected_root(root, identity, instance, observe),
         (None, _) => enumerate(root, observe),
     }
-    .map_err(io_error)?;
+    .map_err(|e|if e.kind()==io::ErrorKind::Interrupted&&crate::volume_project_preview::scan_requested(stop){scan_canceled()}else{io_error(e)})?;
+    check_scan(stop)?;
     // Both reports are derived from this one R4 observation stream; the
     // software collector already holds the unchanged R5 project projection.
     let (projects, software_candidates) = collector
         .finish_with_projects(&summary)
         .map_err(|_| err("ERR_INTERNAL", "观察流不完整或不一致；未生成项目候选。"))?;
+    check_scan(stop)?;
     boundaries.sort_unstable();
     let coverage: Vec<_> = boundaries
         .into_iter()
@@ -192,8 +213,10 @@ fn preview_with_witness(root: &Path, expected: Option<(&Value, &str)>, witness: 
             json!({"relative_path":relative_path, "status":status, "reason":reason})
         })
         .collect();
+    check_scan(stop)?;
     let project_groups = crate::project_groups::group_project_candidates(&projects)
         .unwrap_or_else(|_| crate::project_groups::unavailable_groups(&projects));
+    check_scan(stop)?;
     let software_groups = crate::project_groups::software_groups_for_preview(
         &software_candidates,
         is_windows_drive_root(root),
@@ -218,6 +241,7 @@ fn preview_with_witness(root: &Path, expected: Option<(&Value, &str)>, witness: 
         "software_candidates":software_candidates,
         "software_groups":software_groups
     });
+    check_scan(stop)?;
     if let Some(files)=archive_collector {
         let (identity,instance)=expected.ok_or_else(||err("ERR_INTERNAL","归档证据缺少可信根。"))?;
         // Only keep receipts for actual candidate group roots. This reuses
@@ -233,22 +257,26 @@ fn preview_with_witness(root: &Path, expected: Option<(&Value, &str)>, witness: 
             }
         }
         report["manual_category_directory_identities"] = json!({"volume_instance":instance,"directories":receipts});
-        let (archives, models) = files.finish(root, identity, instance);
+        let (archives, models) = files.finish_stoppable(root, identity, instance,stop);
+        check_scan(stop)?;
         report["archive_files"] = archives;
         if let Some(models) = models {
             report["model_files"] = models;
         }
     }
+    check_scan(stop)?;
     if let Some(vaults)=vault_collector {
         let (identity,instance)=expected.ok_or_else(||err("ERR_INTERNAL","资料证据缺少可信根。"))?;
-        if let Some(resources)=vaults.finish(root,identity,instance) {
+        if let Some(resources)=vaults.finish_stoppable(root,identity,instance,stop) {
             report["resource_collections"]=resources;
         }
     }
+    check_scan(stop)?;
     if let Some(bundles)=bundle_collector {
         let (identity,instance)=expected.ok_or_else(||err("ERR_INTERNAL","整合包证据缺少可信根。"))?;
-        if let Some(collections)=bundles.finish(root,identity,instance) {report["bundle_collections"]=collections;}
+        if let Some(collections)=bundles.finish_stoppable(root,identity,instance,stop) {report["bundle_collections"]=collections;}
     }
+    check_scan(stop)?;
     Ok(report)
 }
 

@@ -27,6 +27,14 @@ pub(crate) struct PinnedInstallations<'a, L> {
 pub(crate) fn pin<'a, L>(
     snapshot: &'a InstallationSnapshot,
     root: &Directory,
+    lease: impl FnMut(&str) -> Option<(Vec<Directory>, L)>,
+) -> PinnedInstallations<'a, L> {
+    pin_stoppable(snapshot,root,None,lease)
+}
+pub(crate) fn pin_stoppable<'a, L>(
+    snapshot: &'a InstallationSnapshot,
+    root: &Directory,
+    stop:Option<&crate::volume_project_preview::ScanCancellation>,
     mut lease: impl FnMut(&str) -> Option<(Vec<Directory>, L)>,
 ) -> PinnedInstallations<'a, L> {
     let mut this = PinnedInstallations {
@@ -112,6 +120,7 @@ pub(crate) fn pin<'a, L>(
         }
     }
     for (requested, registrations) in selected {
+        if crate::volume_project_preview::scan_requested(stop){break;}
         let Some((chain, handle)) = lease(&requested) else {
             this.unverified_spellings.insert(requested.to_lowercase());
             *this.counts.entry("position_unavailable").or_default() += 1;
@@ -170,6 +179,15 @@ impl<L> PinnedInstallations<'_, L> {
         &self,
         report: &Value,
         witnessed: &BTreeMap<String, Value>,
+        recheck: impl FnMut(&str) -> Option<Vec<Directory>>,
+    ) -> Value {
+        self.classify_stoppable(report,witnessed,None,recheck)
+    }
+    pub(crate) fn classify_stoppable(
+        &self,
+        report: &Value,
+        witnessed: &BTreeMap<String, Value>,
+        stop:Option<&crate::volume_project_preview::ScanCancellation>,
         mut recheck: impl FnMut(&str) -> Option<Vec<Directory>>,
     ) -> Value {
         let rows = |key: &str| {
@@ -189,6 +207,7 @@ impl<L> PinnedInstallations<'_, L> {
         let mut seen = BTreeSet::new();
         let mut decisions = Vec::new();
         for group in groups {
+            if crate::volume_project_preview::scan_requested(stop){break;}
             let Some(path) = group["relative_root"].as_str() else {
                 continue;
             };

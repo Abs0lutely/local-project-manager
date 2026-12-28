@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use std::{
     fs,
     path::PathBuf,
-    sync::{Mutex, TryLockError},
+    sync::{Arc,Mutex, TryLockError,atomic::{AtomicU64,Ordering}},
 };
 
 pub fn is_simple_request(raw: &Value) -> bool {
@@ -21,6 +21,8 @@ pub fn is_simple_request(raw: &Value) -> bool {
             "scope.simple_status"
                 | "scope.simple_begin"
                 | "scope.simple_import"
+                | "scope.simple_stop"
+                | "scope.simple_finish"
                 | "scope.simple_list"
                 | "scope.simple_open_location"
                 | "scope.simple_change_category"
@@ -213,6 +215,28 @@ fn saved_name_only_candidate_does_not_open_or_write_a_real_catalog() {
     assert_eq!(fs::read(source.join("app/package.json")).unwrap(), b"name only");
 }
 
+use lpm_core::volume_project_preview::ScanCancellation;
+#[derive(Clone)]
+struct ScanBatch {id:String,stop:Arc<ScanCancellation>}
+fn valid_scan_id(v:&Value)->Option<&str>{
+    v.as_str().filter(|s|s.len()==16&&s.bytes().all(|b|b.is_ascii_digit()||matches!(b,b'a'..=b'f')))
+}
+fn scan_control_params(p:&Value)->Option<&str>{
+    let p=p.as_object().filter(|p|p.len()==1)?;
+    valid_scan_id(p.get("scan_id")?)
+}
+fn scan_import_params(p:&Value)->Option<(char,&str,&str)>{
+    let p=p.as_object().filter(|p|p.len()==3)?;
+    let letter=p.get("letter")?.as_str()?.as_bytes();
+    if letter.len()!=1||!letter[0].is_ascii_uppercase(){return None}
+    let volume=p.get("volume_id")?.as_str()?;
+    if !volume.strip_prefix("win-").is_some_and(|v|v.len()==8&&v.bytes().all(|b|b.is_ascii_digit()||matches!(b,b'a'..=b'f'))){return None}
+    Some((letter[0] as char,volume,valid_scan_id(p.get("scan_id")?)?))
+}
+fn batch_stale(id:Value)->Value{
+    fault(id,-32009,"ERR_STALE_REVISION","这次盘点已结束或批次不匹配，请重新开始。")
+}
+
 struct ManualSelection{token:String,path:String,file:bool,revision:i64}
 
 pub struct SimpleInventory {
@@ -220,6 +244,8 @@ pub struct SimpleInventory {
     own_missing: bool,
     bound: Mutex<Option<QualificationProjects>>,
     manual_selection: Mutex<Option<ManualSelection>>,
+    scan_batch:Mutex<Option<ScanBatch>>,
+    scan_sequence:AtomicU64,
 }
 
 impl SimpleInventory {
@@ -229,6 +255,8 @@ impl SimpleInventory {
             own_missing,
             bound: Mutex::new(None),
             manual_selection: Mutex::new(None),
+            scan_batch:Mutex::new(None),
+            scan_sequence:AtomicU64::new(1),
         }
     }
 
@@ -285,9 +313,10 @@ impl SimpleInventory {
             {
                 req.method.as_str()
             }
-            "scope.simple_import" if explicit && selected_volume(&req.params).is_some() => {
-                req.method.as_str()
-            }
+            "scope.simple_import" if explicit && scan_import_params(&req.params).is_some() => req.method.as_str(),
+            // Older callers without a new batch token cannot start a scan.
+            "scope.simple_import" if explicit && selected_volume(&req.params).is_some() => return batch_stale(req.id),
+            "scope.simple_stop" | "scope.simple_finish" if explicit && scan_control_params(&req.params).is_some()=>req.method.as_str(),
             "scope.simple_open_location" if explicit && candidate_id(&req.params).is_some() => req.method.as_str(),
             "scope.simple_change_category" if explicit && category_change(&req.params).is_some() => req.method.as_str(),
             "scope.simple_set_ignored" if explicit && visibility_change(&req.params).is_some() => req.method.as_str(),
@@ -297,6 +326,8 @@ impl SimpleInventory {
             "scope.simple_status"
             | "scope.simple_begin"
             | "scope.simple_import"
+            | "scope.simple_stop"
+            | "scope.simple_finish"
             | "scope.simple_list"
             | "scope.simple_open_location"
             | "scope.simple_change_category"
@@ -309,6 +340,16 @@ impl SimpleInventory {
             }
             _ => return fault(req.id, -32601, "ERR_VALIDATION", "未知简易盘点方法。"),
         };
+        // Stop does not acquire the long-lived catalogue/session scan locks.
+        // A stale ID can neither cancel nor reset a later batch.
+        if method=="scope.simple_stop"{
+            let id=scan_control_params(&req.params).expect("validated");
+            let batch=match self.scan_batch.lock(){Ok(batch)=>batch,Err(_)=>return fault(req.id,-32603,"ERR_INTERNAL","盘点批次状态不可用。")};
+            let Some(active)=batch.as_ref().filter(|b|b.id==id)else{return batch_stale(req.id)};
+            let committing=active.stop.request_stop();
+            eprintln!("ordinary_scan_stop_requested batch={} entries_at_request={:?} commit_in_progress={committing}",active.id,active.stop.stop_entries());
+            return json!({"jsonrpc":"2.0","id":req.id,"result":{"stop_requested":true,"commit_in_progress":committing}});
+        }
         let mut bound = match self.bound.try_lock() {
             Ok(x) => x,
             Err(TryLockError::WouldBlock) => {
@@ -318,6 +359,18 @@ impl SimpleInventory {
                 return fault(req.id, -32603, "ERR_INTERNAL", "盘点状态不可用，请重开。")
             }
         };
+        if method=="scope.simple_finish"{
+            let id=scan_control_params(&req.params).expect("validated");
+            let Ok(mut slot)=self.scan_batch.lock()else{return fault(req.id,-32603,"ERR_INTERNAL","盘点批次状态不可用。")};
+            if !slot.as_ref().is_some_and(|b|b.id==id){return batch_stale(req.id);}
+            if let Some(active)=slot.as_ref(){eprintln!("ordinary_scan_finished batch={} stop_requested={} entries_at_request={:?} entries_final={}",active.id,active.stop.is_requested(),active.stop.stop_entries(),active.stop.enumerated());}
+            *slot=None;
+            return json!({"jsonrpc":"2.0","id":req.id,"result":{"finished":true}});
+        }
+        if method=="scope.simple_begin"{
+            let Ok(slot)=self.scan_batch.lock()else{return fault(req.id,-32603,"ERR_INTERNAL","盘点批次状态不可用。")};
+            if slot.is_some(){return fault(req.id,-32000,"ERR_BUSY","请先等待当前盘点结束。");}
+        }
         if method == "scope.simple_status" {
             // Status never scans or initializes. A nonempty directory with no
             // catalogue must not be mistaken for a safe first-run location.
@@ -388,21 +441,35 @@ impl SimpleInventory {
                 Err(e)=>fault(req.id,rpc_code(e.code),e.code,&e.message),
             }
         }
-        let shared_method = match method {
-            "scope.simple_begin" => "scope.begin_classified_volumes",
-            "scope.simple_import" => "scope.import_volume_provisional",
-            "scope.simple_list" => "scope.provisional_list",
-            _ => unreachable!(),
+        let catalog=bound.as_ref().expect("bound above");
+        let mut result=if method=="scope.simple_import"{
+            let (letter,volume,scan)=scan_import_params(&req.params).expect("validated");
+            let active=match self.scan_batch.lock(){
+                Ok(slot)=>slot.as_ref().filter(|batch|batch.id==scan).cloned(),
+                Err(_)=>return fault(req.id,-32603,"ERR_INTERNAL","盘点批次状态不可用。")
+            };
+            let Some(active)=active else{return batch_stale(req.id)};
+            if active.stop.is_requested(){return fault(req.id,rpc_code("ERR_SCAN_CANCELED"),"ERR_SCAN_CANCELED","本次盘点已停止；未完成的盘未提交。");}
+            match catalog.import_normal_stoppable(letter,volume,&active.stop){
+                Ok(value)=>json!({"jsonrpc":"2.0","id":req.id,"result":value}),
+                Err(e)=>{if e.code=="ERR_SCAN_CANCELED"{eprintln!("ordinary_scan_canceled batch={} drive={} entries_at_request={:?} entries_final={}",active.id,letter,active.stop.stop_entries(),active.stop.enumerated());} fault(req.id.clone(),rpc_code(e.code),e.code,&e.message)},
+            }
+        }else{
+            let shared_method=match method{
+                "scope.simple_begin"=>"scope.begin_classified_volumes",
+                "scope.simple_list"=>"scope.provisional_list",
+                _=>unreachable!()
+            };
+            catalog.dispatch(json!({"jsonrpc":"2.0","id":req.id,"method":shared_method,"params":req.params}))
         };
-        let mut result = bound.as_ref().expect("bound above").dispatch(json!({
-            "jsonrpc":"2.0","id":req.id,"method":shared_method,"params":req.params
-        }));
-        if method == "scope.simple_begin" && result.get("result").is_some() {
-            // The ordinary result can name previously saved drive letters that
-            // are not in today's enumeration. A failed history read is unknown,
-            // not a claim that there were no old roots.
-            result["result"]["historical_roots"] = bound.as_ref().expect("bound above")
-                .normal_historical_drive_roots().unwrap_or(Value::Null);
+        if method=="scope.simple_begin"&&result.get("result").is_some(){
+            result["result"]["historical_roots"]=catalog.normal_historical_drive_roots().unwrap_or(Value::Null);
+            let id=match self.scan_sequence.fetch_update(Ordering::AcqRel,Ordering::Acquire,|x|x.checked_add(1)){
+                Ok(id)=>format!("{id:016x}"),Err(_)=>return fault(req.id,-32603,"ERR_INTERNAL","盘点批次序号不可用。")
+            };
+            let Ok(mut slot)=self.scan_batch.lock()else{return fault(req.id,-32603,"ERR_INTERNAL","盘点批次状态不可用。")};
+            *slot=Some(ScanBatch{id:id.clone(),stop:Arc::new(ScanCancellation::default())});
+            result["result"]["scan_id"]=json!(id);
         }
         if method == "scope.simple_import" && result.get("result").is_some() {
             // The full internally trusted report was already saved, with all
@@ -490,6 +557,30 @@ fn simple_gap_reasons_are_native_counts_only_not_planned_boundaries(){
     assert_eq!(gap_reasons(&report),json!({"permission_denied":1,"offline_or_nonlocal":1,"missing":1,"identity_or_changed":1,"other":1}));
     assert_eq!(gap_reasons(&json!({"inventory":{"gaps":2},"coverage":[]})),Value::Null);
     assert_eq!(gap_reasons(&json!({"inventory":{"gaps":0},"coverage":[{"status":"planned_boundary","reason":"configured_depth"}]})),json!({}));
+}
+
+#[cfg(test)]
+#[test]
+fn ordinary_stop_bypasses_scan_lock_is_idempotent_and_cannot_cancel_newer_batch(){
+    let t=tempfile::tempdir().unwrap();let host=SimpleInventory::new(t.path().join("unused"),false);
+    let old=ScanBatch{id:"0000000000000001".into(),stop:Arc::new(ScanCancellation::default())};
+    let next=ScanBatch{id:"0000000000000002".into(),stop:Arc::new(ScanCancellation::default())};
+    *host.scan_batch.lock().unwrap()=Some(old.clone());
+    let bound=host.bound.lock().unwrap();
+    let call=|method:&str,params:Value|host.dispatch(json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}));
+    assert_eq!(call("scope.simple_stop",json!({"scan_id":old.id}))["result"]["stop_requested"],true);
+    assert!(old.stop.is_requested());
+    assert_eq!(call("scope.simple_stop",json!({"scan_id":old.id}))["result"]["stop_requested"],true);
+    assert_eq!(call("scope.simple_finish",json!({"scan_id":old.id}))["error"]["data"]["internal_code"],"ERR_BUSY");
+    drop(bound);
+    assert_eq!(call("scope.simple_finish",json!({"scan_id":old.id}))["result"]["finished"],true);
+    *host.scan_batch.lock().unwrap()=Some(next.clone());
+    assert_eq!(call("scope.simple_stop",json!({"scan_id":old.id}))["error"]["data"]["internal_code"],"ERR_STALE_REVISION");
+    assert_eq!(call("scope.simple_stop",json!({"scan_id":next.id,"path":"C:\\"}))["error"]["code"],-32602);
+    assert!(!next.stop.is_requested());
+    assert!(!host.data.exists());
+    assert!(scan_import_params(&json!({"letter":"C","volume_id":"win-12345678","scan_id":next.id})).is_some());
+    assert!(scan_import_params(&json!({"letter":"C","volume_id":"win-12345678","scan_id":next.id,"path":"C:\\"})).is_none());
 }
 
 #[cfg(test)]

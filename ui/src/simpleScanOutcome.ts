@@ -76,17 +76,23 @@ export function unconfirmedDescription(kind:string):string{
  }
 }
 
-export type OutcomeRow={path:string;state:string;saved:boolean;gaps:number|null};
-export function scanOutcome(plan:ScanPlan,rows:OutcomeRow[],inserted:number,revisited:number):string{
- const saved=rows.filter(r=>r.saved),partial=saved.filter(r=>r.gaps!==0),unconfirmed=rows.filter(r=>!r.saved);
+export type OutcomeRow={path:string;state:string;saved:boolean;gaps:number|null;canceled?:boolean;dispatched?:boolean};
+export function scanOutcome(plan:ScanPlan,rows:OutcomeRow[],inserted:number,revisited:number,stopped=false,stopConfirmed=true):string{
+ const saved=rows.filter(r=>r.saved),partial=saved.filter(r=>r.gaps!==0),canceled=rows.filter(r=>r.canceled===true);
+ const unconfirmed=rows.filter(r=>!r.saved&&!r.canceled&&r.dispatched!==false);
  const missing=plan.targets.filter(t=>!rows.some(r=>r.path===t.path));
- const skipped=[...plan.skipped,...missing.map(t=>({path:t.path,reason:"本次没有收到该盘结果"}))];
+ const notStarted=[...rows.filter(r=>r.dispatched===false).map(r=>({path:r.path,reason:r.state})),...missing.map(t=>({path:t.path,reason:stopped?"停止后未开始":"本次未派发"}))];
+ const interrupted=stopped&&(canceled.length>0||notStarted.length>0||unconfirmed.length>0);
+ const title=interrupted?"盘点已停止":stopped?"盘点结束（停止请求到达时本轮已完成）":"盘点结束";
  const summary=plan.targets.length
-  ?`盘点结束：本次计划 ${plan.targets.length} 盘；已确认保存 ${saved.length}/${plan.targets.length} 盘${saved.length?"（"+saved.map(r=>r.path).join("、")+"）":""}。`
+  ?`${title}：本次计划 ${plan.targets.length} 盘；已确认保存 ${saved.length}/${plan.targets.length} 盘${saved.length?"（"+saved.map(r=>r.path).join("、")+"）":""}。`
   :"本次没有可盘点的固定盘，未开始读取。";
  const partialText=partial.length?`有读取缺口 ${partial.length} 盘，已保存实际读到的部分：${partial.map(r=>r.path+" "+r.state).join("；")}。`:saved.length?"有读取缺口 0 盘（仅统计已确认保存的本次浅查范围）。":"本次无已确认保存的盘，读取缺口情况未确认。";
+ const canceledText=canceled.length?`已取消 ${canceled.length} 盘：${canceled.map(r=>r.path+" "+r.state).join("；")}。`:"";
  const unconfirmedText=unconfirmed.length?`未确认保存 ${unconfirmed.length} 盘：${unconfirmed.map(r=>r.path+" "+r.state).join("；")}。`:"未确认保存 0 盘。";
- const skippedText=skipped.length?`未参加 ${skipped.length} 盘：${skipped.map(r=>r.path+" "+r.reason).join("；")}。`:"未参加 0 盘。";
+ const notStartedText=notStarted.length?`未开始 ${notStarted.length} 盘：${notStarted.map(r=>r.path+" "+r.reason).join("；")}。`:"";
+ const skippedText=plan.skipped.length?`未参加 ${plan.skipped.length} 盘：${plan.skipped.map(r=>r.path+" "+r.reason).join("；")}。`:"未参加 0 盘。";
  const historyText=(plan.historyNotes.length?plan.historyNotes.join("；")+"。":"")+(plan.historyUnknown?"旧盘符清单未能核对。":"");
- return summary+partialText+unconfirmedText+skippedText+historyText+`新增 ${inserted} 组，更新观察 ${revisited} 组；只统计确认保存的结果。按前三层及预设边界浅查，非整盘完整读取。未读取、未参加或未确认的旧记录仍保留，不代表删除。`;
+ const stopText=stopped?(stopConfirmed?"本轮不再启动其他盘。":"停止请求未收到核心确认；已等待当前调用结束，不再启动其他盘。"):"";
+ return summary+partialText+canceledText+unconfirmedText+notStartedText+skippedText+historyText+stopText+`新增 ${inserted} 组，更新观察 ${revisited} 组；只统计确认保存的结果。按前三层及预设边界浅查，非整盘完整读取。未读取、未参加或未确认的旧记录仍保留，不代表删除。`;
 }

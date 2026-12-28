@@ -4,6 +4,11 @@ use crate::{err, volume_preview::preview_with, shallow_project_preview::TrustedS
 use pandian_m1_scopes::{self as scopes, Directory, DriveKind, Platform, Windows};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+pub use pandian_scanner::shallow_inventory::ScanCancellation;
+
+pub(crate) fn scan_canceled()->CoreError{err("ERR_SCAN_CANCELED","本次盘点已停止；未完成的盘未提交。")}
+pub(crate) fn scan_requested(stop:Option<&ScanCancellation>)->bool{stop.is_some_and(ScanCancellation::is_requested)}
+pub(crate) fn check_scan(stop:Option<&ScanCancellation>)->Result<(),CoreError>{if scan_requested(stop){Err(scan_canceled())}else{Ok(())}}
 
 #[derive(Default)]
 pub struct VolumeProjectSession {
@@ -112,13 +117,22 @@ impl VolumeProjectSession {
     /// same physical volume lease and precedes the existing final identity
     /// check and catalogue transaction.
     pub fn import_projects_classified(&mut self, letter:char, volume_id:&str, catalog:&QualificationCatalog)->Result<Value,CoreError>{
+        self.import_projects_classified_inner(letter,volume_id,catalog,None)
+    }
+    pub fn import_projects_classified_stoppable(&mut self,letter:char,volume_id:&str,catalog:&QualificationCatalog,stop:&ScanCancellation)->Result<Value,CoreError>{
+        self.import_projects_classified_inner(letter,volume_id,catalog,Some(stop))
+    }
+    fn import_projects_classified_inner(&mut self, letter:char, volume_id:&str, catalog:&QualificationCatalog, stop:Option<&ScanCancellation>)->Result<Value,CoreError>{
+        check_scan(stop)?;
         catalog.ensure_current()?;
+        check_scan(stop)?;
         let installations = self.installations.take().ok_or_else(changed)?;
         let scanned = self.verified_with(&Windows, letter, volume_id,
-            |root| scan_native_with(root, Some(&installations)), TrustedShallowReport::as_json);
+            |root| scan_native_with(root, Some(&installations),stop), TrustedShallowReport::as_json);
         self.installations = Some(installations);
         let report = scanned?;
-        let saved=catalog.save(&report)?;
+        check_scan(stop)?;
+        let saved=match stop{Some(stop)=>catalog.save_stoppable(&report, stop)?,None=>catalog.save(&report)?};
         Ok(json!({"report":report.into_json(),"saved":saved}))
     }
 
@@ -159,6 +173,7 @@ impl VolumeProjectSession {
             return Err(changed());
         }
         let report = scan(&selected);
+        if report.as_ref().is_err_and(|err|err.code=="ERR_SCAN_CANCELED"){return report;}
         if fixed_root(platform, letter).as_ref() != Some(&selected) {
             self.offered.remove(&letter);
             return Err(changed());
@@ -178,11 +193,12 @@ impl VolumeProjectSession {
 
 #[cfg(windows)]
 fn scan_native(root: &Directory) -> Result<TrustedShallowReport, CoreError> {
-    scan_native_with(root, None)
+    scan_native_with(root, None,None)
 }
 
 #[cfg(windows)]
-fn scan_native_with(root: &Directory, installations: Option<&lpm_os_win::InstallationSnapshot>) -> Result<TrustedShallowReport, CoreError> {
+fn scan_native_with(root: &Directory, installations: Option<&lpm_os_win::InstallationSnapshot>,stop:Option<&ScanCancellation>) -> Result<TrustedShallowReport, CoreError> {
+    check_scan(stop)?;
     // Hold the existing physical GUID lease while the guarded R4 entry
     // establishes its root, then recheck the letter/identity after the walk.
     // The scanner's existing Windows path-based enumeration is not atomic
@@ -201,12 +217,14 @@ fn scan_native_with(root: &Directory, installations: Option<&lpm_os_win::Install
     let Some(installations) = installations else {
         return crate::shallow_project_preview::observe_expected_root(path, &observed_identity(root), &instance);
     };
-    let pinned = crate::automatic_installed_classification::pin(installations, root, |location| {
+    check_scan(stop)?;
+    let pinned = crate::automatic_installed_classification::pin_stoppable(installations, root, stop, |location| {
         let lease = scopes::lease(location).ok()?;
         Some((lease.directories.clone(), lease))
     });
+    check_scan(stop)?;
     let mut witnessed = BTreeMap::<String, Value>::new();
-    let mut report = crate::shallow_project_preview::observe_expected_root_with_archives(
+    let mut report = crate::shallow_project_preview::observe_expected_root_with_archives_stoppable(
         path, &observed_identity(root), &instance, &mut |relative, identity| {
             if pinned.wants(relative) {
                 if let Some(prior) = witnessed.get_mut(relative) {
@@ -215,16 +233,20 @@ fn scan_native_with(root: &Directory, installations: Option<&lpm_os_win::Install
                     witnessed.insert(relative.into(), identity.clone());
                 }
             }
-        },
+        },stop,
     )?;
-    report.classify_python_projects(path, Some(&instance));
-    report.classify_rust_projects(path,&instance);
-    let mut installed = pinned.classify(report.as_json(), &witnessed, |location| {
+    report.classify_python_stoppable(path, Some(&instance),stop)?;
+    report.classify_rust_stoppable(path,&instance,stop)?;
+    check_scan(stop)?;
+    let mut installed = pinned.classify_stoppable(report.as_json(), &witnessed,stop, |location| {
         scopes::lease(location).ok().map(|lease| lease.directories)
     });
-    crate::automatic_independent_entry::classify(path,&instance,report.as_json(),&mut installed);
+    check_scan(stop)?;
+    crate::automatic_independent_entry::classify_stoppable(path,&instance,report.as_json(),&mut installed,stop);
+    check_scan(stop)?;
     report.attach_installed_classification(installed);
-    report.classify_node_projects(path,&instance);
+    report.classify_node_stoppable(path,&instance,stop)?;
+    check_scan(stop)?;
     Ok(report)
 }
 
@@ -233,7 +255,8 @@ fn scan_native(_: &Directory) -> Result<TrustedShallowReport, CoreError> {
     Err(err("ERR_IO", "当前平台不支持原生 Windows 固定盘预览。"))
 }
 #[cfg(not(windows))]
-fn scan_native_with(root:&Directory,_:Option<&lpm_os_win::InstallationSnapshot>)->Result<TrustedShallowReport,CoreError>{
+fn scan_native_with(root:&Directory,_:Option<&lpm_os_win::InstallationSnapshot>,stop:Option<&ScanCancellation>)->Result<TrustedShallowReport,CoreError>{
+    check_scan(stop)?;
     scan_native(root)
 }
 

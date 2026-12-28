@@ -64,6 +64,15 @@ impl QualificationProjects {
             .normal_historical_drive_roots()
     }
 
+    /// Ordinary import with a batch-owned stop token. Qualification and CLI
+    /// callers retain the existing independent, non-stoppable preview contract.
+    pub(super) fn import_normal_stoppable(&self,letter:char,volume_id:&str,stop:&lpm_core::volume_project_preview::ScanCancellation)->Result<Value,lpm_core::CoreError>{
+        let catalog=self.catalog.as_ref().filter(|_|self.classify_projects)
+            .ok_or_else(||lpm_core::CoreError{code:"ERR_AUTH_DENIED",message:"请先打开普通项目库。".into()})?;
+        let mut session=self.session.try_lock().map_err(|_|lpm_core::CoreError{code:"ERR_BUSY",message:"已有盘点正在进行，请稍候。".into()})?;
+        session.import_projects_classified_stoppable(letter,volume_id,catalog,stop)
+    }
+
     pub fn dispatch(&self, raw: Value) -> Value {
         let id = raw
             .get("id")

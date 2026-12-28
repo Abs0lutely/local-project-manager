@@ -28,12 +28,20 @@ fn candidate<'a>(software:&'a Value,path:&str,product:&str)->Option<(&'a str,u64
 }
 pub(crate) fn classify_with(
     root:&Path,instance:&str,report:&Value,installed:&mut Value,
+    registry:impl FnMut(&Path,&str,&Value)->Option<Value>,
+){
+    classify_with_stop(root,instance,report,installed,None,registry)
+}
+pub(crate) fn classify_with_stop(
+    root:&Path,instance:&str,report:&Value,installed:&mut Value,
+    stop:Option<&crate::volume_project_preview::ScanCancellation>,
     mut registry:impl FnMut(&Path,&str,&Value)->Option<Value>,
 ){
     let root_id=&report["inventory"]["root_identity"];
     if installed["registry_complete"]!=true{return;}
     let Some(rows)=installed["groups"].as_array_mut()else{return};
     for row in rows{
+        if crate::volume_project_preview::scan_requested(stop){break;}
         if row["category"]!="installed"||row["reason"]!=crate::provisional_library::INSTALLED_VERIFIED||
            crate::provisional_library::known_installed_component(&row["proof"]){continue}
         let Some(path)=row["relative_root"].as_str()else{continue};
@@ -55,6 +63,9 @@ pub(crate) fn classify_with(
 }
 pub(crate) fn classify(root:&Path,instance:&str,report:&Value,installed:&mut Value){
     classify_with(root,instance,report,installed,pandian_scanner::shallow_independent_entry::app_paths)
+}
+pub(crate) fn classify_stoppable(root:&Path,instance:&str,report:&Value,installed:&mut Value,stop:Option<&crate::volume_project_preview::ScanCancellation>){
+    classify_with_stop(root,instance,report,installed,stop,pandian_scanner::shallow_independent_entry::app_paths)
 }
 pub(crate) fn valid(v:&Value,installed:&Value,root:&Value)->bool{
     let e=&v["entry"];let d=&e["directory_identity"];let file=&e["file_identity"];

@@ -26,7 +26,8 @@ impl Collector{
    self.members.insert(path.clone(),size);
   }
  }
- pub(crate)fn finish(self,root:&Path,identity:&Value,instance:&str)->Option<Value>{
+ pub(crate)fn finish(self,root:&Path,identity:&Value,instance:&str)->Option<Value>{self.finish_stoppable(root,identity,instance,None)}
+ pub(crate)fn finish_stoppable(self,root:&Path,identity:&Value,instance:&str,stop:Option<&crate::volume_project_preview::ScanCancellation>)->Option<Value>{
   // Restrict even the bounded launcher read to roots with a seen bundled
   // interpreter in a descendant directory. Never probe all batch scripts.
   let roots:BTreeSet<_>=self.members.keys().filter(|p|p.rsplit('/').next().unwrap_or("").eq_ignore_ascii_case("python.exe"))
@@ -36,6 +37,7 @@ impl Collector{
   if roots.is_empty(){return None}
   let mut items=Vec::new();let mut withheld=0usize;let mut seen=BTreeSet::new();
   for base in &roots{
+   if crate::volume_project_preview::scan_requested(stop){return None;}
    let mut launchers=self.launchers.get(base).cloned().unwrap_or_default();launchers.sort();
    let mut members=BTreeMap::new();let mut collision=BTreeSet::new();
    for (p,n) in &self.members{

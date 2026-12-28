@@ -5,7 +5,9 @@ export type JsonObject = {[key:string]:Json};
 type Params = {
  "scope.simple_status":Record<string,never>;
  "scope.simple_begin":Record<string,never>;
- "scope.simple_import":{letter:string;volume_id:string};
+ "scope.simple_import":{letter:string;volume_id:string;scan_id:string};
+ "scope.simple_stop":{scan_id:string};
+ "scope.simple_finish":{scan_id:string};
  "scope.simple_list":Record<string,never>;
  "scope.simple_open_location":{candidate_id:string};
  "scope.simple_change_category":{candidate_id:string;category:string;expected_revision:number};

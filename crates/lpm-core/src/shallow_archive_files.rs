@@ -77,15 +77,25 @@ impl Collector {
     }
 
     pub(crate) fn finish(
+        self,
+        root: &Path,
+        identity: &Value,
+        instance: &str,
+    ) -> (Value, Option<Value>) {
+        self.finish_stoppable(root,identity,instance,None)
+    }
+    pub(crate) fn finish_stoppable(
         mut self,
         root: &Path,
         identity: &Value,
         instance: &str,
+        stop:Option<&crate::volume_project_preview::ScanCancellation>,
     ) -> (Value, Option<Value>) {
         self.files.sort_unstable();
         let mut groups = BTreeMap::<String, Value>::new();
         let mut conflicted = BTreeSet::new();
         for (relative, size, hint) in self.files {
+            if crate::volume_project_preview::scan_requested(stop){break;}
             let index = slot(hint);
             let observe = match hint {
                 "msi" => pandian_scanner::shallow_zip_format::observe_msi,

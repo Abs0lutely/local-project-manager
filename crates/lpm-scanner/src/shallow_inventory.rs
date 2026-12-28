@@ -5,9 +5,50 @@ use super::{
     pinned::{self, Dir},
 };
 use serde_json::Value;
-use std::{fs, io, path::Path};
+use std::{fs, io, path::Path, sync::atomic::{AtomicU64,Ordering}};
 
 pub const DEFAULT_DEPTH: u8 = 3;
+
+// One ordinary batch, shared by its worker and independently dispatched stop.
+// A stop and start of an already-complete atomic commit are linearized by CAS.
+// In-flight OS calls cannot be forcibly interrupted, but no next entry or
+// subsequent proof is started once the request is observed.
+#[derive(Debug)]
+pub struct ScanCancellation { state: AtomicU64, stop_at:AtomicU64 }
+impl Default for ScanCancellation{fn default()->Self{Self{state:AtomicU64::new(0),stop_at:AtomicU64::new(u64::MAX)}}}
+const STOP:u64=1<<63;
+const COMMIT:u64=1<<62;
+const COUNT:u64=COMMIT-1;
+impl ScanCancellation {
+    /// Returns whether an atomic commit was already permitted at the time of
+    /// the stop request. The caller still waits for the worker's real receipt.
+    pub fn request_stop(&self) -> bool {
+        let prior=self.state.fetch_or(STOP,Ordering::AcqRel);
+        if prior&STOP==0{self.stop_at.store(prior&COUNT,Ordering::Release);}
+        prior&COMMIT!=0
+    }
+    fn record_entry(&self){self.state.fetch_add(1,Ordering::AcqRel);}
+    pub fn enumerated(&self)->u64{self.state.load(Ordering::Acquire)&COUNT}
+    pub fn stop_entries(&self)->Option<u64>{let n=self.stop_at.load(Ordering::Acquire);(n!=u64::MAX).then_some(n)}
+    pub fn is_requested(&self)->bool{self.state.load(Ordering::Acquire)&STOP!=0}
+    pub fn checkpoint(&self)->io::Result<()>{
+        if self.is_requested(){Err(io::Error::new(io::ErrorKind::Interrupted,"ordinary scan canceled"))}else{Ok(())}
+    }
+    pub fn begin_atomic_commit(&self)->io::Result<ScanCommit<'_>>{
+        let old=self.state.load(Ordering::Acquire);
+        // Enumeration happens only on this worker. The count stays stable
+        // during final commit arbitration unless a stop changes the flag.
+        if old&(STOP|COMMIT)!=0{return Err(io::Error::new(io::ErrorKind::Interrupted,"ordinary scan commit not permitted"))}
+        self.state.compare_exchange(old,old|COMMIT,Ordering::AcqRel,Ordering::Acquire)
+            .map(|_|ScanCommit(self))
+            .map_err(|_|io::Error::new(io::ErrorKind::Interrupted,"ordinary scan commit not permitted"))
+    }
+}
+pub struct ScanCommit<'a>(&'a ScanCancellation);
+impl Drop for ScanCommit<'_>{
+    fn drop(&mut self){self.0.state.fetch_and(!COMMIT,Ordering::AcqRel);}
+}
+
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EntryKind {
@@ -87,6 +128,7 @@ type DirectoryWitness<'a> = &'a mut dyn FnMut(&str, &Value);
 
 struct Walk<'a, F> {
     witness: Option<DirectoryWitness<'a>>,
+    stop: Option<&'a ScanCancellation>,
     emit: F,
     summary: InventorySummary,
     volume_instance: String,
@@ -129,7 +171,10 @@ impl<F: FnMut(InventoryEvent)> Walk<'_, F> {
         self.coverage(path, CoverageStatus::PlannedBoundary, reason);
     }
 
-    fn directory(&mut self, base: &Dir, relative: &str, depth: u8) {
+    fn check(&self)->io::Result<()>{self.stop.map_or(Ok(()),ScanCancellation::checkpoint)}
+
+    fn directory(&mut self, base: &Dir, relative: &str, depth: u8) -> io::Result<()> {
+        self.check()?;
         let before = match base.stable_stamp() {
             Ok(stamp) => Some(stamp),
             Err(e) => {
@@ -137,16 +182,21 @@ impl<F: FnMut(InventoryEvent)> Walk<'_, F> {
                 None
             }
         };
-        let listing = match fs::read_dir(base.access()) {
+        self.check()?;
+        let mut listing = match fs::read_dir(base.access()) {
             Ok(listing) => listing,
             Err(e) => {
                 self.gap(relative, io_reason(&e));
-                return;
+                return Ok(());
             }
         };
         let mut direct_complete = before.is_some();
-        for got in listing {
+        loop {
+            self.check()?;
+            let Some(got)=listing.next() else {break};
             self.summary.entries_enumerated += 1;
+            if let Some(stop)=self.stop{stop.record_entry();}
+            self.check()?;
             let entry = match got {
                 Ok(entry) => entry,
                 Err(e) => {
@@ -174,6 +224,7 @@ impl<F: FnMut(InventoryEvent)> Walk<'_, F> {
                     continue;
                 }
             };
+            self.check()?;
             if pinned::is_link(&meta) {
                 self.entry(&path, child_depth, EntryKind::LinkOrReparse, None);
                 self.boundary(&path, CoverageReason::LinkOrReparse);
@@ -191,6 +242,7 @@ impl<F: FnMut(InventoryEvent)> Walk<'_, F> {
                     self.boundary(&path, reason);
                     continue;
                 }
+                self.check()?;
                 let child = match base.child(name) {
                     Ok(child) => child,
                     Err(e) => {
@@ -223,13 +275,15 @@ impl<F: FnMut(InventoryEvent)> Walk<'_, F> {
                     continue;
                 }
                 self.ancestors.push(identity);
-                self.directory(&child, &path, child_depth);
+                let result=self.directory(&child, &path, child_depth);
                 self.ancestors.pop();
+                result?;
             } else {
                 self.entry(&path, child_depth, EntryKind::Other, None);
                 self.boundary(&path, CoverageReason::SpecialEntry);
             }
         }
+        self.check()?;
         if let Some(before) = before {
             match base.stable_stamp() {
                 Ok(after) if after == before => {}
@@ -243,6 +297,7 @@ impl<F: FnMut(InventoryEvent)> Walk<'_, F> {
                 }
             }
         }
+        self.check()?;
         if direct_complete {
             if let Some(witness) = &mut self.witness {
                 if let Some(identity) = self.ancestors.last() { witness(relative, identity); }
@@ -253,6 +308,7 @@ impl<F: FnMut(InventoryEvent)> Walk<'_, F> {
                 CoverageReason::DirectoryEnumerated,
             );
         }
+        self.check()
     }
 }
 
@@ -311,7 +367,7 @@ fn planned_pruning(
 /// sorted or chunk-capped. Only directory depth is bounded, not entry count or
 /// elapsed time. This is the metadata primitive, not a UI scan job.
 pub fn enumerate(root: &Path, emit: impl FnMut(InventoryEvent)) -> io::Result<InventorySummary> {
-    enumerate_inner(root, None, emit, None)
+    enumerate_inner(root, None, emit, None, None)
 }
 
 /// Optional qualification-host guard; checked on the established root before
@@ -327,6 +383,7 @@ pub fn enumerate_expected_root(
         Some((expected_identity, expected_volume_instance)),
         emit,
         None,
+        None,
     )
 }
 
@@ -339,15 +396,30 @@ pub fn enumerate_expected_root_with_witness(
     emit: impl FnMut(InventoryEvent),
     witness: DirectoryWitness<'_>,
 ) -> io::Result<InventorySummary> {
-    enumerate_inner(root, Some((expected_identity, expected_volume_instance)), emit, Some(witness))
+    enumerate_inner(root, Some((expected_identity, expected_volume_instance)), emit, Some(witness), None)
 }
 
-fn enumerate_inner(
+/// Ordinary stop-aware walk. A canceled observation never returns a summary.
+pub fn enumerate_expected_root_stoppable<'a>(
+    root:&Path, expected_identity:&Value, expected_volume_instance:&str,
+    emit:impl FnMut(InventoryEvent), witness:DirectoryWitness<'a>, stop:&'a ScanCancellation,
+)->io::Result<InventorySummary>{
+    enumerate_inner(root,Some((expected_identity,expected_volume_instance)),emit,Some(witness),Some(stop))
+}
+
+#[cfg(test)]
+fn enumerate_stoppable(root:&Path,emit:impl FnMut(InventoryEvent),stop:&ScanCancellation)->io::Result<InventorySummary>{
+    enumerate_inner(root,None,emit,None,Some(stop))
+}
+
+fn enumerate_inner<'a>(
     root: &Path,
     expected: Option<(&Value, &str)>,
     emit: impl FnMut(InventoryEvent),
-    witness: Option<DirectoryWitness<'_>>,
+    witness: Option<DirectoryWitness<'a>>,
+    stop: Option<&'a ScanCancellation>,
 ) -> io::Result<InventorySummary> {
+    if let Some(stop)=stop{stop.checkpoint()?;}
     let pinned_root = Dir::chain(root)?;
     let root_dir = pinned_root
         .last()
@@ -378,6 +450,7 @@ fn enumerate_inner(
     }
     let mut walker = Walk {
         witness,
+        stop,
         emit,
         summary: InventorySummary {
             configured_depth: DEFAULT_DEPTH,
@@ -393,9 +466,55 @@ fn enumerate_inner(
         ancestors: vec![root_identity],
         root_is_volume_root: root.parent().is_none(),
     };
+    walker.check()?;
     walker.entry(".", 0, EntryKind::Directory, None);
-    walker.directory(root_dir, ".", 0);
+    walker.directory(root_dir, ".", 0)?;
+    walker.check()?;
     Ok(walker.summary)
+}
+
+#[cfg(test)]
+mod stop_tests{
+    use super::*;
+    #[test]
+    fn stop_before_and_during_real_wide_enumeration_never_publishes_half_directory(){
+        let t=tempfile::tempdir().unwrap();
+        for i in 0..768{fs::write(t.path().join(format!("item-{i:04}.txt")),b"synthetic").unwrap();}
+        let pre=ScanCancellation::default();pre.request_stop();
+        let mut events=0;
+        assert_eq!(enumerate_stoppable(t.path(), |_|events+=1,&pre).unwrap_err().kind(),io::ErrorKind::Interrupted);
+        assert_eq!(events,0);
+        let stop=ScanCancellation::default();
+        let mut seen=0;let mut after=0;let mut root_completed=false;
+        let e=enumerate_stoppable(t.path(),|event|{
+            if let InventoryEvent::Entry(entry)=event{
+                if entry.relative_path!="."{
+                    if stop.is_requested(){after+=1;}
+                    seen+=1;
+                    if seen==500{assert!(!stop.request_stop());}
+                }
+            }else if let InventoryEvent::Coverage(row)=event{
+                if row.relative_path=="."&&row.status==CoverageStatus::Complete{root_completed=true;}
+            }
+        },&stop).unwrap_err();
+        assert_eq!(e.kind(),io::ErrorKind::Interrupted);assert_eq!(seen,500);
+        assert!(after<=64);assert!(!root_completed);
+        assert_eq!(stop.stop_entries(),Some(500));assert!(stop.enumerated()-stop.stop_entries().unwrap()<=64);
+        // All pinned iterators/handles have unwound; subsequent normal walk
+        // sees all entries and can complete independently.
+        let next=enumerate(t.path(),|_|{}).unwrap();
+        assert_eq!(next.entries_enumerated,768);assert!(next.scope_complete);
+        eprintln!("controlled real wide directory: stop at 500, additional emitted {after}, no half directory, restart {}",next.entries_enumerated);
+    }
+    #[test]
+    fn stop_and_atomic_commit_permission_are_linearized(){
+        let stop=ScanCancellation::default();
+        let permit=stop.begin_atomic_commit().unwrap();
+        assert!(stop.request_stop());assert!(stop.is_requested());
+        drop(permit);assert!(stop.begin_atomic_commit().is_err());
+        let other=ScanCancellation::default();assert!(!other.request_stop());assert!(other.begin_atomic_commit().is_err());
+        let fresh=ScanCancellation::default();drop(fresh.begin_atomic_commit().unwrap());assert!(!fresh.request_stop());
+    }
 }
 
 #[cfg(test)]
