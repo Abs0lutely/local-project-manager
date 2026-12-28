@@ -312,8 +312,10 @@ export function UnclassifiedLibrary({ready,visible,category="unclassified"}:{rea
   return()=>{active=false;};
  },[ready,visible,refresh]);
  const query=(category==="project"?projectSearch:category==="independent"?independentSearch:category==="bundle"?bundleSearch:category==="resource"?resourceSearch:modelSearch).trim().toLowerCase();
+ const pathQuery=query.replaceAll("\\","/");
  const shown=rows.filter(r=>(r.category===category||category==="installed"&&r.category==="independent")&&((category!=="model"&&category!=="resource"&&category!=="bundle"&&category!=="independent"&&category!=="project")||!query||
-    [r.name,r.path,r.modelFormat??"",r.family,r.mainEntry??"",r.installedBasis??"",r.projectLanguage??"",r.projectEntry??"",r.projectBasis??"",...(r.aliasPaths??[])].some(text=>text.toLowerCase().includes(query))));
+    [r.path,...(r.aliasPaths??[])].some(path=>path.toLowerCase().replaceAll("\\","/").includes(pathQuery))||
+    [r.name,r.modelFormat??"",r.family,r.mainEntry??"",r.installedBasis??"",r.projectLanguage??"",r.projectEntry??"",r.projectBasis??""].some(text=>text.toLowerCase().includes(query))));
  const project=category==="project",installed=category==="installed",component=category==="component",archive=category==="archive",model=category==="model",resource=category==="resource",bundle=category==="bundle",independent=category==="independent";
  const label=project?"开发项目（自动）":independent?"独立软件":installed?"已安装软件（自动）":component?"配套组件（自动）":archive?"安装包及归档":model?"AI 模型":resource?"资料与资源":bundle?"整合包":"未分类";
  return <section className="card simple-library" aria-label={label+"项目库"}><header><div><h2>{label}</h2><p>{project?"依据 Python 源码与依赖结构，或 Rust Cargo / Node package.json 清单与本地源码文件元数据自动识别。未执行项目，不代表已确认归属、运行或活跃状态。":independent?"已核安装登记与同根明确主入口（App Paths、可执行文件头）。这是安装登记的子集，不重复计数，未执行软件。":installed?"目录与安装注册位置已核对，含已核主入口的独立软件；同一候选不重复计数，配套组件另列。没有匹配不代表未安装。":component?"依据已核对的安装登记与明确的产品角色规则归入配套组件。未确认它专属于哪个软件，也不代表可独立启动。":archive?"根据普通文件的 ZIP 容器或 Windows MSI 安装数据库结构分类。载荷、可信度和可安装性未验证。":model?"已核对的 GGUF 或 Safetensors 模型文件。权重读取、实际用途和运行验证不在此项范围。":resource?"已核对 Obsidian 配置名称与本次浅查可见的笔记结构。按整个笔记库显示，不读取笔记正文。":bundle?"已核对有限启动引用及本地运行组件、应用和模型资源结构；不代表已经运行或验证权重。":"已保存的候选尚无足够可靠的类别证明，不把名称线索冒充已确认资产。"}</p></div><button type="button" disabled={!ready||loading} onClick={()=>setRefresh(x=>x+1)}>刷新{label}</button></header>
