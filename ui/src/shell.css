@@ -22,3 +22,10 @@ main.app-frame{--ink:#17343b;--tone:#48636a;--line:#d9e5e3;display:grid;grid-tem
 .candidate-detail{overflow-wrap:anywhere}
 .candidate-detail dt{font-weight:600}.candidate-detail dd{margin:0 0 12px}
 @media(max-width:760px){.app-frame .app-rail nav{flex-wrap:wrap}.app-frame .simple-home{padding:15px}.simple-library header{align-items:flex-start}.simple-library table{min-width:460px}}
+
+
+/* Deliberate ordinary-scan exit decision. No other page or dialog is restyled. */
+.ordinary-close-backdrop{position:fixed;inset:0;z-index:1000;display:grid;place-items:center;background:rgba(19,39,43,.38);padding:20px}
+.ordinary-close-dialog{width:min(520px,100%);max-height:90vh;overflow:auto;padding:24px;box-shadow:0 18px 56px rgba(16,36,40,.22)}
+.ordinary-close-dialog h2{margin-top:0}
+.ordinary-close-dialog .actions{justify-content:flex-end;flex-wrap:wrap;margin-top:18px}

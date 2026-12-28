@@ -1,6 +1,8 @@
 import React,{useEffect,useLayoutEffect,useRef,useState} from "react";
 import {rpc,Json,RpcError} from "./rpc";
 import {invoke} from "@tauri-apps/api/core";
+import {listen} from "@tauri-apps/api/event";
+import {createPortal} from "react-dom";
 import {scanPlan,scanOutcome,gapDescription,unconfirmedDescription,type Target,type SkippedDrive} from "./simpleScanOutcome";
 
 const obj=(v:unknown):v is Record<string,unknown>=>v!==null&&typeof v==="object"&&!Array.isArray(v);
@@ -41,6 +43,57 @@ export function SimpleHome({ready,canStart,status,checking,prepare,recheck,onBus
 }){
  const running=useRef(false),stopWanted=useRef(false),finishing=useRef(false),scanId=useRef<string|null>(null),stopSignal=useRef<Promise<boolean>|null>(null);
  const [busy,setBusy]=useState(false),[stopping,setStopping]=useState(false),[ending,setEnding]=useState(false),[progress,setProgress]=useState(""),[results,setResults]=useState<Row[]>([]),[skipped,setSkipped]=useState<SkippedDrive[]>([]);
+ const closeIntent=useRef<"prompt"|"exit"|"closing"|null>(null),lastBatchSafe=useRef(true),unfinishedScan=useRef<string|null>(null);
+ const [closeReady,setCloseReady]=useState(false),[closeListenerFailed,setCloseListenerFailed]=useState(false),[closeDialog,setCloseDialog]=useState<"prompt"|"waiting"|"error"|null>(null),[closeError,setCloseError]=useState("");
+ const closeDialogRef=useRef<HTMLDivElement>(null);
+ function showCloseFailure(text:string){
+  closeIntent.current="prompt";setCloseError(text);setCloseDialog("error");
+ }
+ async function keepWindow(){
+  // Clear the local intent before native releases pending; a new close event
+  // arriving during the acknowledgement must not be hidden by an older reply.
+  closeIntent.current=null;setCloseDialog(null);
+  try{await invoke("ordinary_close_continue");}
+  catch{showCloseFailure("关闭请求状态未能重置，请再次操作。");}
+ }
+ async function closeWhenIdle(){
+  closeIntent.current="closing";
+  if(unfinishedScan.current){
+   try{const v=await rpc("scope.simple_finish",{scan_id:unfinishedScan.current});if(obj(v)&&v.finished===true)unfinishedScan.current=null;}
+   catch(e){if(e instanceof RpcError&&e.kind==="ERR_STALE_REVISION")unfinishedScan.current=null;}
+  }
+  try{await invoke("ordinary_close_window");}
+  catch(e){showCloseFailure(typeof e==="string"?e:message(e));}
+ }
+ async function retrySafeExit(){
+  if(closeIntent.current!=="prompt"||running.current)return;
+  closeIntent.current="closing";setCloseDialog("waiting");
+  try{await invoke("ordinary_close_recover_window");}
+  catch(e){showCloseFailure(typeof e==="string"?e:message(e));}
+ }
+ function onNativeClose(){
+  if(closeIntent.current)return;
+  if(running.current){closeIntent.current="prompt";setCloseDialog("prompt");}
+  else void closeWhenIdle();
+ }
+ useEffect(()=>{
+  let disposed=false;let unlisten:(()=>void)|undefined;
+  void listen("pandian-ordinary-close-requested",()=>{if(!disposed)onNativeClose();}).then(async off=>{
+   if(disposed){off();return;}unlisten=off;
+   await invoke("ordinary_close_ready");
+   if(!disposed)setCloseReady(true);
+  }).catch(()=>{if(!disposed){setCloseReady(false);setCloseListenerFailed(true);}});
+  return()=>{disposed=true;unlisten?.();};
+ },[]);
+ useEffect(()=>{if(closeDialog){const dialog=closeDialogRef.current;(dialog?.querySelector<HTMLElement>("button:not([disabled])")??dialog)?.focus();}},[closeDialog]);
+ async function stopAndExit(){
+  if(closeIntent.current!=="prompt")return;
+  closeIntent.current="exit";
+  if(running.current){setCloseDialog("waiting");requestStop();}
+  else if(lastBatchSafe.current)await closeWhenIdle();
+  else showCloseFailure("本轮已有未确认的保存或收尾结果，窗口未自动退出。请核对项目库后再决定是否退出。");
+ }
+
  function signalStop(id:string):Promise<boolean>{
   if(!stopSignal.current){
    stopSignal.current=rpc("scope.simple_stop",{scan_id:id}).then(value=>{
@@ -57,10 +110,11 @@ export function SimpleHome({ready,canStart,status,checking,prepare,recheck,onBus
   if(scanId.current)void signalStop(scanId.current);
  }
  async function start(){
-  if(!canStart||running.current)return;
+  if(!canStart||!closeReady||running.current||closeIntent.current||unfinishedScan.current)return;
   running.current=true;stopWanted.current=false;finishing.current=false;scanId.current=null;stopSignal.current=null;
   setBusy(true);setStopping(false);setEnding(false);onBusy(true);setResults([]);setSkipped([]);setProgress("正在准备本地项目库…");
   let completed:{summary:string;automatic:number;installed:number}|null=null;
+  let closeSafe=true;lastBatchSafe.current=true;
   try{
    await prepare();
    if(stopWanted.current){setProgress("盘点已停止：还没有开始读取任何盘，原有记录保留。");return;}
@@ -83,6 +137,7 @@ export function SimpleHome({ready,canStart,status,checking,prepare,recheck,onBus
     }catch(e){
      const kind=!target.volume_id?"identity_unknown":e instanceof RpcError?e.kind:"";
      const canceled=dispatched&&kind==="ERR_SCAN_CANCELED";
+     if(dispatched&&!canceled)closeSafe=false;
      row={path:target.path,state:canceled?"本盘已取消，未提交本盘新观察":!dispatched?"卷身份无法核对，未开始读取":unconfirmedDescription(kind)+"，未收到保存成功确认，请稍后重试。",saved:false,canceled,dispatched,added:0,revisited:0,automatic:0,installed:0,independent:0,archive:0,archiveUnverified:0,model:0,modelUnverified:0,resource:0,resourceUnverified:0,bundle:0,bundleUnverified:0,registryPartial:false,positionLimited:false,gaps:null};
      // The core can report cancellation independently; don't dispatch a later
      // disk once cancellation is confirmed by the worker.
@@ -92,6 +147,7 @@ export function SimpleHome({ready,canStart,status,checking,prepare,recheck,onBus
    }
    finishing.current=true;setEnding(true);
    const stopConfirmed=stopWanted.current?await signalStop(id):true;
+   if(!stopConfirmed)closeSafe=false;
    const saved=done.filter(r=>r.saved).length;
    const registryPartial=done.some(r=>r.saved&&r.registryPartial),positionLimited=done.some(r=>r.saved&&r.positionLimited);
    const coverageNote=saved?((registryPartial?" 部分安装登记无法读取；已核实的条目仍已保存。":"")+(positionLimited?" 部分安装位置未能核对。":"")+" 安装登记只匹配本次范围；没有匹配不代表未安装。"):"";
@@ -100,35 +156,60 @@ export function SimpleHome({ready,canStart,status,checking,prepare,recheck,onBus
    const summary=scanOutcome(plan,done,inserted,revisited,stopWanted.current,stopConfirmed)+classTotals+coverageNote;
    setProgress(summary);
    if(saved)completed={summary,automatic,installed};
-  }catch(e){setProgress(message(e));}
+  }catch(e){closeSafe=false;setProgress(message(e));}
   finally{
    finishing.current=true;setEnding(true);
    let finishOk=true;
    if(scanId.current){
     const id=scanId.current;
-    if(stopWanted.current)await signalStop(id);
+    if(stopWanted.current&&!await signalStop(id))closeSafe=false;
     try{
      const result=await rpc("scope.simple_finish",{scan_id:id});
      if(!obj(result)||result.finished!==true)throw malformed();
-    }catch{finishOk=false;setProgress(previous=>previous+" 本轮调用已结束，但批次收尾未确认，请重开应用。");}
+     unfinishedScan.current=null;
+    }catch{finishOk=false;closeSafe=false;unfinishedScan.current=id;setProgress(previous=>previous+" 本轮调用已结束，但批次收尾未确认，请核对后再退出。");}
    }
    scanId.current=null;stopSignal.current=null;running.current=false;stopWanted.current=false;finishing.current=false;
+   lastBatchSafe.current=closeSafe&&finishOk;
    setBusy(false);setStopping(false);setEnding(false);onBusy(false);
-   if(finishOk&&completed)onComplete(completed.summary,completed.automatic,completed.installed);
+   if(closeIntent.current==="exit"){
+    if(lastBatchSafe.current)await closeWhenIdle();
+    else showCloseFailure("停止、保存或批次收尾尚未确认。已等待当前调用结束，窗口没有自动退出；原有记录请在项目库核对后再关闭。");
+   }else if(finishOk&&completed)onComplete(completed.summary,completed.automatic,completed.installed);
   }
  }
- return <section className="card simple-home" aria-labelledby="simple-home-heading">
+ return <><section className="card simple-home" aria-labelledby="simple-home-heading">
   <h2 id="simple-home-heading">盘点我的软件与项目</h2>
   <p>一键盘点所有可用固定盘，先浅查前三层目录名称，再有限核对项目依赖和源码结构。候选自动保存到项目库；符合证据要求的开发项目、已安装软件、已核主入口独立软件、已识别的配套组件、安装包及归档、AI 模型、整合包和资料集合自动分类，其余列入「未分类」，不会执行、移动或删除文件。</p>
   {!ready&&<p role="status">{status}</p>}
-  <div className="actions"><button type="button" className="primary simple-start" disabled={busy||!canStart} onClick={()=>void start()}>{busy?"正在盘点…":"开始盘点"}</button>
+  {!closeReady&&<p role="status">{closeListenerFailed?"窗口关闭保护未能启用，请重新打开盘点。":"正在准备窗口关闭保护；未就绪时不会开始盘点。"}</p>}
+  <div className="actions"><button type="button" className="primary simple-start" disabled={busy||!canStart||!closeReady||closeDialog!==null||!!unfinishedScan.current} onClick={()=>void start()}>{busy?"正在盘点…":"开始盘点"}</button>
    {busy&&<button type="button" disabled={stopping||ending} onClick={requestStop}>{stopping?"正在停止…":"停止盘点"}</button>}
    {ready&&<button disabled={busy} onClick={openLibrary}>打开项目库</button>}
    {!canStart&&!busy&&<button disabled={checking} onClick={recheck}>重新核对</button>}</div>
   {progress&&<p role="status" aria-live="polite">{progress}</p>}
   {!!skipped.length&&<ul className="simple-results" aria-label="本次未参加的盘符">{skipped.map(r=><li key={r.path}><strong>{r.path}</strong>　未参加：{r.reason}</li>)}</ul>}
   {!!results.length&&<ul className="simple-results">{results.map(r=><li key={r.path}><strong>{r.path}</strong>　{r.state}{r.saved?` · 已保存，新增 ${r.added} 组，更新 ${r.revisited} 组，自动开发项目 ${r.automatic} 组，安装登记匹配 ${r.installed} 组（含配套组件；其中已核独立软件 ${r.independent} 组），归档 ${r.archive} 个（待核或身份未确认 ${r.archiveUnverified} 个），AI 模型 ${r.model} 个（待核或身份未确认 ${r.modelUnverified} 个），资料集合 ${r.resource} 组（待核或身份未确认 ${r.resourceUnverified} 组），整合包 ${r.bundle} 组（待核或身份未确认 ${r.bundleUnverified} 组）`:""}</li>)}</ul>}
- </section>;
+ </section>{closeDialog&&createPortal(<div className="ordinary-close-backdrop">
+  <div className="ordinary-close-dialog card" ref={closeDialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="ordinary-close-title"
+   onKeyDown={e=>{
+    if(e.key==="Escape"&&closeDialog==="prompt"){e.preventDefault();void keepWindow();}
+    if(e.key==="Tab"){
+     const buttons=Array.from(closeDialogRef.current?.querySelectorAll<HTMLElement>("button:not([disabled])")??[]);
+     if(!buttons.length){e.preventDefault();return;}const first=buttons[0],last=buttons[buttons.length-1];
+     if(e.shiftKey&&document.activeElement===first){e.preventDefault();last.focus();}
+     else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first.focus();}
+    }
+   }}>
+   <h2 id="ordinary-close-title">{closeDialog==="waiting"?"正在停止并退出":closeDialog==="error"?"窗口未退出":!busy?"本轮盘点已结束，确定要退出吗？":"盘点正在进行，确定要退出吗？"}</h2>
+   {closeDialog==="prompt"&&<>
+    <p>{!busy?"本轮盘点已经结束。可以留在窗口查看结果或退出；如果保存或收尾未确认，会先提示。":stopping?"本轮已经请求停止，不能恢复此次读取。你可以留在窗口等待收尾，或在安全完成后退出。":"继续扫描会保留当前进度；停止扫描并退出会等待读取或已开始的保存结束。已确认保存的盘保留，未完成的盘不会被当成完整结果。"}</p>
+    <div className="actions"><button type="button" className="primary" onClick={()=>void keepWindow()}>{stopping||!busy?"留在窗口":"继续扫描"}</button><button type="button" onClick={()=>void stopAndExit()}>{!busy?"退出":"停止扫描并退出"}</button></div>
+   </>}
+   {closeDialog==="waiting"&&<p role="status">正在等待当前盘点和保存安全结束。不会启动其他盘，也不会隐藏窗口后继续扫描。</p>}
+   {closeDialog==="error"&&<><p role="alert">{closeError}</p><p>如选择再次退出，程序只会在确认没有后台盘点后关闭，不会把未确认的结果当成已保存。</p><div className="actions"><button className="primary" type="button" onClick={()=>void keepWindow()}>留在窗口</button><button type="button" disabled={busy} onClick={()=>void retrySafeExit()}>核实无活动后退出</button></div></>}
+  </div>
+ </div>,document.body)}</>;
 }
 const manualLabels={independent:"独立软件",project:"开发项目",archive:"安装包及归档",model:"AI 模型",resource:"资料与资源",bundle:"整合包",unclassified:"未分类"} as const;
 type ManualCategory=keyof typeof manualLabels;

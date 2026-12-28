@@ -5,6 +5,7 @@ pub mod navigation;
 pub mod volume_preview_host;
 pub mod qualification_projects;
 pub mod simple_inventory;
+pub mod ordinary_close;
 
 use serde::Deserialize;
 use serde_json::{json, Value};

@@ -260,6 +260,25 @@ impl SimpleInventory {
         }
     }
 
+    /// The native window cannot treat an unacknowledged batch as idle, even
+    /// between disk workers. Poisoned state is conservatively still active.
+    pub fn has_active_scan_batch(&self)->bool{
+        self.scan_batch.lock().map_or(true,|slot|slot.is_some())
+    }
+
+    /// Called only by a second, explicitly authorized close recovery after
+    /// the close gate proves no dispatched scan worker is alive. No data write
+    /// or saved-result assertion is made. A stale batch cannot start again.
+    pub fn retire_idle_batch_for_exit(&self)->Result<(),&'static str>{
+        let _bound=self.bound.try_lock().map_err(|_|"本机仍有任务正在结束，窗口没有关闭。")?;
+        let mut slot=self.scan_batch.lock().map_err(|_|"盘点批次状态不可用，窗口未关闭。")?;
+        if let Some(batch)=slot.as_ref(){
+            batch.stop.request_stop();
+            eprintln!("ordinary_close_retired_idle_batch batch={} entries_final={}",batch.id,batch.stop.enumerated());
+        }
+        *slot=None;Ok(())
+    }
+
     // Read-only; permit first-run initialization only for an actually empty
     // ordinary folder or the app-owned prospective catalogue directory.
     fn empty_location(&self) -> Result<bool, &'static str> {
@@ -581,6 +600,20 @@ fn ordinary_stop_bypasses_scan_lock_is_idempotent_and_cannot_cancel_newer_batch(
     assert!(!host.data.exists());
     assert!(scan_import_params(&json!({"letter":"C","volume_id":"win-12345678","scan_id":next.id})).is_some());
     assert!(scan_import_params(&json!({"letter":"C","volume_id":"win-12345678","scan_id":next.id,"path":"C:\\"})).is_none());
+}
+
+#[cfg(test)]
+#[test]
+fn close_recovery_only_retires_quiescent_batch_and_does_not_touch_catalog(){
+    let t=tempfile::tempdir().unwrap();let path=t.path().join("not-a-catalog");
+    let host=SimpleInventory::new(path.clone(),false);
+    let batch=ScanBatch{id:"0000000000000001".into(),stop:Arc::new(ScanCancellation::default())};
+    *host.scan_batch.lock().unwrap()=Some(batch.clone());
+    let held=host.bound.lock().unwrap();
+    assert!(host.retire_idle_batch_for_exit().is_err());assert!(host.has_active_scan_batch());assert!(!batch.stop.is_requested());
+    drop(held);
+    host.retire_idle_batch_for_exit().unwrap();assert!(!host.has_active_scan_batch());assert!(batch.stop.is_requested());
+    assert!(!path.exists());
 }
 
 #[cfg(test)]

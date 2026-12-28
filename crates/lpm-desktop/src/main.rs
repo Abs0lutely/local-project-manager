@@ -18,6 +18,7 @@ struct DesktopLock {
 struct DesktopContext {
     data_dir:PathBuf,own_preview:bool,
     simple_inventory:std::sync::Arc<lpm_desktop::simple_inventory::SimpleInventory>,
+    ordinary_close:std::sync::Arc<lpm_desktop::ordinary_close::OrdinaryClose>,
     navigation:Navigation,
     #[cfg(windows)]
     guard: std::sync::Mutex<Option<DesktopLock>>,
@@ -104,10 +105,20 @@ async fn rpc(context:State<'_,DesktopContext>,request:Value)->Result<Value,Strin
             return Ok(json!({"jsonrpc":"2.0","id":id,"error":{"code":-32014,"message":message,"data":{"internal_code":"ERR_AUTH_DENIED"}}}))
         }
     }
+    // The close gate tracks real worker lifetime even before a scan ID exists
+    // and while a result/commit is in flight.
+    let scan_worker=if matches!(request.get("method").and_then(Value::as_str),Some("scope.simple_begin"|"scope.simple_import"|"scope.simple_stop"|"scope.simple_finish"|"catalog.initialize")){
+        match context.ordinary_close.worker(){
+            Ok(worker)=>Some(worker),
+            Err(message)=>{let id=request.get("id").cloned().unwrap_or(Value::Null);
+                return Ok(json!({"jsonrpc":"2.0","id":id,"error":{"code":-32014,"message":message,"data":{"internal_code":"ERR_AUTH_DENIED"}}}))
+            }
+        }
+    }else{None};
     if lpm_desktop::simple_inventory::is_simple_request(&request) {
         let inventory=context.simple_inventory.clone();
         let id=request.get("id").cloned().unwrap_or(Value::Null);
-        return Ok(match tokio::task::spawn_blocking(move || inventory.dispatch(request)).await {
+        return Ok(match tokio::task::spawn_blocking(move || {let _worker=scan_worker;inventory.dispatch(request)}).await {
             Ok(value)=>value,
             Err(_)=>json!({"jsonrpc":"2.0","id":id,"error":{"code":-32603,"message":"本机核心任务异常终止。","data":{"internal_code":"ERR_INTERNAL"}}}),
         });
@@ -115,11 +126,45 @@ async fn rpc(context:State<'_,DesktopContext>,request:Value)->Result<Value,Strin
     let data_dir=context.data_dir.clone();
     let own_preview=context.own_preview && !cfg!(windows);
     let id=request.get("id").cloned().unwrap_or(Value::Null);
-    Ok(match tokio::task::spawn_blocking(move || lpm_desktop::dispatch_with_preview(&data_dir,request,own_preview)).await {
+    Ok(match tokio::task::spawn_blocking(move || {let _worker=scan_worker;lpm_desktop::dispatch_with_preview(&data_dir,request,own_preview)}).await {
         Ok(value)=>value,
         Err(_)=>json!({"jsonrpc":"2.0","id":id,"error":{"code":-32603,"message":"本机核心任务异常终止。","data":{"internal_code":"ERR_INTERNAL"}}}),
     })
 }
+#[tauri::command]
+fn ordinary_close_ready(context:State<'_,DesktopContext>)->Result<(),String>{
+    context.ordinary_close.listener_ready().map_err(str::to_owned)
+}
+#[tauri::command]
+fn ordinary_close_continue(context:State<'_,DesktopContext>)->Result<(),String>{
+    context.ordinary_close.continue_window().map_err(str::to_owned)?;
+    eprintln!("ordinary_window_close_declined");
+    Ok(())
+}
+#[tauri::command]
+fn ordinary_close_window(window:tauri::Window,context:State<'_,DesktopContext>)->Result<(),String>{
+    if window.label()!="main"{return Err("只能关闭当前盘点主窗口。".into());}
+    context.ordinary_close.approve_exit(||context.simple_inventory.has_active_scan_batch()).map_err(str::to_owned)?;
+    eprintln!("ordinary_window_close_approved no_active_scan=true");
+    if let Err(e)=window.close(){
+        context.ordinary_close.close_failed();
+        return Err(format!("窗口未关闭，请重试：{e}"));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn ordinary_close_recover_window(window:tauri::Window,context:State<'_,DesktopContext>)->Result<(),String>{
+    if window.label()!="main"{return Err("只能关闭当前盘点主窗口。".into());}
+    context.ordinary_close.approve_recovery_exit(||context.simple_inventory.retire_idle_batch_for_exit()).map_err(str::to_owned)?;
+    eprintln!("ordinary_window_close_recovery_approved no_active_scan=true");
+    if let Err(e)=window.close(){
+        context.ordinary_close.close_failed();
+        return Err(format!("窗口未关闭，请重试：{e}"));
+    }
+    Ok(())
+}
+
 #[tauri::command]
 fn navigation_status(context:State<'_,DesktopContext>)->Value {
     context.navigation.status()
@@ -253,6 +298,7 @@ fn main() {
             // may create the M0 store. Startup can forward-upgrade only a recognized native catalog.
             let context=DesktopContext {
                 simple_inventory:std::sync::Arc::new(lpm_desktop::simple_inventory::SimpleInventory::new(data_dir.clone(),own_preview)),
+                ordinary_close:std::sync::Arc::new(lpm_desktop::ordinary_close::OrdinaryClose::default()),
                 data_dir,own_preview,navigation:Navigation::default(),
                 #[cfg(windows)]
                 guard:std::sync::Mutex::new(None),
@@ -319,7 +365,22 @@ fn main() {
             });
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![rpc,navigation_status,choose_scan_root,choose_backup_parent,choose_manual_item])
+        .on_window_event(|window,event|{
+            if window.label()!="main"{return}
+            if let tauri::WindowEvent::CloseRequested{api,..}=event{
+                let context=window.state::<DesktopContext>();
+                match context.ordinary_close.request(||context.simple_inventory.has_active_scan_batch()){
+                    lpm_desktop::ordinary_close::CloseRequest::Allow=>{},
+                    lpm_desktop::ordinary_close::CloseRequest::Notify=>{
+                        api.prevent_close();
+                        eprintln!("ordinary_window_close_prompt");
+                        if window.emit("pandian-ordinary-close-requested",()).is_err(){let _=context.ordinary_close.continue_window();}
+                    },
+                    lpm_desktop::ordinary_close::CloseRequest::Hold=>api.prevent_close(),
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![rpc,navigation_status,choose_scan_root,choose_backup_parent,choose_manual_item,ordinary_close_ready,ordinary_close_continue,ordinary_close_window,ordinary_close_recover_window])
         .run(tauri::generate_context!());
     if let Err(err)=result {
         #[cfg(windows)]
