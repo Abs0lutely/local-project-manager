@@ -14,6 +14,7 @@ Var LifecyclePath
 Var LifecycleParent
 Var LifecycleCommand
 Var LifecycleLink
+!include "owned_data_uninstall.nsh"
 
 ; The preflight rejects even an existing empty product registration/menu.
 ; It never appropriates a previous or third-party install.
@@ -176,6 +177,12 @@ Function RegisterFreshLifecycle
   !insertmacro LifecycleValue "UninstallString" "$LifecycleCommand"
   !insertmacro LifecycleValue "DisplayVersion" "${PANDIAN_VERSION}"
   !insertmacro LifecycleValue "Publisher" "${PANDIAN_PUBLISHER}"
+  StrCmp $CreatedDataPath "" no_created_data
+  !insertmacro LifecycleValue "CreatedDataPath" "$CreatedDataPath"
+  !insertmacro LifecycleValue "CreatedDataSource" "auto-sibling-v1"
+  !insertmacro LifecycleValue "CreatedDataIdentity" "$CreatedDataIdentity"
+  !insertmacro LifecycleValue "CreatedConfigIdentity" "$CreatedConfigIdentity"
+no_created_data:
   ; Write DisplayName last, so incomplete registration isn't an ARP item.
   !insertmacro LifecycleValue "DisplayName" "${PANDIAN_NAME}"
   System::Call 'advapi32::RegCloseKey(p $LifecycleRegHandle)'
@@ -225,7 +232,17 @@ Function un.ValidateLifecycle
   System::Call 'advapi32::RegCloseKey(p r3)'
   IntCmp $0 0 0 invalid invalid
   IntCmp $1 0 0 invalid invalid
-  IntCmp $2 6 0 invalid invalid
+  StrCmp $2 6 check_marker
+  StrCmp $2 10 0 invalid
+  ReadRegStr $0 HKCU "${PANDIAN_REG}" "CreatedDataSource"
+  StrCmp $0 "auto-sibling-v1" 0 invalid
+  ReadRegStr $0 HKCU "${PANDIAN_REG}" "CreatedDataPath"
+  StrCmp $0 "$LifecycleRoot-data\m0-catalog" 0 invalid
+  ReadRegStr $0 HKCU "${PANDIAN_REG}" "CreatedDataIdentity"
+  StrCmp $0 "" invalid
+  ReadRegStr $0 HKCU "${PANDIAN_REG}" "CreatedConfigIdentity"
+  StrCmp $0 "" invalid
+check_marker:
   System::Call 'kernel32::GetFileAttributesW(w "$LifecycleRoot\PANDIAN-NORMAL.marker") i.r0'
   IntCmp $0 -1 invalid
   IntOp $0 $0 & 0x410
@@ -337,6 +354,7 @@ no:
 FunctionEnd
 
 Function un.onInit
+  StrCpy $DataClearWanted "no"
   SetShellVarContext current
   SetRegView 64
   Call un.ValidateLifecycle
@@ -365,6 +383,15 @@ Section "Uninstall"
   Call un.CheckLifecycleLocks
   Pop $0
   StrCmp $0 "yes" 0 uninstall_failed
+  ; A silent invocation or an unchecked choice never opens SQLite.
+  IfSilent retain_data
+  StrCmp $DataClearWanted "yes" 0 retain_data
+  Call un.ClearOwnedData
+  Pop $0
+  StrCmp $0 "yes" retain_data
+  StrCpy $FailureReason "无法完整核实或清除本次台账及绑定，卸载未完成。程序和卸载登记仍保留；不会将未确认清除的记录当作成功，也不会悄悄改用默认空台账。请核对数据位置和占用情况，或重新选择仅卸载程序。"
+  Goto report_failure
+retain_data:
   SetOutPath "$TEMP"
   !insertmacro RemoveInstalledPayload
   !insertmacro PruneInstalledDirectories
@@ -404,9 +431,13 @@ link_done:
   Call un.PruneOwnedDirectory
   Goto complete
 final_remnants:
-  StrCpy $FailureReason "程序文件和卸载登记已移除，但有安装标记或卸载器残留，无法完全清理。此时不能从应用列表重试；请等待占用释放后核对残留。台账、配置、缓存、日志及其他文件均保留。"
+  StrCpy $FailureReason "程序文件和卸载登记已移除，但有安装标记或卸载器残留，无法完全清理。此时不能从应用列表重试；请等待占用释放后核对残留。未选择清除的台账、共享缓存、日志及其他文件均保留。"
   Goto report_failure
 uninstall_failed:
+  StrCmp $DataClearWanted "yes" 0 retained_failure
+  StrCpy $FailureReason "程序卸载未完整完成（可能有程序文件被占用，或登记/快捷方式已变化）。若本轮已确认清除本次台账，它不会恢复；其他数据、共享缓存、日志及未处理文件仍保留。请核对后重试。"
+  Goto report_failure
+retained_failure:
   StrCpy $FailureReason "卸载未完整完成（可能有程序文件被占用，或登记/快捷方式已变化）。已保留原台账、配置、缓存、日志及未处理文件。请关闭占用的程序再重试。"
 report_failure:
   IfSilent fail_exit

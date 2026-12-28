@@ -21,6 +21,7 @@ INSTALLED_MARKER = b"PandianNormalInstalledV1\n"
 SCRIPT = "packaging/setup_normal_fresh.nsi"
 GUARD = "packaging/native_install_guard.nsh"
 LIFECYCLE = "packaging/normal_lifecycle.nsh"
+OWNED_DATA = "packaging/owned_data_uninstall.nsh"
 README = "packaging/README-SETUP.md"
 
 
@@ -116,7 +117,8 @@ def setup(args):
                 "no_user_data_or_cache": True, "manifest_excludes_itself": True,
                 "generated_installed_files": {"Uninstall.exe": "NSIS WriteUninstaller at install time; not embedded payload or a self-hash"},
                 "lifecycle": {"scope": "per-user", "registry_key": r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Abs0lutely.Pandian.Rebuild",
-                              "start_menu": "盘点（Abs0lutely）/盘点.lnk", "uninstall_retains_data": True},
+                              "start_menu": "盘点（Abs0lutely）/盘点.lnk", "uninstall_retains_data": True,
+                              "optional_owned_data_clear": "explicit interactive confirmation; auto-created sibling and exact binding only"},
                 "payload": {name: {"size": len(data), "sha256": p.sha(data)} for name, data in sorted(payload.items())}}
     installed_manifest = p.stable_json(manifest)
     p.add(payload, "MANIFEST-INSTALLED.json", installed_manifest)
@@ -137,7 +139,8 @@ def setup(args):
     # Build exact script and guard from current clean source, using official
     # compiler only; no historical package binaries or auto-run operations.
     p.command([compiler, "/INPUTCHARSET", "UTF8", "/V3", f"/DOUT={exe}", f"/DPAYLOAD={stage}", f"/DDELETE_LIST={delete_list}",
-               f"/DAPP_VERSION={source['workspace_version']}", p.ROOT / SCRIPT], cwd=p.ROOT / "packaging", env=env)
+               f"/DAPP_VERSION={source['workspace_version']}", f"/DAPP_SCHEMA={source['schema']}",
+               f"/DAPP_CLI_SHA={pe[p.CLI]['sha256']}", p.ROOT / SCRIPT], cwd=p.ROOT / "packaging", env=env)
     p.require(p.identity() == source, "source changed during installer compile")
     data = exe.read_bytes()
     off = struct.unpack_from("<I", data, 0x3c)[0]
@@ -152,13 +155,14 @@ def setup(args):
     receipt = {"source": source, "same_build_pe": pe, "portable_manifest_sha256": p.sha(portable_manifest),
                "installed_manifest_sha256": p.sha(installed_manifest),
                "script_sha256": p.sha(p.gitblob(SCRIPT)), "guard_sha256": p.sha(p.gitblob(GUARD)),
-               "lifecycle_script_sha256": p.sha(p.gitblob(LIFECYCLE)), "removal_include_sha256": p.sha(delete_include),
+               "lifecycle_script_sha256": p.sha(p.gitblob(LIFECYCLE)), "owned_data_script_sha256": p.sha(p.gitblob(OWNED_DATA)), "removal_include_sha256": p.sha(delete_include),
                "removal_payload_files": removal_files, "empty_directory_prune_order": removal_dirs,
                "uninstaller_source": "NSIS WriteUninstaller, generated at installation",
                "nsis": nsis_receipt, "setup_stub": "x86 Unicode NSIS on Windows x64; app GUI and CLI AMD64",
                "setup_sha256": p.sha(data), "setup_size": len(data), "setup_filename": name,
                "setup_private_path_scan": hits, "request_execution_level": "user", "fresh_only": True,
-               "uninstaller_or_arp": True, "uninstall_retains_data_config_cache_logs": True, "no_data_relocation_or_runtime_install": True,
+               "uninstaller_or_arp": True, "uninstall_retains_data_config_cache_logs_by_default": True,
+               "optional_owned_data_clear": "confirmed auto-created sibling + exact binding; native current-schema copied snapshot via exact CLI hash", "no_data_relocation_or_runtime_install": True,
                "fresh_data_binding": "different physical drive, fresh-only sibling, atomic no-replace custom configuration"}
     (output / "MANIFEST-INSTALLED.json").write_bytes(installed_manifest)
     (output / "SETUP-RECEIPT.json").write_bytes(p.stable_json(receipt))

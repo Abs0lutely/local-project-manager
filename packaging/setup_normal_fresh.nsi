@@ -1,5 +1,6 @@
 Unicode true
 !include "MUI2.nsh"
+!include "nsDialogs.nsh"
 Name "盘点 · Windows x64 安装预览"
 OutFile "${OUT}"
 InstallDir "$LOCALAPPDATA\Programs\Pandian"
@@ -11,7 +12,8 @@ ShowInstDetails show
 !define MUI_PAGE_CUSTOMFUNCTION_LEAVE ValidatePage
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
-!define MUI_UNCONFIRMPAGE_TEXT_TOP "只卸载本次安装的程序文件和快捷方式。你的台账、配置、缓存、日志以及额外文件都将保留。"
+!define MUI_UNCONFIRMPAGE_TEXT_TOP "默认只卸载本次安装的程序文件和快捷方式，并保留数据。只有上一页明确确认清除本次台账及绑定时才尝试清除；其他文件、缓存和日志仍保留。"
+UninstPage custom un.OwnedDataPage un.OwnedDataLeave
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "SimpChinese"
@@ -314,6 +316,7 @@ Function BindFreshData
   IntCmp $0 0 no
   System::Call 'kernel32::CreateDirectoryW(w "$AutoData", p 0) i.r0'
   IntCmp $0 0 no
+  Call CaptureCreatedDataDirectory
   Push "$LOCALAPPDATA\Pandian"
   Call GuardCanonical
   Pop $0
@@ -373,6 +376,15 @@ json_end:
   IntCmp $5 $3 0 close_no close_no
   System::Call 'kernel32::FlushFileBuffers(p r2) i.r6'
   IntCmp $6 0 close_no
+  ; Record this exact CREATE_NEW file's origin while its handle is open.
+  Push $4
+  Push $2
+  Push $2
+  Push "origin"
+  Call OwnedFingerprint
+  Pop $CreatedConfigOrigin
+  Pop $2
+  Pop $4
   System::Call 'kernel32::CloseHandle(p r2)'
   System::Free $4
 
@@ -398,6 +410,7 @@ json_end:
   System::Call 'kernel32::MoveFileW(w "$TempBinding", w "$LOCALAPPDATA\Pandian\catalog-location.json") i.r0'
   IntCmp $0 0 cleanup_no
   StrCpy $TempBinding ""
+  Call CaptureCreatedData
   Push "yes"
   Return
 close_no:
