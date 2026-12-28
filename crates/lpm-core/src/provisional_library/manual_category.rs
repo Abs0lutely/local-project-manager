@@ -128,7 +128,7 @@ fn latest(tx: &Transaction<'_>, id: &str, key: &str) -> R<Option<String>> {
     Ok(tx
         .query_row(
             "SELECT category FROM provisional_category_decisions
-           WHERE candidate_id=?1 AND object_key=?2 ORDER BY revision DESC LIMIT 1",
+           WHERE candidate_id=?1 AND object_key=?2 AND NOT EXISTS (SELECT 1 FROM provisional_undo_events u WHERE u.target_revision=provisional_category_decisions.revision AND u.target_kind='category' AND u.candidate_id=provisional_category_decisions.candidate_id AND u.object_key=provisional_category_decisions.object_key) ORDER BY revision DESC LIMIT 1",
             params![id, key],
             |row| row.get(0),
         )
@@ -153,8 +153,10 @@ pub(super) fn project(tx: &Transaction<'_>, items: &mut [Value], summaries: &[Va
         } else {
             None
         };
-        if key.is_some() {
+        if let Some(key)=key.as_deref() {
+            let history:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM provisional_category_decisions WHERE candidate_id=?1 AND object_key=?2)",params![id,key],|r|r.get(0))?;
             row["manual_category_available"] = json!(true);
+            if history { row["manual_decision_history"]=json!(true); }
         }
         if let Some(category) = decision {
             row["manual_category"] = json!(category);
@@ -175,7 +177,7 @@ pub(super) fn retain_absorbed_decisions(
     let mut originals = BTreeMap::new();
     for prior in before {
         let Some(id) = prior["provisional_id"].as_str() else { continue };
-        if (prior.get("manual_category").is_none() && prior.get("manual_ignored").is_none())
+        if (prior.get("manual_category").is_none() && prior.get("manual_ignored").is_none() && prior.get("manual_decision_history").is_none())
             || !matches!(prior["source_family"].as_str(), Some("project_names" | "software_names"))
             || items.iter().any(|item| item["provisional_id"] == id)
         { continue }
@@ -203,7 +205,7 @@ pub(super) fn retain_absorbed_decisions(
         // assigned a decision made for a different row.
         if matching.len() != 1 { continue }
         let index = matching[0];
-        if items[index].get("manual_category").is_some() || items[index].get("manual_ignored").is_some() { continue }
+        if items[index].get("manual_category").is_some() || items[index].get("manual_ignored").is_some() || items[index].get("manual_decision_history").is_some() { continue }
         let collection = items[index].clone();
         items[index] = prior.clone();
         // A retained identity must not freeze the old automatic classification.

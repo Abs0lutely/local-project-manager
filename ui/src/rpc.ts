@@ -12,6 +12,8 @@ type Params = {
  "scope.simple_set_ignored":{candidate_id:string;ignored:boolean;expected_revision:number};
  "scope.simple_add_manual":{selection_token:string;display_name:string;category:string;expected_revision:number;confirm:true};
  "scope.simple_cancel_manual_add":{selection_token:string};
+ "scope.simple_undo_preview":Record<string,never>;
+ "scope.simple_undo_recent":{candidate_id:string;target_revision:number;expected_revision:number;confirm:true};
  "product.manual_versions_preview":JsonObject;
  "product.manual_versions_apply":JsonObject;
   "discovery.learning_suggestions":JsonObject;

@@ -8,7 +8,7 @@ use std::collections::{BTreeMap,BTreeSet};
 fn latest(tx: &Transaction<'_>, id: &str, key: &str) -> R<Option<bool>> {
     Ok(tx.query_row(
         "SELECT ignored FROM provisional_visibility_decisions
-         WHERE candidate_id=?1 AND object_key=?2 ORDER BY revision DESC LIMIT 1",
+         WHERE candidate_id=?1 AND object_key=?2 AND NOT EXISTS (SELECT 1 FROM provisional_undo_events u WHERE u.target_revision=provisional_visibility_decisions.revision AND u.target_kind='visibility' AND u.candidate_id=provisional_visibility_decisions.candidate_id AND u.object_key=provisional_visibility_decisions.object_key) ORDER BY revision DESC LIMIT 1",
         params![id,key], |r| r.get(0)).optional()?)
 }
 
@@ -25,7 +25,10 @@ pub(super) fn project(tx: &Transaction<'_>, items: &mut [Value], summaries: &[Va
             originals.insert(report.to_owned(),report_snapshot(tx, report)?);
         }
         if let Some(key)=manual_category::current(row,summaries,&originals[report]) {
-            if let Some(ignored)=latest(tx,id,&key)? {
+            let history:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM provisional_visibility_decisions WHERE candidate_id=?1 AND object_key=?2)",params![id,key],|r|r.get(0))?;
+            let decision=latest(tx,id,&key)?;
+            if history { row["manual_decision_history"]=json!(true); }
+            if let Some(ignored)=decision {
                 row["manual_ignored"]=json!(ignored);
             }
         }

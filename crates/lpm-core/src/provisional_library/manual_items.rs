@@ -12,7 +12,7 @@ fn corrupt()->crate::CoreError{err("ERR_DB_INCOMPATIBLE","人工补录对象记�
 fn valid_name(name:&str)->bool{!name.is_empty()&&name.trim()==name&&name.chars().count()<=120&&!name.chars().any(char::is_control)}
 fn object_key(volume:&str,instance:&str,file_id:&str,is_file:bool)->Value{json!([volume,instance,file_id,is_file])}
 fn manual_id(key:&Value)->String{digest(json!(["manual-item-v1",key]).to_string().as_bytes())}
-fn manual_key(row:&Value)->Option<Value>{
+pub(super) fn manual_key(row:&Value)->Option<Value>{
     let v=row["manual_volume_id"].as_str()?;
     let instance=open_location::saved_instance(row["manual_volume_instance"].as_str()?).ok()?;
     let file=row["manual_file_id"].as_str()?;
@@ -31,7 +31,7 @@ fn candidate_key(tx:&Transaction<'_>,row:&Value,reports:&[Value],cache:&mut BTre
     let file=matches!(row["source_family"].as_str(),Some("archive_files"|"model_files"));
     Ok(Some(object_key(v,instance,file_id,file)))
 }
-fn candidate_path(row:&Value,reports:&[Value])->Option<String>{
+pub(super) fn candidate_path(row:&Value,reports:&[Value])->Option<String>{
     if row["source_family"]=="manual_items"{return manual_path(row)}
     let key=row["last_report_digest"].as_str()?;
     let report=reports.iter().find(|r|r["report_digest"]==key)?;
@@ -63,14 +63,18 @@ fn duplicate(tx:&Transaction<'_>,listing:&Value,key:&Value,path:&str)->R<Option<
     if exact.len()==1{let mut r=exact.remove(0);r["status"]=json!("existing");return Ok(Some(r))}
     if !exact.is_empty(){return Ok(Some(json!({"status":"ambiguous","matches":exact})))}
     if !uncertain.is_empty(){return Ok(Some(json!({"status":"uncertain","matches":uncertain})))}
+    // An undone manual addition remains historical; avoid the UNIQUE error
+    // or silently resurrecting old category/visibility decisions.
+    let withdrawn:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM provisional_manual_items m JOIN provisional_undo_events u ON u.target_revision=m.created_revision AND u.target_kind='manual_add' AND u.candidate_id=m.manual_id AND u.object_key=m.manual_id WHERE m.manual_id=?1)",[manual_id(key)],|r|r.get(0))?;
+    if withdrawn{return Ok(Some(json!({"status":"withdrawn"})))}
     Ok(None)
 }
 fn latest(tx:&Transaction<'_>,id:&str,action:&str)->R<Option<String>>{
-    Ok(tx.query_row("SELECT value FROM provisional_manual_item_decisions WHERE manual_id=?1 AND action=?2 ORDER BY revision DESC LIMIT 1",
+    Ok(tx.query_row("SELECT value FROM provisional_manual_item_decisions WHERE manual_id=?1 AND action=?2 AND NOT EXISTS (SELECT 1 FROM provisional_undo_events u WHERE u.target_revision=provisional_manual_item_decisions.revision AND u.target_kind=CASE ?2 WHEN 'category' THEN 'manual_category' ELSE 'manual_visibility' END AND u.candidate_id=provisional_manual_item_decisions.manual_id AND u.object_key=provisional_manual_item_decisions.manual_id) ORDER BY revision DESC LIMIT 1",
     params![id,action],|r|r.get(0)).optional()?)
 }
 fn stored_rows(tx:&Transaction<'_>)->R<Vec<Value>>{
-    let mut q=tx.prepare("SELECT manual_id,volume_id,volume_instance,file_id,root_path,root_file_id,object_path,is_file,display_name,initial_category,created_revision,created_at FROM provisional_manual_items ORDER BY created_revision")?;
+    let mut q=tx.prepare("SELECT manual_id,volume_id,volume_instance,file_id,root_path,root_file_id,object_path,is_file,display_name,initial_category,created_revision,created_at FROM provisional_manual_items WHERE NOT EXISTS(SELECT 1 FROM provisional_undo_events u WHERE u.target_revision=provisional_manual_items.created_revision AND u.target_kind='manual_add' AND u.candidate_id=provisional_manual_items.manual_id AND u.object_key=provisional_manual_items.manual_id) ORDER BY created_revision")?;
     let mut rs=q.query([])?;let mut rows=Vec::new();
     while let Some(r)=rs.next()?{
         let id:String=r.get(0)?;let volume:String=r.get(1)?;let instance:String=r.get(2)?;let file_id:String=r.get(3)?;

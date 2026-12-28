@@ -515,6 +515,8 @@ function AddMissingItem({ready,onLocate,onAdded}:{ready:boolean;onLocate:(id:str
   if(value.status==="existing"&&digest(value.existing_id)&&typeof value.existing_path==="string"){
    setExisting({id:value.existing_id,path:value.existing_path,ignored:value.existing_ignored===true});
    setNotice(value.existing_ignored===true?"此对象已经在项目库的“已忽略”中，不会重复添加；可查看原记录并恢复。":"此物理对象已经存在，不会重复添加。");
+  }else if(value.status==="withdrawn"){
+   setNotice("此物理对象曾撤销人工补录，历史仍保留。本版暂不支持再次人工补录；若后续自动识别，可直接使用已有候选。");
   }else if(value.status==="ambiguous"||value.status==="uncertain"){
    setNotice("已有同物或同位置的候选，尚不能可靠判断是否相同。请先核对现有记录或更新盘点，不重复添加。");
   }else throw malformed();
@@ -569,6 +571,68 @@ function AddMissingItem({ready,onLocate,onAdded}:{ready:boolean;onLocate:(id:str
   {existing&&<div><p>已有位置：{existing.path}</p><button type="button" disabled={busy} onClick={()=>{setOpen(false);onLocate(existing.id)}}>查看已有条目</button></div>}
   <button type="button" disabled={busy} onClick={()=>void cancel()}>取消添加</button>
  </section>;
+}
+
+
+type UndoPlan={candidateId:string;target:number;revision:number;kind:string;name:string;path:string;before:string|null;after:string;automatic:string|null};
+const undoKinds:Record<string,string>={category:"改类别",visibility:"忽略或恢复",manual_add:"手动添加漏识",manual_category:"改类别",manual_visibility:"忽略或恢复"};
+function undoActionLabel(kind:string,after?:string){
+ if((kind==="visibility"||kind==="manual_visibility")&&after!==undefined)return after==="1"?"忽略":"恢复显示";
+ return undoKinds[kind]??"人工操作";
+}
+function undoValue(kind:string,value:string|null,automatic:string|null){
+ if(kind==="manual_add"&&value===null)return "未人工补录";
+ if(kind==="visibility"||kind==="manual_visibility")return value==="1"?"已忽略":"正常显示";
+ if(value===null)return automatic?"按当前自动类别（"+(isManualCategory(automatic)?manualLabels[automatic]:categoryLabel(automatic as Category))+"）":"按自动识别显示";
+ return isManualCategory(value)?manualLabels[value]:value;
+}
+function UndoRecentAction({ready,onUndone}:{ready:boolean;onUndone:()=>void}){
+ const [plan,setPlan]=useState<UndoPlan|null>(null),[busy,setBusy]=useState(false),[notice,setNotice]=useState(""),[history,setHistory]=useState("");
+ const active=useRef(false);
+ async function preview(){
+  if(active.current)return;active.current=true;setBusy(true);setPlan(null);setNotice("");
+  try{
+   const r=await rpc("scope.simple_undo_preview",{});
+   if(!obj(r)||typeof r.available!=="boolean")throw malformed();
+   const previous=r.last_undo;
+   if(obj(previous)&&typeof previous.kind==="string"&&count(previous.target_revision)&&digest(previous.candidate_id)){
+    const name=typeof previous.name==="string"?previous.name:"条目 "+previous.candidate_id.slice(0,8);
+    setHistory("上次撤销："+undoActionLabel(previous.kind)+" · "+name+"（原操作 #"+previous.target_revision+"）。历史已保留。");
+   }else setHistory("");
+   if(!r.available){setNotice(typeof r.reason==="string"?r.reason:"没有可以撤销的人工操作。");return}
+   if(!digest(r.candidate_id)||!count(r.target_revision)||!count(r.expected_revision)||r.target_revision===0||r.expected_revision<r.target_revision||
+      typeof r.kind!=="string"||!Object.hasOwn(undoKinds,r.kind)||typeof r.name!=="string"||typeof r.path!=="string"||
+      (r.before!==null&&typeof r.before!=="string")||typeof r.after!=="string"||
+      (r.automatic_category!==null&&typeof r.automatic_category!=="string"))throw malformed();
+   setPlan({candidateId:r.candidate_id,target:r.target_revision,revision:r.expected_revision,kind:r.kind,name:r.name,path:r.path,before:r.before,after:r.after,automatic:r.automatic_category});
+  }catch(e){setNotice(message(e))}
+  finally{active.current=false;setBusy(false)}
+ }
+ async function confirm(){
+  if(!plan||active.current)return;active.current=true;setBusy(true);setNotice("");
+  try{
+   const r=await rpc("scope.simple_undo_recent",{candidate_id:plan.candidateId,target_revision:plan.target,expected_revision:plan.revision,confirm:true});
+   if(!obj(r)||r.undone!==true||r.candidate_id!==plan.candidateId||r.target_revision!==plan.target||
+      r.kind!==plan.kind||!count(r.global_revision)||r.global_revision!==plan.revision+1)throw malformed();
+   setHistory("上次撤销："+undoActionLabel(plan.kind,plan.after)+" · "+plan.name+"（原操作 #"+plan.target+"）。历史已保留。");
+   setNotice("已撤销最近操作。仅更新项目库，未删除本机文件。");setPlan(null);onUndone();
+  }catch(e){setNotice(message(e));setPlan(null)}
+  finally{active.current=false;setBusy(false)}
+ }
+ return <section aria-label="撤销人工操作">
+  {!plan?<button type="button" disabled={!ready||busy} onClick={()=>void preview()}>撤销最近操作</button>:
+   <div className="card" aria-label="确认撤销人工操作">
+    <h3>撤销：{undoActionLabel(plan.kind,plan.after)}</h3>
+    <p>对象：{plan.name}</p><p>位置：{plan.path}</p>
+    {plan.kind==="manual_add"?<p>撤销人工补录将该人工条目移出项目库。已有自动识别证据仍保留；文件及原操作记录不删除。</p>:
+     <p>从 {undoValue(plan.kind,plan.after,plan.automatic)} 恢复到 {undoValue(plan.kind,plan.before,plan.automatic)}。</p>}
+    <p>只撤销最近这一条人工操作，确认前会核对当前对象与项目库。</p>
+    <div className="actions"><button type="button" disabled={busy} onClick={()=>void confirm()}>确认撤销</button>
+     <button type="button" disabled={busy} onClick={()=>{setPlan(null);setNotice("已取消撤销，未更改项目库。")}}>取消撤销</button></div>
+   </div>}
+  {history&&<p>{history}</p>}
+  {notice&&<p role="status">{notice}</p>}
+ </section>
 }
 
 export function UnclassifiedLibrary({ready,visible,category="unclassified",onCategoryChange}:{ready:boolean;visible:boolean;category?:Category;onCategoryChange?:(category:Category)=>void}){
@@ -673,6 +737,7 @@ export function UnclassifiedLibrary({ready,visible,category="unclassified",onCat
    <button type="button" disabled={!detail} onClick={returnToList}>后退</button>
    <button type="button" disabled={!!detail||!target||loading} onClick={()=>{if(target)openDetail(target);}}>前进</button>
   </nav>
+  <UndoRecentAction ready={ready&&visible&&!loading} onUndone={()=>{setNavigation(null);setSelectedId(null);setRefresh(x=>x+1)}}/>
   {detail?<section className="card candidate-detail" aria-label="候选详情">
    <h2 ref={detailHeading} tabIndex={-1}>{detail.name}</h2>
    <OpenCandidateLocation key={"location-"+detail.id} candidateId={detail.id}/>

@@ -43,6 +43,14 @@ impl QualificationProjects {
             .set_candidate_ignored(id,ignored,revision)
     }
 
+    pub(super) fn preview_normal_undo(&self)->Result<Value,lpm_core::CoreError>{
+        self.catalog.as_ref().filter(|_|self.classify_projects).ok_or_else(||lpm_core::CoreError{code:"ERR_AUTH_DENIED",message:"请先打开普通项目库。".into()})?.preview_recent_undo()
+    }
+
+    pub(super) fn undo_normal_action(&self,id:&str,target:i64,revision:i64)->Result<Value,lpm_core::CoreError>{
+        self.catalog.as_ref().filter(|_|self.classify_projects).ok_or_else(||lpm_core::CoreError{code:"ERR_AUTH_DENIED",message:"请先打开普通项目库。".into()})?.undo_recent_action(id,target,revision)
+    }
+
     pub(super) fn preview_normal_manual_item(&self,path:&str,file:bool)->Result<Value,lpm_core::CoreError>{
         self.catalog.as_ref().filter(|_|self.classify_projects).ok_or_else(||lpm_core::CoreError{code:"ERR_AUTH_DENIED",message:"请先打开普通项目库。".into()})?.preview_manual_item(path,file)
     }

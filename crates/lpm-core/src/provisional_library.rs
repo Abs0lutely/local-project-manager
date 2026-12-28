@@ -372,6 +372,7 @@ mod open_location;
 mod manual_category;
 mod manual_visibility;
 mod manual_items;
+mod manual_undo;
 
 fn list(data: &Path, p: &Value) -> R<Value> {
     list_with_roles(data, p, false)
@@ -465,7 +466,7 @@ fn list_snapshot(tx: &rusqlite::Transaction<'_>, normal_roles: bool) -> R<Value>
         items.extend(archive_files::list(tx,&file_basis)?);
         manual_category::project(tx, &mut items, &reports)?;
         manual_visibility::project(tx, &mut items, &reports)?;
-        let edited: Vec<Value> = items.iter().filter(|row| row.get("manual_category").is_some() || row.get("manual_ignored").is_some()).cloned().collect();
+        let edited: Vec<Value> = items.iter().filter(|row| row.get("manual_category").is_some() || row.get("manual_ignored").is_some() || row.get("manual_decision_history").is_some()).cloned().collect();
         resource_collections::project(&mut items,resource_collections::list(tx,&resource_basis)?);
         bundle_collections::project(&mut items,bundle_collections::list(tx,&bundle_basis)?);
         manual_category::project(tx, &mut items, &reports)?;

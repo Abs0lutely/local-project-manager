@@ -27,6 +27,8 @@ pub fn is_simple_request(raw: &Value) -> bool {
                 | "scope.simple_set_ignored"
                 | "scope.simple_add_manual"
                 | "scope.simple_cancel_manual_add"
+                | "scope.simple_undo_preview"
+                | "scope.simple_undo_recent"
         )
     )
 }
@@ -58,6 +60,15 @@ fn visibility_change(params:&Value)->Option<(&str,bool,i64)>{
     Some((id,ignored,revision))
 }
 
+fn undo_params(params:&Value)->Option<(&str,i64,i64)>{
+    let p=params.as_object().filter(|p|p.len()==4)?;
+    let id=valid_candidate_id(p.get("candidate_id")?)?;
+    let target=p.get("target_revision")?.as_i64().filter(|r|*r>0)?;
+    let expected=p.get("expected_revision")?.as_i64().filter(|r|*r>=target)?;
+    if p.get("confirm")?.as_bool()!=Some(true){return None}
+    Some((id,target,expected))
+}
+
 fn manual_add_params(params:&Value)->Option<(&str,&str,&str,i64)>{
     let p=params.as_object().filter(|values|values.len()==5)?;
     let token=valid_candidate_id(p.get("selection_token")?)?;
@@ -70,6 +81,22 @@ fn manual_add_params(params:&Value)->Option<(&str,&str,&str,i64)>{
 fn cancel_manual_params(params:&Value)->Option<&str>{
     let p=params.as_object().filter(|v|v.len()==1)?;
     valid_candidate_id(p.get("selection_token")?)
+}
+#[cfg(test)]
+#[test]
+fn undo_rejects_unconfirmed_stale_shape_and_arbitrary_path_before_catalog_access(){
+    let temporary=tempfile::tempdir().unwrap();let missing=temporary.path().join("catalog");
+    let host=SimpleInventory::new(missing.clone(),true);let id="b".repeat(64);
+    for params in [
+        json!({"candidate_id":id,"target_revision":3,"expected_revision":4,"confirm":false}),
+        json!({"candidate_id":id,"target_revision":3,"expected_revision":2,"confirm":true}),
+        json!({"candidate_id":id,"target_revision":0,"expected_revision":4,"confirm":true}),
+        json!({"candidate_id":id,"target_revision":3,"expected_revision":4,"confirm":true,"path":"D:/arbitrary"}),
+        json!({"candidate_id":"bad","target_revision":3,"expected_revision":4,"confirm":true}),
+    ]{let req=json!({"jsonrpc":"2.0","id":1,"method":"scope.simple_undo_recent","params":params});
+       assert!(is_simple_request(&req));assert_eq!(host.dispatch(req)["error"]["code"],-32602);assert!(!missing.exists());}
+    let req=json!({"jsonrpc":"2.0","id":1,"method":"scope.simple_undo_preview","params":{"target_revision":1}});
+    assert_eq!(host.dispatch(req)["error"]["code"],-32602);assert!(!missing.exists());
 }
 #[cfg(test)]
 #[test]
@@ -253,7 +280,7 @@ impl SimpleInventory {
             _ => return fault(id, -32600, "ERR_VALIDATION", "请求不是有效 JSON-RPC 信封。"),
         };
         let method = match req.method.as_str() {
-            "scope.simple_status" | "scope.simple_begin" | "scope.simple_list"
+            "scope.simple_status" | "scope.simple_begin" | "scope.simple_list" | "scope.simple_undo_preview"
                 if explicit && req.params == json!({}) =>
             {
                 req.method.as_str()
@@ -265,6 +292,7 @@ impl SimpleInventory {
             "scope.simple_change_category" if explicit && category_change(&req.params).is_some() => req.method.as_str(),
             "scope.simple_set_ignored" if explicit && visibility_change(&req.params).is_some() => req.method.as_str(),
             "scope.simple_add_manual" if explicit && manual_add_params(&req.params).is_some()=>req.method.as_str(),
+            "scope.simple_undo_recent" if explicit && undo_params(&req.params).is_some()=>req.method.as_str(),
             "scope.simple_cancel_manual_add" if explicit && cancel_manual_params(&req.params).is_some()=>req.method.as_str(),
             "scope.simple_status"
             | "scope.simple_begin"
@@ -274,7 +302,9 @@ impl SimpleInventory {
             | "scope.simple_change_category"
             | "scope.simple_set_ignored"
             | "scope.simple_add_manual"
-            | "scope.simple_cancel_manual_add" => {
+            | "scope.simple_cancel_manual_add"
+            | "scope.simple_undo_preview"
+            | "scope.simple_undo_recent" => {
                 return fault(req.id, -32602, "ERR_VALIDATION", "简易盘点参数无效。")
             }
             _ => return fault(req.id, -32601, "ERR_VALIDATION", "未知简易盘点方法。"),
@@ -324,6 +354,18 @@ impl SimpleInventory {
         }
         if let Some((candidate,ignored,revision))=visibility_change(&req.params).filter(|_|method=="scope.simple_set_ignored"){
             return match bound.as_ref().expect("bound above").set_normal_ignored(candidate,ignored,revision){
+                Ok(value)=>json!({"jsonrpc":"2.0","id":req.id,"result":value}),
+                Err(e)=>fault(req.id,rpc_code(e.code),e.code,&e.message),
+            };
+        }
+        if method=="scope.simple_undo_preview"{
+            return match bound.as_ref().expect("bound above").preview_normal_undo(){
+                Ok(value)=>json!({"jsonrpc":"2.0","id":req.id,"result":value}),
+                Err(e)=>fault(req.id,rpc_code(e.code),e.code,&e.message),
+            };
+        }
+        if let Some((id,target,revision))=undo_params(&req.params).filter(|_|method=="scope.simple_undo_recent"){
+            return match bound.as_ref().expect("bound above").undo_normal_action(id,target,revision){
                 Ok(value)=>json!({"jsonrpc":"2.0","id":req.id,"result":value}),
                 Err(e)=>fault(req.id,rpc_code(e.code),e.code,&e.message),
             };
