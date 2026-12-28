@@ -56,4 +56,12 @@ python3 qa/check-v124r2-manual-boundary.py target/debug/lpm test-output
 
 ## 快照与再分发
 
-原冻结源码包 SHA-256：`8d7da984acd5870b2d1d415d6c4f87aa03c667bf3deb76a82b6e25e2b4b27cbe`。公开树不包含原需求包、使用者的目录与数据库、原始日志、真实测试清单、旧版安装包或已经停用的源码副本。变动说明见 [公开化说明](PUBLIC-SOURCE.md)；逐文件哈希见 [清单](SOURCE-MANIFEST.json)。项目沿用仓库现有 [MIT 许可证](LICENSE)；连接的外部依赖保留各自许可，详见锁文件和 [依赖许可文本](licenses/npm)。
+原冻结源码包 SHA-256：`8d7da984acd5870b2d1d415d6c4f87aa03c667bf3deb76a82b6e25e2b4b27cbe`。公开树不包含原需求包、使用者的目录与数据库、原始日志、真实测试清单、旧版安装包或已经停用的源码副本。变动说明见 [公开化说明](PUBLIC-SOURCE.md)；逐文件哈希见 [清单](SOURCE-MANIFEST.json)。
+
+## 许可证
+
+自本次许可证变更起，本分支的盘点自有代码采用 [PolyForm Noncommercial License 1.0.0](LICENSE)。源码公开，可按许可条款用于非商业目的；不在许可范围内的商业使用须另获授权。
+
+截至 `3978b6739d0c0ddead0227316d821b873ca427ab` 已按 MIT 发布的版本不受本次变更影响，已获得的 MIT 授权继续有效。原版权声明和许可全文见 [历史 MIT 许可证](licenses/legacy-MIT.txt)。
+
+第三方代码、依赖、工具生成内容及另有声明的材料不因本次变更而改换许可，仍按各自适用条款使用；参见 [npm 许可文本](licenses/npm)、[Rust 许可文本](licenses/rust) 及相应上游声明。
