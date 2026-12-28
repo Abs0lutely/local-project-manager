@@ -19,6 +19,13 @@ Var DataCanon
 Var DataDevice
 Var SelectedCustom
 Var FailureReason
+Var AutoData
+Var AutoSibling
+Var ExpectedAutoData
+Var StandardDevice
+Var TempBinding
+Var CatalogCheckPath
+Var CatalogEmpty
 
 ; Component boundary comparison after local device and long-path checking.
 Function IsNested
@@ -71,23 +78,36 @@ Function EmptyOrMissingFresh
   IntCmp $1 -1 maybe_missing 0 0
   IntOp $2 $1 & 0x410
   IntCmp $2 0x10 0 no no
-  ClearErrors
-  FindFirst $1 $2 "$0\*"
-  IfErrors no
+  ; Use actual Win32 end-of-enumeration status: an I/O error while
+  ; checking emptiness must not be mistaken for a fresh directory.
+  System::Alloc 592
+  Pop $4
+  StrCmp $4 "0" no
+  System::Call 'kernel32::FindFirstFileW(w "$0\*", p r4) p.r1 ?e'
+  Pop $2
+  IntCmp $1 -1 find_failed
 again:
-  StrCmp $2 "" yesclose
+  ; WIN32_FIND_DATAW.cFileName offset, UTF-16 buffer.
+  IntOp $5 $4 + 44
+  System::Call '*$5(&w260 .r2)'
   StrCmp $2 "." next
   StrCmp $2 ".." next
-  FindClose $1
+  System::Call 'kernel32::FindClose(p r1)'
+  System::Free $4
   Goto no
 next:
-  ClearErrors
-  FindNext $1 $2
-  IfErrors yesclose
+  System::Call 'kernel32::FindNextFileW(p r1, p r4) i.r6 ?e'
+  Pop $2
+  IntCmp $6 0 ended
   Goto again
-yesclose:
-  FindClose $1
-  Goto yes
+ended:
+  System::Call 'kernel32::FindClose(p r1)'
+  System::Free $4
+  IntCmp $2 18 yes no no
+find_failed:
+  System::Free $4
+  ; ERROR_FILE_NOT_FOUND can represent an ordinary empty directory.
+  IntCmp $2 2 yes no no
 maybe_missing:
   IntCmp $2 2 yes
   IntCmp $2 3 yes no no
@@ -160,6 +180,239 @@ access_no:
   Push "no"
 FunctionEnd
 
+; Match the existing normal startup's ordinary-directory and catalog
+; accessibility checks without opening SQLite or creating/truncating anything.
+Function ExistingCatalogUsable
+  Pop $CatalogCheckPath
+  StrCpy $CatalogEmpty "no"
+  Push $CatalogCheckPath
+  Call ExistingDataAccessible
+  Pop $0
+  StrCmp $0 "yes" 0 no
+  Push $CatalogCheckPath
+  Call EmptyOrMissingFresh
+  Pop $0
+  StrCmp $0 "yes" empty
+  System::Call 'kernel32::GetFileAttributesW(w "$CatalogCheckPath\catalog.sqlite3") i.r1'
+  IntCmp $1 -1 no
+  IntOp $1 $1 & 0x411
+  IntCmp $1 0 0 no no
+  System::Call 'kernel32::CreateFileW(w "$CatalogCheckPath\catalog.sqlite3", i 0xC0000000, i 7, p 0, i 3, i 0x00200000, p 0) p.r2'
+  IntCmp $2 -1 no
+  System::Call 'kernel32::CloseHandle(p r2)'
+  Goto yes
+empty:
+  StrCpy $CatalogEmpty "yes"
+yes:
+  Push "yes"
+  Return
+no:
+  Push "no"
+FunctionEnd
+
+; Determine whether the user already has a selected data location. A known
+; existing default catalog is preserved, even on a different program drive.
+; Nonempty unrecognized defaults are not treated as fresh installs.
+Function SelectFreshData
+  StrCpy $AutoData ""
+  StrCpy $AutoSibling ""
+  System::Call 'kernel32::SetLastError(i 0)'
+  System::Call 'kernel32::GetEnvironmentVariableW(w "LPM_DATA_DIR", w .r0, i 1024) i.r1 ?e'
+  Pop $2
+  IntCmp $1 0 env_empty 0 0
+  IntCmp $1 1024 no 0 no
+  StrCpy $SelectedCustom $0
+  Goto explicit
+env_empty:
+  IntCmp $2 203 read_custom no no
+read_custom:
+  Call ReadExistingCustom
+  Pop $0
+  StrCmp $0 "yes" 0 no
+  StrCmp $SelectedCustom "" standard
+explicit:
+  Push $SelectedCustom
+  Call CheckDisjoint
+  Pop $0
+  StrCmp $0 "yes" 0 no
+  Push $DataCanon
+  Call ExistingCatalogUsable
+  Pop $0
+  StrCmp $0 "yes" yes no
+standard:
+  Push "$LOCALAPPDATA\Pandian\m0-catalog"
+  Call GuardCanonical
+  Pop $DataCanon
+  StrCmp $DataCanon "" no
+  StrCpy $StandardDevice $GuardCanonicalDevice
+  System::Call 'kernel32::GetFileAttributesW(w "$DataCanon") i.r1 ?e'
+  Pop $2
+  IntCmp $1 -1 default_missing 0 0
+  Push $DataCanon
+  Call ExistingCatalogUsable
+  Pop $0
+  StrCmp $0 "yes" 0 no
+  StrCmp $CatalogEmpty "yes" default_fresh yes
+default_missing:
+  IntCmp $2 2 default_fresh
+  IntCmp $2 3 default_fresh no no
+default_fresh:
+  StrCmp $StandardDevice $ProgramDevice yes
+  StrCpy $AutoSibling "$ProgramCanon-data"
+  StrCpy $AutoData "$AutoSibling\m0-catalog"
+  ; The existing custom configuration reader supports up to 320 characters.
+  StrLen $0 $AutoData
+  IntCmp $0 320 validate_auto validate_auto no
+validate_auto:
+  Push $AutoData
+  Call CheckDisjoint
+  Pop $0
+  StrCmp $0 "yes" 0 no
+  StrCmp $DataDevice $ProgramDevice 0 no
+  StrCmp $DataCanon $AutoData 0 no
+yes:
+  Push "yes"
+  Return
+no:
+  Push "no"
+FunctionEnd
+
+; Even an empty pre-existing sibling is not ours to borrow.
+Function RequireNewSibling
+  StrCmp $AutoData "" yes
+  System::Call 'kernel32::GetFileAttributesW(w "$AutoSibling") i.r1 ?e'
+  Pop $2
+  IntCmp $1 -1 missing no no
+missing:
+  IntCmp $2 2 yes
+  IntCmp $2 3 yes no no
+yes:
+  Push "yes"
+  Return
+no:
+  Push "no"
+FunctionEnd
+
+; Create only fresh directories, after successful program-copy. A late data
+; selection or another process creating the proposed sibling is a failure,
+; never a reason to silently fall back to the default C catalog.
+Function BindFreshData
+  StrCpy $TempBinding ""
+  Call SelectFreshData
+  Pop $0
+  StrCmp $0 "yes" 0 no
+  StrCmp $AutoData $ExpectedAutoData 0 no
+  Call RequireNewSibling
+  Pop $0
+  StrCmp $0 "yes" 0 no
+  System::Call 'kernel32::CreateDirectoryW(w "$AutoSibling", p 0) i.r0'
+  IntCmp $0 0 no
+  System::Call 'kernel32::CreateDirectoryW(w "$AutoData", p 0) i.r0'
+  IntCmp $0 0 no
+  Push "$LOCALAPPDATA\Pandian"
+  Call GuardCanonical
+  Pop $0
+  StrCmp $0 "" no
+  System::Call 'kernel32::GetFileAttributesW(w "$LOCALAPPDATA\Pandian") i.r1 ?e'
+  Pop $2
+  IntCmp $1 -1 create_home home_ready home_ready
+create_home:
+  IntCmp $2 2 create_home_checked
+  IntCmp $2 3 create_home_checked no no
+create_home_checked:
+  System::Call 'kernel32::CreateDirectoryW(w "$LOCALAPPDATA\Pandian", p 0) i.r0'
+  IntCmp $0 0 no
+home_ready:
+  Push "$LOCALAPPDATA\Pandian"
+  Call GuardCanonical
+  Pop $0
+  StrCmp $0 "" no
+  Push "$LOCALAPPDATA\Pandian"
+  Call ExistingDataAccessible
+  Pop $0
+  StrCmp $0 "yes" 0 no
+
+  ; Serialize the known absolute Win32 directory as a JSON string. Quotes
+  ; and ambiguous Win32 components were rejected by the existing guard.
+  StrCpy $0 '{"path":"'
+  StrCpy $1 0
+json_loop:
+  StrCpy $2 $AutoData 1 $1
+  StrCmp $2 "" json_end
+  StrCmp $2 "\" escape_slash
+  StrCpy $0 "$0$2"
+  Goto json_next
+escape_slash:
+  StrCpy $0 "$0\\"
+json_next:
+  IntOp $1 $1 + 1
+  Goto json_loop
+json_end:
+  StrCpy $0 '$0"}'
+  System::Call 'kernel32::WideCharToMultiByte(i 65001, i 0x80, w r0, i -1, p 0, i 0, p 0, p 0) i.r3'
+  IntCmp $3 1 no no 0
+  System::Alloc $3
+  Pop $4
+  StrCmp $4 "0" no
+  System::Call 'kernel32::WideCharToMultiByte(i 65001, i 0x80, w r0, i -1, p r4, i r3, p 0, p 0) i.r5'
+  IntCmp $5 $3 0 free_no free_no
+  IntOp $3 $3 - 1
+  System::Call 'kernel32::GetCurrentProcessId() i.r0'
+  System::Call 'kernel32::GetTickCount() i.r1'
+  StrCpy $TempBinding "$LOCALAPPDATA\Pandian\catalog-location.$0-$1.tmp"
+  ; CREATE_NEW claims only this temporary file, never an existing object.
+  System::Call 'kernel32::CreateFileW(w "$TempBinding", i 0x40000000, i 0, p 0, i 1, i 0x00200080, p 0) p.r2'
+  IntCmp $2 -1 unowned_temp
+  System::Call 'kernel32::WriteFile(p r2, p r4, i r3, *i .r5, p 0) i.r6'
+  IntCmp $6 0 close_no
+  IntCmp $5 $3 0 close_no close_no
+  System::Call 'kernel32::FlushFileBuffers(p r2) i.r6'
+  IntCmp $6 0 close_no
+  System::Call 'kernel32::CloseHandle(p r2)'
+  System::Free $4
+
+  ; Recheck all selection sources and the fresh empty data directory
+  ; immediately before publishing the complete UTF-8 file. MoveFileW within
+  ; the same directory is no-replace: a competing actual config wins.
+  Call SelectFreshData
+  Pop $0
+  StrCmp $0 "yes" 0 cleanup_no
+  StrCmp $AutoData $ExpectedAutoData 0 cleanup_no
+  Push $AutoData
+  Call GuardCanonical
+  Pop $0
+  StrCmp $0 $AutoData 0 cleanup_no
+  Push $AutoData
+  Call ExistingDataAccessible
+  Pop $0
+  StrCmp $0 "yes" 0 cleanup_no
+  Push $AutoData
+  Call EmptyOrMissingFresh
+  Pop $0
+  StrCmp $0 "yes" 0 cleanup_no
+  System::Call 'kernel32::MoveFileW(w "$TempBinding", w "$LOCALAPPDATA\Pandian\catalog-location.json") i.r0'
+  IntCmp $0 0 cleanup_no
+  StrCpy $TempBinding ""
+  Push "yes"
+  Return
+close_no:
+  System::Call 'kernel32::CloseHandle(p r2)'
+  System::Free $4
+  Goto cleanup_no
+unowned_temp:
+  StrCpy $TempBinding ""
+free_no:
+  System::Free $4
+  Goto no
+cleanup_no:
+  ; The CREATE_NEW path was ours; do not remove any directories or existing
+  ; configuration. Keep program/data directories for the user's next choice.
+  StrCmp $TempBinding "" no
+  Delete "$TempBinding"
+no:
+  Push "no"
+FunctionEnd
+
 Function ValidateFresh
   StrCpy $FailureReason "安装位置不是可验证的本机独立目录。请选择新文件夹，不要选择盘符根目录或链接。"
   Push $INSTDIR
@@ -191,37 +444,20 @@ Function ValidateFresh
   Call CheckDisjoint
   Pop $0
   StrCmp $0 "yes" 0 invalid
-  Call ReadExistingCustom
+  Call SelectFreshData
   Pop $0
   StrCmp $0 "yes" 0 custom_unknown
-  StrCmp $SelectedCustom "" no_custom
-  Push $SelectedCustom
-  Call CheckDisjoint
+  StrCpy $FailureReason "拟新建的同盘数据目录已经存在，或者无法核对。请更换安装目录，原有目录不会被复用。"
+  Call RequireNewSibling
   Pop $0
   StrCmp $0 "yes" 0 invalid
-  Push $SelectedCustom
-  Call ExistingDataAccessible
-  Pop $0
-  StrCmp $0 "yes" 0 custom_unknown
-no_custom:
-  ReadEnvStr $0 "LPM_DATA_DIR"
-  StrCmp $0 "" no_env
-  StrCpy $SelectedCustom $0
-  Push $0
-  Call CheckDisjoint
-  Pop $0
-  StrCmp $0 "yes" 0 invalid
-  Push $SelectedCustom
-  Call ExistingDataAccessible
-  Pop $0
-  StrCmp $0 "yes" 0 custom_unknown
-no_env:
   StrCpy $FailureReason "此安装目录已有文件。请选择空的新文件夹；本预览不会覆盖、升级或卸载已有程序。"
   Push $ProgramCanon
   Call EmptyOrMissingFresh
   Pop $0
   StrCmp $0 "yes" 0 invalid
   StrCpy $INSTDIR $ProgramCanon
+  StrCpy $ExpectedAutoData $AutoData
   Push "yes"
   Return
 custom_unknown:
@@ -300,6 +536,13 @@ Section "Fresh ordinary installation"
   SetOverwrite off
   File /r "${PAYLOAD}\*"
   IfErrors failed
+  StrCmp $ExpectedAutoData "" no_auto_binding
+  Call BindFreshData
+  Pop $0
+  StrCmp $0 "yes" no_auto_binding
+  StrCpy $FailureReason "程序文件已复制，但未能完成同盘数据位置登记。没有替换现有位置，也没有建立台账。请核对位置并重新选择安装目录。"
+  Goto message
+no_auto_binding:
   ; No auto-start, ARP, fictitious uninstaller, data initialization,
   ; relocation, or external runtime installation.
   Goto done

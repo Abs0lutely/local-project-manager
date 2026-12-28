@@ -126,7 +126,8 @@ def setup(args):
                "nsis": nsis_receipt, "setup_stub": "x86 Unicode NSIS on Windows x64; app GUI and CLI AMD64",
                "setup_sha256": p.sha(data), "setup_size": len(data), "setup_filename": name,
                "setup_private_path_scan": hits, "request_execution_level": "user", "fresh_only": True,
-               "uninstaller_or_arp": False, "no_data_relocation_or_runtime_install": True}
+               "uninstaller_or_arp": False, "no_data_relocation_or_runtime_install": True,
+               "fresh_data_binding": "different physical drive, fresh-only sibling, atomic no-replace custom configuration"}
     (output / "MANIFEST-INSTALLED.json").write_bytes(installed_manifest)
     (output / "SETUP-RECEIPT.json").write_bytes(p.stable_json(receipt))
     (output / (name + ".sha256")).write_text(f"{p.sha(data)}  {name}\n", encoding="ascii", newline="\n")
