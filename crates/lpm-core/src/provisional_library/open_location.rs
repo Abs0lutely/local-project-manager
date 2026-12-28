@@ -8,7 +8,7 @@ use crate::{err, migration, CoreError};
 use pandian_m1_scopes::{normalize, Identity};
 use serde_json::{json, Value};
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
 pub(super) struct Location {
     pub(super) root: String,

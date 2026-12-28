@@ -69,7 +69,7 @@ fn may_exe(name:&str)->bool{
  !maintenance.iter().any(|term|stem.starts_with(term)||stem.ends_with(term)||stem.split(|c:char|!c.is_alphanumeric()).any(|word|word==*term))
 }
 #[cfg(windows)]
-pub(super) struct Live{lease:pandian_m1_scopes::RootLease,path:String,cwd:String,proof:Value}
+pub(super) struct Live{lease:pandian_m1_scopes::RootLease,location:open_location::Location,path:String,cwd:String,proof:Value}
 #[cfg(windows)]
 fn observe(owner:&Owner,path:&str)->R<Live>{
  let location=&owner.location;
@@ -93,7 +93,7 @@ fn observe(owner:&Owner,path:&str)->R<Live>{
  let proof=pandian_scanner::shallow_independent_entry::observe(Path::new(&location.root),&root_json,&instance,&rel,&parent_json,name,size).ok_or_else(changed)?;
  if proof["file_identity"]["volume_id"]!=leaf.identity.volume_id||proof["file_identity"]["file_id"]!=leaf.identity.file_id{return Err(changed())}
  lease.recheck_volume().map_err(|_|changed())?;
- Ok(Live{path:leaf.path,cwd:parent.path.clone(),proof:json!({"stamp":proof,"volume_instance":bare}),lease})
+ Ok(Live{path:leaf.path,cwd:parent.path.clone(),proof:json!({"stamp":proof,"volume_instance":bare}),location:location.clone(),lease})
 }
 #[cfg(not(windows))]
 pub(super) struct Live{path:String,cwd:String,proof:Value}
@@ -182,7 +182,9 @@ fn choices(tx: &Transaction<'_>, row: &Value, reports: &Value, report: Option<&V
     let mut options = Vec::new();
     if let Some(owner) = owner {
         for saved in active_entries(tx,id,&owner.key)? {
-            options.push(saved.dto()?);
+            let mut entry=saved.dto()?;
+            super::launch_cwd::decorate(tx,id,&owner.key,&mut entry)?;
+            options.push(entry);
         }
     }
     if let Some(target) = report.filter(|_|!row["automatic_independent_role"].is_null()).and_then(|r|launch::current_target(row,reports,r,id).ok()) {
@@ -192,6 +194,8 @@ fn choices(tx: &Transaction<'_>, row: &Value, reports: &Value, report: Option<&V
                 option["path"].as_str().zip(automatic["path"].as_str())
                     .is_some_and(|(saved,observed)|saved.eq_ignore_ascii_case(observed))
         }) {
+            let mut automatic=automatic;
+            super::launch_cwd::decorate(tx,id,&owner_key(&target.directory),&mut automatic)?;
             options.push(automatic);
         }
     }
@@ -259,12 +263,12 @@ pub(super) fn prepare_launch(tx: &Transaction<'_>, listing: &Value, id: &str, se
     active_entries(tx,id,&owner.key)?.into_iter().find(|e|e.id==selected)
         .map(|entry|entry.recheck(&owner)).transpose()
 }
-pub(super) fn start_selected(valid:&Live)->R<u32>{
+pub(super) fn prepare_selected(valid:Live)->R<launch::Prepared>{
  #[cfg(windows)]{
-   valid.lease.recheck_volume().map_err(|_|changed())?;
-   return super::launch::spawn_direct(&valid.path,&valid.cwd,valid.proof["stamp"]["pe"]["subsystem"]==3)
+   Ok(launch::Prepared{lease:valid.lease,location:valid.location,exe:valid.path,
+      default_cwd:valid.cwd,console:valid.proof["stamp"]["pe"]["subsystem"]==3})
  }
- #[cfg(not(windows))]{Err(unavailable())}
+ #[cfg(not(windows))]{let _=valid;Err(unavailable())}
 }
 
 #[cfg(test)]

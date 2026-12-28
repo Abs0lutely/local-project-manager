@@ -5,6 +5,10 @@ pub fn pick_existing_folder(owner:usize)->Result<Option<std::path::PathBuf>,&'st
  pick(owner,true,"选择已存在的本机目录（保存范围，不立即扫描）")
 }
 #[cfg(windows)]
+pub fn pick_launch_directory(owner:usize)->Result<Option<std::path::PathBuf>,&'static str>{
+ pick(owner,true,"选择此对象内的工作目录（不启动程序）")
+}
+#[cfg(windows)]
 pub fn pick_manual_item(owner:usize,file:bool)->Result<Option<std::path::PathBuf>,&'static str>{
  pick(owner,!file,if file{"选择要补录的本机文件（不执行）"}else{"选择要补录的本机目录（不扫描）"})
 }

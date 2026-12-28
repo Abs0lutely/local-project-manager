@@ -6,7 +6,7 @@ use super::{
     qualification_projects::{selected_volume, QualificationProjects},
     rpc_code, valid_id, Request,
 };
-use lpm_core::QualificationCatalog;
+use lpm_core::{LaunchCwdSelection, QualificationCatalog};
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -28,6 +28,9 @@ pub fn is_simple_request(raw: &Value) -> bool {
                 | "scope.simple_launch_candidate"
                 | "scope.simple_confirm_entry"
                 | "scope.simple_cancel_entry"
+                | "scope.simple_confirm_cwd"
+                | "scope.simple_cancel_cwd"
+                | "scope.simple_reset_cwd"
                 | "scope.simple_change_category"
                 | "scope.simple_set_ignored"
                 | "scope.simple_add_manual"
@@ -58,6 +61,14 @@ fn launch_params(params: &Value) -> Option<(&str, Option<(&str, i64)>)> {
             fields.get("expected_revision")?.as_i64().filter(|r|*r>0)?)))),
         _ => None,
     }
+}
+
+fn cwd_params(params:&Value,requires_token:bool)->Option<(&str,&str,i64,Option<&str>)>{
+    let p=params.as_object().filter(|p|p.len()==if requires_token{5}else{4})?;
+    if p.get("confirm")?.as_bool()!=Some(true){return None}
+    let token=if requires_token{Some(valid_candidate_id(p.get("selection_token")?)?)}else{None};
+    Some((valid_candidate_id(p.get("candidate_id")?)?,valid_candidate_id(p.get("entry_id")?)?,
+          p.get("expected_revision")?.as_i64().filter(|r|*r>0)?,token))
 }
 
 fn entry_confirm_params(p:&Value)->Option<(&str,&str,i64)>{
@@ -268,6 +279,7 @@ pub struct SimpleInventory {
     bound: Mutex<Option<QualificationProjects>>,
     manual_selection: Mutex<Option<ManualSelection>>,
     entry_selection:Mutex<Option<EntrySelection>>,
+    cwd_selection:Mutex<Option<LaunchCwdSelection>>,
     scan_batch:Mutex<Option<ScanBatch>>,
     scan_sequence:AtomicU64,
 }
@@ -280,6 +292,7 @@ impl SimpleInventory {
             bound: Mutex::new(None),
             manual_selection: Mutex::new(None),
             entry_selection:Mutex::new(None),
+            cwd_selection:Mutex::new(None),
             scan_batch:Mutex::new(None),
             scan_sequence:AtomicU64::new(1),
         }
@@ -354,6 +367,30 @@ impl SimpleInventory {
             path:preview["path"].as_str().ok_or("路径无效")?.into(),revision:preview["expected_revision"].as_i64().ok_or("版本无效")?});
         Ok(preview)
     }
+    fn with_cwd_catalog<T>(&self,action:impl FnOnce(&QualificationCatalog)->Result<T,lpm_core::CoreError>)->Result<T,String>{
+        if self.has_active_scan_batch(){return Err("请先等待本轮盘点结束。".into())}
+        let mut bound=self.bound.try_lock().map_err(|_|"当前盘点正在进行，请稍后")?;
+        if bound.is_none(){
+            let catalog=QualificationCatalog::open(&self.data).map_err(|e|e.message)?;
+            *bound=Some(QualificationProjects::with_classified_catalog(catalog));
+        }
+        let catalog=bound.as_ref().expect("bound").normal_cwd_catalog().map_err(|e|e.message)?;
+        action(catalog).map_err(|e|e.message)
+    }
+    pub fn begin_cwd_selection(&self,candidate:&str,entry:&str,revision:i64)->Result<(),String>{
+        {
+            let mut slot=self.cwd_selection.lock().map_err(|_|"目录选择状态不可用")?;
+            *slot=None;
+        }
+        self.with_cwd_catalog(|catalog|catalog.check_launch_cwd_entry(candidate,entry,revision))
+    }
+    pub fn preview_cwd_selected(&self,candidate:&str,entry:&str,revision:i64,path:&str)->Result<Value,String>{
+        let selection=self.with_cwd_catalog(|catalog|catalog.preview_launch_cwd(candidate,entry,revision,path))?;
+        let preview=selection.preview();
+        *self.cwd_selection.lock().map_err(|_|"目录选择状态不可用")?=Some(selection);
+        Ok(preview)
+    }
+
     pub fn dispatch(&self, raw: Value) -> Value {
         let id = raw
             .get("id")
@@ -378,7 +415,9 @@ impl SimpleInventory {
             "scope.simple_open_location" if explicit && candidate_id(&req.params).is_some() => req.method.as_str(),
             "scope.simple_launch_candidate" if explicit && launch_params(&req.params).is_some() => req.method.as_str(),
             "scope.simple_confirm_entry" if explicit && entry_confirm_params(&req.params).is_some()=>req.method.as_str(),
-            "scope.simple_cancel_entry" if explicit && entry_cancel_params(&req.params).is_some()=>req.method.as_str(),
+            "scope.simple_cancel_entry" | "scope.simple_cancel_cwd" if explicit && entry_cancel_params(&req.params).is_some()=>req.method.as_str(),
+            "scope.simple_confirm_cwd" if explicit && cwd_params(&req.params,true).is_some()=>req.method.as_str(),
+            "scope.simple_reset_cwd" if explicit && cwd_params(&req.params,false).is_some()=>req.method.as_str(),
             "scope.simple_change_category" if explicit && category_change(&req.params).is_some() => req.method.as_str(),
             "scope.simple_set_ignored" if explicit && visibility_change(&req.params).is_some() => req.method.as_str(),
             "scope.simple_add_manual" if explicit && manual_add_params(&req.params).is_some()=>req.method.as_str(),
@@ -394,6 +433,9 @@ impl SimpleInventory {
             | "scope.simple_launch_candidate"
             | "scope.simple_confirm_entry"
             | "scope.simple_cancel_entry"
+            | "scope.simple_confirm_cwd"
+            | "scope.simple_cancel_cwd"
+            | "scope.simple_reset_cwd"
             | "scope.simple_change_category"
             | "scope.simple_set_ignored"
             | "scope.simple_add_manual"
@@ -409,6 +451,15 @@ impl SimpleInventory {
             let Ok(mut pending)=self.entry_selection.lock()else{return fault(req.id,-32603,"ERR_INTERNAL","入口选择状态不可用。")};
             if pending.as_ref().is_some_and(|p|p.token==token){*pending=None;return json!({"jsonrpc":"2.0","id":req.id,"result":{"canceled":true}})}
             return fault(req.id,-32009,"ERR_STALE_REVISION","入口选择已失效。");
+        }
+        if method=="scope.simple_cancel_cwd"{
+            let token=entry_cancel_params(&req.params).expect("validated");
+            let Ok(mut slot)=self.cwd_selection.lock()else{return fault(req.id,-32603,"ERR_INTERNAL","目录选择状态不可用。")};
+            if slot.as_ref().is_some_and(|pending|pending.has_token(token)){
+                *slot=None;
+                return json!({"jsonrpc":"2.0","id":req.id,"result":{"canceled":true}})
+            }
+            return fault(req.id,-32009,"ERR_STALE_REVISION","目录选择已失效。");
         }
         // Stop does not acquire the long-lived catalogue/session scan locks.
         // A stale ID can neither cancel nor reset a later batch.
@@ -478,6 +529,27 @@ impl SimpleInventory {
             let selection=slot.take().expect("validated");drop(slot);
             return match bound.as_ref().expect("bound").confirm_normal_entry(id,&selection.path,token,revision){
                 Ok(value)=>json!({"jsonrpc":"2.0","id":req.id,"result":value}),Err(e)=>fault(req.id,rpc_code(e.code),e.code,&e.message)
+            };
+        }
+        if matches!(method,"scope.simple_confirm_cwd"|"scope.simple_reset_cwd"){
+            if self.has_active_scan_batch(){return fault(req.id,-32000,"ERR_BUSY","请先等待本轮盘点结束。")}
+            let (id,entry,revision,token)=cwd_params(&req.params,method=="scope.simple_confirm_cwd").expect("validated");
+            let result=bound.as_ref().expect("bound").normal_cwd_catalog().and_then(|catalog|{
+                if let Some(token)=token{
+                    let mut slot=self.cwd_selection.lock().map_err(|_|lpm_core::CoreError{
+                        code:"ERR_INTERNAL",message:"目录选择状态不可用。".into()})?;
+                    let stale=||lpm_core::CoreError{code:"ERR_STALE_REVISION",message:"目录选择已失效，请重新选择。".into()};
+                    if !slot.as_ref().is_some_and(|p|p.matches(id,entry,token,revision)){return Err(stale());}
+                    let selection=slot.take().ok_or_else(stale)?;
+                    drop(slot);
+                    catalog.confirm_launch_cwd(selection)
+                }else{
+                    catalog.reset_launch_cwd(id,entry,revision)
+                }
+            });
+            return match result{
+                Ok(value)=>json!({"jsonrpc":"2.0","id":req.id,"result":value}),
+                Err(e)=>fault(req.id,rpc_code(e.code),e.code,&e.message),
             };
         }
         if let Some((candidate,selection))=launch_params(&req.params).filter(|_|method=="scope.simple_launch_candidate"){
@@ -747,4 +819,37 @@ fn selected_launch_rejects_unbound_parameters_before_catalog_access() {
         assert_eq!(call(params)["error"]["code"],-32602);
     }
     assert!(!path.exists());
+}
+
+#[cfg(test)]
+#[test]
+fn cwd_confirmation_rejects_paths_arguments_and_missing_native_selection() {
+    let tmp=tempfile::tempdir().unwrap();
+    let missing=tmp.path().join("missing");
+    let host=SimpleInventory::new(missing.clone(),true);
+    let candidate="a".repeat(64);
+    let entry="b".repeat(64);
+    let token="c".repeat(64);
+    let base=json!({"candidate_id":candidate,"entry_id":entry,"selection_token":token,"expected_revision":1,"confirm":true});
+    let call=|host:&SimpleInventory,method:&str,params| {
+        let request=json!({"jsonrpc":"2.0","id":1,"method":method,"params":params});
+        assert!(is_simple_request(&request));
+        host.dispatch(request)
+    };
+    for (key,value) in [("path",json!("D:/outside")),("args",json!([])),("cwd",json!("D:/")),("confirm",json!(false)),("entry_id",json!("bad"))] {
+        let mut invalid=base.clone();
+        invalid[key]=value;
+        assert_eq!(call(&host,"scope.simple_confirm_cwd",invalid)["error"]["code"],-32602);
+    }
+    assert_eq!(call(&host,"scope.simple_reset_cwd",base.clone())["error"]["code"],-32602);
+    assert!(!missing.exists());
+    let data=tmp.path().join("catalog");
+    std::fs::create_dir(&data).unwrap();
+    lpm_core::initialize(&data).unwrap();
+    let host=SimpleInventory::new(data.clone(),false);
+    let before=std::fs::read(data.join("catalog.sqlite3")).unwrap();
+    assert_eq!(call(&host,"scope.simple_confirm_cwd",base)["error"]["code"],-32009);
+    assert_eq!(call(&host,"scope.simple_cancel_cwd",json!({"selection_token":token}))["error"]["code"],-32009);
+    assert_eq!(call(&host,"scope.simple_reset_cwd",json!({"candidate_id":candidate,"entry_id":entry,"expected_revision":1,"confirm":true}))["error"]["code"],-32009);
+    assert_eq!(std::fs::read(data.join("catalog.sqlite3")).unwrap(),before);
 }

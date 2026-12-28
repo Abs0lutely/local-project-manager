@@ -1,5 +1,4 @@
-//! A normal-library launch is only the current, uniquely corroborated ordinary
-//! installed EXE. No launch configuration or paths are accepted from the UI.
+//! Start only a current ordinary EXE, with configuration resolved from the catalog.
 use super::{current_catalog,list_snapshot,report_snapshot,verified_installation_proof,known_installed_component,INSTALLED_POLICY,INSTALLED_VERIFIED,QualificationCatalog,R};
 use super::open_location::{self,Location,stable_id,unique};
 use crate::{automatic_independent_entry as independent,err,migration,CoreError};
@@ -11,7 +10,7 @@ fn unavailable()->CoreError{err("ERR_LAUNCH_UNAVAILABLE","没有当前已核对�
 fn changed()->CoreError{err("ERR_STALE_REVISION","启动入口已变化或无法核对，未启动。请重新盘点后重试。")}
 
 #[derive(Debug)]
-pub(super) struct Target{directory:Location,exe:String,relative:String,root_json:Value,registration:Value,entry:Value,identity:Identity}
+pub(super) struct Target{pub(super) directory:Location,exe:String,relative:String,root_json:Value,registration:Value,entry:Value,identity:Identity}
 
 fn resolve(row:&Value,summary:&Value,report:&Value,id:&str)->R<Target>{
     let key=row["last_report_digest"].as_str().filter(|s|stable_id(s)).ok_or_else(unavailable)?;
@@ -63,6 +62,41 @@ pub(super) fn current_target(row:&Value,reports:&Value,report:&Value,id:&str)->R
     resolve(row,unique(reports,"report_digest",key)?,report,id)
 }
 
+pub(super) struct Prepared {
+    pub(super) location: Location,
+    pub(super) default_cwd: String,
+    #[cfg(windows)]
+    pub(super) lease: pandian_m1_scopes::RootLease,
+    #[cfg(windows)]
+    pub(super) exe: String,
+    #[cfg(windows)]
+    pub(super) console: bool,
+}
+
+impl Prepared {
+    pub(super) fn recheck(&self)->R<()> {
+        #[cfg(windows)]
+        self.lease.recheck_volume().map_err(|_|changed())?;
+        Ok(())
+    }
+}
+
+pub(super) fn prepare_choice(tx:&rusqlite::Transaction<'_>,listing:&Value,row:&Value,id:&str,selected:&Value)->R<Prepared>{
+    let entry=selected["entry_id"].as_str().ok_or_else(changed)?;
+    if selected["source"]=="manual" {
+        let live=super::manual_entry::prepare_launch(tx,listing,id,entry)?.ok_or_else(changed)?;
+        return super::manual_entry::prepare_selected(live);
+    }
+    let key=row["last_report_digest"].as_str().ok_or_else(changed)?;
+    let report=report_snapshot(tx,key)?;
+    let target=current_target(row,&listing["reports"],&report,id)?;
+    let current=target.dto(id)?;
+    if ["entry_id","source","path","cwd"].iter().any(|field|current[*field]!=selected[*field]) {
+        return Err(changed());
+    }
+    prepare_automatic(&target)
+}
+
 impl QualificationCatalog {
     pub fn launch_candidate(&self,id:&str)->R<Value>{
         self.launch_candidate_impl(id,None)
@@ -91,27 +125,19 @@ impl QualificationCatalog {
             None=>return Err(err("ERR_LAUNCH_UNAVAILABLE","此对象有多个入口，请先明确选择要启动的一项。")),
         };
         let entry=selected["entry_id"].as_str().ok_or_else(changed)?;
-        let pid=if selected["source"]=="manual"{
-            let live=super::manual_entry::prepare_launch(&tx,&listing,id,entry)?.ok_or_else(changed)?;
-            tx.commit()?;
-            migration::verify_path(&self.data,&self.guard)?;
-            super::manual_entry::start_selected(&live)?
-        }else{
-            let key=row["last_report_digest"].as_str().ok_or_else(changed)?;
-            let report=report_snapshot(&tx,key)?;
-            let target=current_target(row,&listing["reports"],&report,id)?;
-            if target.dto(id)?!=*selected{return Err(changed())}
-            tx.commit()?;
-            migration::verify_path(&self.data,&self.guard)?;
-            start(&target)?
-        };
+        let target=prepare_choice(&tx,&listing,row,id,selected)?;
+        let binding=super::launch_cwd::Binding::new(id,&target.location,entry);
+        let configured=super::launch_cwd::read(&tx,&binding)?;
+        tx.commit()?;
+        migration::verify_path(&self.data,&self.guard)?;
+        let pid=super::launch_cwd::start(&target,configured.as_ref())?;
         eprintln!("ordinary_launch_created candidate_id={id} pid={pid}");
         Ok(json!({"started":true,"pid":pid}))
     }
 }
 
 #[cfg(windows)]
-fn start(target:&Target)->R<u32>{
+fn prepare_automatic(target:&Target)->R<Prepared>{
     let (lease,leaf)=pandian_m1_scopes::lease_for_browse(&target.exe,true).map_err(|_|changed())?;
     if !leaf.path.eq_ignore_ascii_case(&target.exe)||leaf.identity!=target.identity
         ||!lease.directories.iter().any(|d|d.path.eq_ignore_ascii_case(&target.directory.root)&&d.identity==target.directory.root_id)
@@ -126,10 +152,8 @@ fn start(target:&Target)->R<u32>{
     if live!=target.entry||pandian_scanner::shallow_independent_entry::app_paths(Path::new(&target.directory.root),&target.relative,&live).is_none()
     {return Err(changed())}
     lease.recheck_volume().map_err(|_|changed())?;
-    // Normal CreateProcess, explicit executable and default parent directory.
-    // Never ShellExecute, elevate, expand environment, try fallback or capture
-    // the application's lifetime. A console app receives its own console.
-    spawn_direct(&leaf.path,&target.directory.path,target.entry["pe"]["subsystem"]==3)
+    Ok(Prepared{lease,location:target.directory.clone(),exe:leaf.path,
+        default_cwd:target.directory.path.clone(),console:target.entry["pe"]["subsystem"]==3})
 }
 #[cfg(windows)]
 pub(super) fn spawn_direct(exe:&str,cwd:&str,console:bool)->R<u32>{
@@ -141,7 +165,12 @@ pub(super) fn spawn_direct(exe:&str,cwd:&str,console:bool)->R<u32>{
     Ok(child.id())
 }
 #[cfg(not(windows))]
-fn start(_: &Target)->R<u32>{Err(unavailable())}
+fn prepare_automatic(_: &Target)->R<Prepared>{Err(unavailable())}
+
+#[cfg(all(windows,test))]
+fn start(target:&Target)->R<u32>{
+    super::launch_cwd::start(&prepare_automatic(target)?,None)
+}
 
 #[cfg(test)]
 mod tests{

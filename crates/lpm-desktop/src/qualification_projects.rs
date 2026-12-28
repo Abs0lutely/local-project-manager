@@ -41,6 +41,11 @@ impl QualificationProjects {
         }
     }
 
+    pub(super) fn normal_cwd_catalog(&self)->Result<&QualificationCatalog,lpm_core::CoreError>{
+        self.catalog.as_ref().filter(|_|self.classify_projects)
+            .ok_or_else(||lpm_core::CoreError{code:"ERR_AUTH_DENIED",message:"请先打开普通项目库。".into()})
+    }
+
     pub(super) fn preview_normal_entry(&self,id:&str,path:&str)->Result<Value,lpm_core::CoreError>{
         self.catalog.as_ref().filter(|_|self.classify_projects)
           .ok_or_else(||lpm_core::CoreError{code:"ERR_AUTH_DENIED",message:"请先打开普通项目库。".into()})?

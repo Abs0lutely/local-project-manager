@@ -383,6 +383,8 @@ fn import_shallow(data: &Path, p: &Value) -> R<Value> {
 
 mod component_roles;
 mod launch;
+mod launch_cwd;
+pub use launch_cwd::LaunchCwdSelection;
 mod manual_entry;
 mod archive_files;
 mod resource_collections;

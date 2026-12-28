@@ -249,16 +249,17 @@ function observationTime(v?:string|null){
  if(!v)return "未知";
  const date=new Date(v);return Number.isNaN(date.valueOf())?"未知":date.toLocaleString("zh-CN",{hour12:false});
 }
-type LaunchChoice={id:string;source:"manual"|"automatic";path:string;cwd:string};
+type LaunchChoice={id:string;source:"manual"|"automatic";path:string;cwd:string;customCwd?:string};
 function readLaunchChoices(raw:unknown):LaunchChoice[]{
  if(!Array.isArray(raw)||raw.length===0)throw malformed();
  const seen=new Set<string>();
  return raw.map(item=>{
-  if(!obj(item)||!exact(item,["entry_id","source","path","cwd"])||!digest(item.entry_id)||
+  if(!obj(item)||!exact(item,item.custom_cwd===undefined?["entry_id","source","path","cwd"]:["entry_id","source","path","cwd","custom_cwd"])||
+     (item.custom_cwd!==undefined&&(typeof item.custom_cwd!=="string"||!item.custom_cwd))||!digest(item.entry_id)||
      (item.source!=="manual"&&item.source!=="automatic")||typeof item.path!=="string"||typeof item.cwd!=="string"||
      !item.path||!item.cwd||seen.has(item.entry_id as string))throw malformed();
   const id=item.entry_id as string;seen.add(id);
-  return {id,source:item.source,path:item.path,cwd:item.cwd};
+  return {id,source:item.source,path:item.path,cwd:item.cwd,customCwd:item.custom_cwd as string|undefined};
  });
 }
 type DisplayRow={id:string;launchChoices?:LaunchChoice[];manualLaunchAvailable?:boolean;manualLaunchEntry?:{path:string;cwd:string};observation?:Observation;manualRecordedAt?:string;manualAdded?:boolean;manualFile?:boolean;automaticMatches?:DisplayRow[];manualIgnored?:boolean;automaticEffective?:ManualCategory;additionalCollection?:{category:ManualCategory;path:string;report:string;observation?:Observation};manualCategory?:ManualCategory;categoryEditable?:boolean;name:string;path:string;drive:string|null;family:string;members:number;category:Category;historical:boolean;projectLanguage?:string;projectEntry?:string;projectBasis?:string;installedBasis?:string;mainEntry?:string;componentReason?:string;componentSource?:string;archiveBasis?:string;aliasPaths?:string[];modelFormat?:string;detailEvidence?:DetailEvidence};
@@ -617,18 +618,30 @@ function OpenCandidateLocation({candidateId}:{candidateId:string}){
   <p role="status">{busy?"正在核对位置…":status}</p>
  </div>;
 }
-function LaunchCandidate({row,revision}:{row:DisplayRow;revision:number}){
+type CwdDraft={kind:"choose";entry:string;path:string;token:string;revision:number}
+ | {kind:"reset";entry:string;revision:number};
+
+function LaunchCandidate({row,revision,onCwdSaved}:{row:DisplayRow;revision:number;onCwdSaved:(entry:string,path:string|null,revision:number)=>void}){
  const active=useRef(false),[busy,setBusy]=useState(false),[status,setStatus]=useState("");
+ const [action,setAction]=useState<"launch"|"cwd">("launch"),[expanded,setExpanded]=useState(false);
+ const [draft,setDraft]=useState<CwdDraft|null>(null);
  const choices=row.launchChoices??[];
  const [entryId,setEntryId]=useState("");
  const selected=choices.find(entry=>entry.id===entryId);
  // An option removed by a refresh must be picked again explicitly.
  const choice=selected??(!entryId?choices[0]:undefined);
- const directory=choice?.cwd??row.manualLaunchEntry?.cwd??row.path.replaceAll("/","\\").replace(/\\+$/,"");
- const entry=choice?.path??row.manualLaunchEntry?.path??(directory+"\\"+row.mainEntry);
+ const choiceId=choice?.id;
+ useEffect(()=>{
+  if(draft&&(draft.entry!==choiceId||draft.revision!==revision)){
+   setDraft(null);
+   setStatus("入口或台账已变化，请重新选择工作目录。");
+  }
+ },[choiceId,draft,revision]);
+ const parent=choice?.cwd??row.manualLaunchEntry?.cwd??row.path.replaceAll("/","\\").replace(/\\+$/,"");
+ const entry=choice?.path??row.manualLaunchEntry?.path??(parent+"\\"+row.mainEntry);
  async function launch(){
-  if(active.current||(choices.length>0&&!choice))return;
-  active.current=true;setBusy(true);setStatus("");
+  if(active.current||draft||(choices.length>0&&!choice))return;
+  active.current=true;setBusy(true);setAction("launch");setStatus("");
   try{
    const result=await rpc("scope.simple_launch_candidate",choice?
     {candidate_id:row.id,entry_id:choice.id,expected_revision:revision}:{candidate_id:row.id});
@@ -637,9 +650,49 @@ function LaunchCandidate({row,revision}:{row:DisplayRow;revision:number}){
   }catch(error){setStatus(message(error));}
   finally{active.current=false;setBusy(false);}
  }
+ async function chooseCwd(){
+  if(active.current||!choice||draft)return;
+  active.current=true;setBusy(true);setAction("cwd");setStatus("");
+  try{
+   const result=await invoke<Json>("choose_launch_directory",{selection:{
+    candidateId:row.id,entryId:choice.id,expectedRevision:revision}});
+   if(!obj(result))throw malformed();
+   if(result.status==="canceled"){setStatus("已取消选择，工作目录未更改。");return;}
+   if(result.status!=="ready"||result.candidate_id!==row.id||result.entry_id!==choice.id||
+      !digest(result.selection_token)||typeof result.path!=="string"||!result.path||result.expected_revision!==revision)throw malformed();
+   setDraft({kind:"choose",entry:choice.id,path:result.path,token:result.selection_token as string,revision});
+  }catch(error){
+   setStatus(typeof error==="string"&&error.length<=220?error:message(error));
+  }finally{active.current=false;setBusy(false);}
+ }
+ async function finishCwd(confirm:boolean){
+  if(active.current||!draft)return;
+  if(confirm&&(draft.entry!==choice?.id||draft.revision!==revision)){
+   setDraft(null);setStatus("入口或台账已变化，请重新选择工作目录。");return;
+  }
+  active.current=true;setBusy(true);setAction("cwd");setStatus("");
+  try{
+   if(!confirm){
+    if(draft.kind==="choose"){
+     const canceled=await rpc("scope.simple_cancel_cwd",{selection_token:draft.token});
+     if(!obj(canceled)||canceled.canceled!==true)throw malformed();
+    }
+    setStatus("已取消，工作目录未更改。");return;
+   }
+   const params={candidate_id:row.id,entry_id:draft.entry,expected_revision:draft.revision,confirm:true as const};
+   const result=draft.kind==="choose"?
+    await rpc("scope.simple_confirm_cwd",{...params,selection_token:draft.token}):await rpc("scope.simple_reset_cwd",params);
+   const path=draft.kind==="choose"?draft.path:null;
+   if(!obj(result)||result.candidate_id!==row.id||result.entry_id!==draft.entry||
+      result.custom_cwd!==path||result.global_revision!==draft.revision+1)throw malformed();
+   onCwdSaved(draft.entry,path,result.global_revision as number);
+   setStatus(path?"已保存此入口的工作目录。":"已为此入口恢复默认工作目录。");
+  }catch(error){setStatus(message(error));}
+  finally{setDraft(null);active.current=false;setBusy(false);}
+ }
  return <div className="actions">
   {(choices.length>1||(choices.length===1&&!choice))&&<label style={{minWidth:0,maxWidth:"100%"}}>启动入口
-   <select style={{maxWidth:"100%"}} value={choice?.id??""} disabled={busy} onChange={e=>{setEntryId(e.target.value);setStatus("");}}>
+   <select style={{maxWidth:"100%"}} value={choice?.id??""} disabled={busy||!!draft} onChange={e=>{setEntryId(e.target.value);setStatus("");}}>
     {!choice&&<option value="" disabled>请选择启动入口</option>}
     {choices.map((option,index)=><option key={option.id} value={option.id}>
      {option.path}（{option.source==="manual"?"人工确认":"自动核对"}{index===0?"，首选":""}）
@@ -648,10 +701,30 @@ function LaunchCandidate({row,revision}:{row:DisplayRow;revision:number}){
   </label>}
   {(choice||choices.length===0)&&<div>
    {(choice||row.manualLaunchEntry)&&<p>启动入口来源：{choice?.source==="automatic"?"自动核对":"人工确认"}</p>}
-   <p>启动入口：{entry}</p><p>工作目录：{directory}；无额外参数或环境变量。</p>
+   <p>启动入口：{entry}</p>
+   <p>工作目录：{choice?.customCwd??parent}（{choice?.customCwd?"自定义，启动前重新核对":"默认：EXE 父目录"}）；无额外参数或环境变量。</p>
   </div>}
-  <button type="button" disabled={busy||(choices.length>0&&!choice)} onClick={()=>void launch()}>启动</button>
-  <p role="status">{busy?"正在核对并启动…":status}</p>
+  <button type="button" disabled={busy||!!draft||(choices.length>0&&!choice)} onClick={()=>void launch()}>启动</button>
+  {choice&&<button type="button" aria-expanded={expanded} disabled={busy||!!draft}
+   onClick={()=>setExpanded(open=>!open)}>工作目录设置</button>}
+  {choice&&expanded&&<div>
+   <p>{row.manualFile?"单文件入口只可使用 EXE 的父目录。":"可选择此对象自身目录或其中的普通子目录。"}设置仅用于当前入口，保存或恢复默认不会启动程序。</p>
+   {!draft?<div className="actions">
+    <button type="button" disabled={busy} onClick={()=>void chooseCwd()}>选择工作目录</button>
+    {choice.customCwd&&<button type="button" disabled={busy} onClick={()=>{
+     setStatus("");setDraft({kind:"reset",entry:choice.id,revision});
+    }}>恢复默认目录</button>}
+   </div>:<div>
+    <p>{draft.kind==="choose"?"确认工作目录："+draft.path:"恢复到 EXE 父目录："+choice.cwd}</p>
+    <div className="actions">
+     <button type="button" disabled={busy} onClick={()=>void finishCwd(true)}>
+      {draft.kind==="choose"?"确认保存工作目录":"确认恢复默认目录"}
+     </button>
+     <button type="button" disabled={busy} onClick={()=>void finishCwd(false)}>取消工作目录更改</button>
+    </div>
+   </div>}
+  </div>}
+  <p role="status">{busy?(action==="launch"?"正在核对并启动…":"正在核对工作目录…"):status}</p>
  </div>;
 }
 function ChooseLaunchEntry({row,onSaved}:{row:DisplayRow;onSaved:(entries:LaunchChoice[],revision:number)=>void}){
@@ -1010,7 +1083,10 @@ export function UnclassifiedLibrary({ready,visible,category="unclassified",onCat
     (detail.manualLaunchAvailable&&(detail.launchChoices?.some(choice=>choice.source==="manual")||detail.manualLaunchEntry)&&(effective(detail)==="independent"||effective(detail)==="project"||effective(detail)==="bundle"||(effective(detail)==="installed"&&!detail.manualCategory)))
     ||(detail.category==="independent"&&effective(detail)==="independent"&&!detail.manualAdded&&!detail.additionalCollection
     &&!detail.historical&&detail.observation?.state==="observed"&&detail.mainEntry))
-    &&<LaunchCandidate key={"launch-"+detail.id} row={detail} revision={revision}/>}
+    &&<LaunchCandidate key={"launch-"+detail.id} row={detail} revision={revision} onCwdSaved={(entry,path,next)=>
+      setListing(current=>next<current.revision?current:{...current,revision:next,rows:current.rows.map(row=>row.id===detail.id?
+       {...row,launchChoices:row.launchChoices?.map(choice=>choice.id===entry?{...choice,customCwd:path??undefined}:choice)}:row)})
+    }/>}
    {!detail.manualIgnored&&<ChangeCandidateCategory key={"category-"+detail.id} row={detail} revision={revision} onSaved={(value,next)=>{
     setListing(current=>next<current.revision?current:{...current,revision:next,rows:current.rows.map(row=>row.id===detail.id?{...row,manualCategory:value}:row)});
     refreshEntryEligibility();
