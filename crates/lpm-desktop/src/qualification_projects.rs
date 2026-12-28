@@ -58,6 +58,12 @@ impl QualificationProjects {
         self.catalog.as_ref().filter(|_|self.classify_projects).ok_or_else(||lpm_core::CoreError{code:"ERR_AUTH_DENIED",message:"请先打开普通项目库。".into()})?.add_manual_item(path,file,token,name,category,revision)
     }
 
+    pub(super) fn normal_historical_drive_roots(&self) -> Result<Value, lpm_core::CoreError> {
+        self.catalog.as_ref().filter(|_| self.classify_projects)
+            .ok_or_else(||lpm_core::CoreError{code:"ERR_AUTH_DENIED",message:"请先打开普通项目库。".into()})?
+            .normal_historical_drive_roots()
+    }
+
     pub fn dispatch(&self, raw: Value) -> Value {
         let id = raw
             .get("id")

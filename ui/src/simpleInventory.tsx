@@ -1,6 +1,7 @@
 import React,{useEffect,useLayoutEffect,useRef,useState} from "react";
 import {rpc,Json,RpcError} from "./rpc";
 import {invoke} from "@tauri-apps/api/core";
+import {scanPlan,scanOutcome,gapDescription,unconfirmedDescription,type Target,type SkippedDrive} from "./simpleScanOutcome";
 
 const obj=(v:unknown):v is Record<string,unknown>=>v!==null&&typeof v==="object"&&!Array.isArray(v);
 const count=(v:unknown):v is number=>typeof v==="number"&&Number.isSafeInteger(v)&&v>=0;
@@ -9,28 +10,10 @@ const identity=(x:unknown,y:unknown)=>obj(x)&&obj(y)&&typeof x.file_id==="string
 const exact=(v:Record<string,unknown>,fields:string[])=>Object.keys(v).length===fields.length&&fields.every(k=>Object.hasOwn(v,k));
 const malformed=()=>new Error("无法核对本机核心返回结果。");
 const message=(e:unknown)=>e instanceof RpcError?e.message:e instanceof Error?e.message:"本机操作未完成，请重试。";
-type Target={letter:string;path:string;volume_id:string|null};
-function targets(value:Json):Target[]{
- if(!obj(value)||value.suggested_depth!==3||value.provisional_save_enabled!==true||typeof value.supported!=="boolean"||!Array.isArray(value.volumes))throw malformed();
- if(!value.supported){
-  if(value.state!=="unsupported"||value.volumes.length!==0)throw malformed();
-  throw new Error("当前平台不支持 Windows 固定盘盘点。");
- }
- const seen=new Set<string>(),out:Target[]=[];
- for(const v of value.volumes){
-  if(!obj(v)||typeof v.letter!=="string"||!/^[A-Z]$/.test(v.letter)||v.path!==v.letter+":\\"||seen.has(v.letter)
-     ||typeof v.available!=="boolean"||typeof v.kind!=="string"||v.suggested_selected!==(v.available&&v.kind==="fixed"))throw malformed();
-  seen.add(v.letter);
-  if(v.suggested_selected){
-   out.push({letter:v.letter,path:v.path,volume_id:typeof v.volume_id==="string"&&/^win-[0-9a-f]{8}$/.test(v.volume_id)?v.volume_id:null});
-  }
- }
- return out;
-}
 type Row={path:string; state:string; saved:boolean; added:number; revisited:number; automatic:number; installed:number; independent:number; archive:number; archiveUnverified:number; model:number; modelUnverified:number; resource:number; resourceUnverified:number; bundle:number; bundleUnverified:number; registryPartial:boolean; positionLimited:boolean; gaps:number|null};
 function confirmed(value:Json,target:Target):Row{
  if(!obj(value)||!count(value.gaps)||!obj(value.saved))throw malformed();
- const fields=["saved","gaps",...["automatic_project_groups","automatic_installed_groups","automatic_independent_software","installation_coverage","automatic_archive_files","archive_unverified","automatic_model_files","model_unverified","automatic_resource_collections","resource_unverified","automatic_bundle_collections","bundle_unverified"].filter(key=>Object.hasOwn(value,key))];
+ const fields=["saved","gaps",...["gap_reasons","automatic_project_groups","automatic_installed_groups","automatic_independent_software","installation_coverage","automatic_archive_files","archive_unverified","automatic_model_files","model_unverified","automatic_resource_collections","resource_unverified","automatic_bundle_collections","bundle_unverified"].filter(key=>Object.hasOwn(value,key))];
  if(!exact(value,fields))throw malformed();
  const model=Object.hasOwn(value,"automatic_model_files")?value.automatic_model_files:0;
  const modelUnverified=Object.hasOwn(value,"model_unverified")?value.model_unverified:0;
@@ -51,40 +34,44 @@ function confirmed(value:Json,target:Target):Row{
    ||s.root_path!==target.path||s.scope_complete!==(value.gaps===0)||s.category!=="unclassified"||s.formal_assets_registered!==0
    ||!count(s.global_revision)||s.global_revision===0||!count(s.inserted)||!count(s.revisited)||!count(s.candidates_observed)
    ||s.inserted+s.revisited!==s.candidates_observed||!count(automatic)||!count(installed)||!count(independent)||independent>installed||!count(archive)||!count(archiveUnverified)||!count(model)||!count(modelUnverified)||!count(resource)||!count(resourceUnverified)||!count(bundle)||!count(bundleUnverified)||automatic+installed+archive+model+resource+bundle>s.candidates_observed)throw malformed();
- return {path:target.path,state:value.gaps===0?"本次范围已读取":"有 "+value.gaps+" 项读取缺口",saved:true,added:s.inserted,revisited:s.revisited,automatic,installed,independent,archive,archiveUnverified,model,modelUnverified,resource,resourceUnverified,bundle,bundleUnverified,registryPartial:coverage.registry_partial,positionLimited:coverage.position_limited,gaps:value.gaps};
+ return {path:target.path,state:gapDescription(value.gaps,value.gap_reasons),saved:true,added:s.inserted,revisited:s.revisited,automatic,installed,independent,archive,archiveUnverified,model,modelUnverified,resource,resourceUnverified,bundle,bundleUnverified,registryPartial:coverage.registry_partial,positionLimited:coverage.position_limited,gaps:value.gaps};
 }
 export function SimpleHome({ready,canStart,status,checking,prepare,recheck,onBusy,onComplete,openLibrary}:{
  ready:boolean;canStart:boolean;status:string;checking:boolean;prepare:()=>Promise<void>;recheck:()=>void;onBusy:(v:boolean)=>void;onComplete:(summary:string,automatic:number,installed:number)=>void;openLibrary:()=>void
 }){
  const running=useRef(false);
- const [busy,setBusy]=useState(false),[progress,setProgress]=useState(""),[results,setResults]=useState<Row[]>([]);
+ const [busy,setBusy]=useState(false),[progress,setProgress]=useState(""),[results,setResults]=useState<Row[]>([]),[skipped,setSkipped]=useState<SkippedDrive[]>([]);
  async function start(){
   if(!canStart||running.current)return;
-  running.current=true;setBusy(true);onBusy(true);setResults([]);setProgress("正在准备本地项目库…");
+  running.current=true;setBusy(true);onBusy(true);setResults([]);setSkipped([]);setProgress("正在准备本地项目库…");
   try{
    await prepare();
    setProgress("正在读取可用固定盘…");
-   const list=targets(await rpc("scope.simple_begin",{}));
-   if(!list.length){setProgress("没有可扫描的可用固定盘。");return;}
+   const plan=scanPlan(await rpc("scope.simple_begin",{}));
+   const list=plan.targets;setSkipped(plan.skipped);
+   if(!list.length){setProgress(scanOutcome(plan,[],0,0));return;}
    const done:Row[]=[];
-   let inserted=0,revisited=0,automatic=0,installed=0,independent=0,archive=0,archiveUnknown=0,models=0,modelsUnknown=0,resources=0,resourcesUnknown=0,bundles=0,bundlesUnknown=0;
+   let inserted=0,revisited=0,automatic=0,installed=0;
    for(const target of list){
-    setProgress(`正在盘点 ${target.path}（已完成 ${done.length}/${list.length}，发现 ${inserted+revisited} 组）…`);
+    setProgress(`正在盘点 ${target.path}（已处理 ${done.length}/${list.length}，已确认保存的观察 ${inserted+revisited} 组）…`);
     let row:Row;
     try{
      if(!target.volume_id)throw new Error("卷身份无法核对。");
      row=confirmed(await rpc("scope.simple_import",{letter:target.letter,volume_id:target.volume_id}),target);
-     inserted+=row.added;revisited+=row.revisited;automatic+=row.automatic;installed+=row.installed;independent+=row.independent;archive+=row.archive;archiveUnknown+=row.archiveUnverified;models+=row.model;modelsUnknown+=row.modelUnverified;resources+=row.resource;resourcesUnknown+=row.resourceUnverified;bundles+=row.bundle;bundlesUnknown+=row.bundleUnverified;
-    }catch{
+     inserted+=row.added;revisited+=row.revisited;automatic+=row.automatic;installed+=row.installed;
+    }catch(e){
      // Failure/invalid receipt is never counted as persisted.
-     row={path:target.path,state:"未收到保存成功确认，请稍后重试。",saved:false,added:0,revisited:0,automatic:0,installed:0,independent:0,archive:0,archiveUnverified:0,model:0,modelUnverified:0,resource:0,resourceUnverified:0,bundle:0,bundleUnverified:0,registryPartial:false,positionLimited:false,gaps:null};
+     const kind=!target.volume_id?"identity_unknown":e instanceof RpcError?e.kind:"";
+     row={path:target.path,state:unconfirmedDescription(kind)+"，未收到保存成功确认，请稍后重试。",saved:false,added:0,revisited:0,automatic:0,installed:0,independent:0,archive:0,archiveUnverified:0,model:0,modelUnverified:0,resource:0,resourceUnverified:0,bundle:0,bundleUnverified:0,registryPartial:false,positionLimited:false,gaps:null};
     }
     done.push(row);setResults([...done]);
    }
-   const saved=done.filter(r=>r.saved).length,partial=done.filter(r=>r.saved&&r.gaps!==0).length;
+   const saved=done.filter(r=>r.saved).length;
    const registryPartial=done.some(r=>r.saved&&r.registryPartial),positionLimited=done.some(r=>r.saved&&r.positionLimited);
    const coverageNote=(registryPartial?" 部分安装登记无法读取；已核实的条目仍已保存。":"")+(positionLimited?" 部分安装位置未能核对。":"")+" 安装登记只匹配本次范围；没有匹配不代表未安装。";
-   const summary=`盘点结束：保存 ${saved}/${list.length} 盘，新增 ${inserted} 组候选，更新 ${revisited} 组；本次自动分类为开发项目 ${automatic} 组、安装登记匹配 ${installed} 组（其中已核独立软件 ${independent} 组，另含配套组件），已核安装包及归档 ${archive} 个（另有 ${archiveUnknown} 个待核或身份未确认；有可靠身份的待核文件可在未分类查看），已核 AI 模型 ${models} 个（${modelsUnknown} 个待核或身份未确认），Obsidian 资料集合 ${resources} 组（${resourcesUnknown} 组待核或身份未确认），AI 整合包 ${bundles} 组（${bundlesUnknown} 组待核或身份未确认）；有读取缺口 ${partial} 盘，未确认保存 ${list.length-saved} 盘。${coverageNote}`;
+   const total=(key:"automatic"|"installed"|"independent"|"archive"|"archiveUnverified"|"model"|"modelUnverified"|"resource"|"resourceUnverified"|"bundle"|"bundleUnverified")=>done.reduce((sum,row)=>sum+(row.saved?row[key]:0),0);
+   const classTotals=saved?` 本次确认保存结果的自动分类：开发项目 ${total("automatic")} 组、安装登记匹配 ${total("installed")} 组（其中已核独立软件 ${total("independent")} 组，另有配套组件）、已核安装包及归档 ${total("archive")} 个（${total("archiveUnverified")} 个待核或身份未确认）、AI 模型 ${total("model")} 个（${total("modelUnverified")} 个待核或身份未确认）、Obsidian 资料集合 ${total("resource")} 组（${total("resourceUnverified")} 组待核或身份未确认）、AI 整合包 ${total("bundle")} 组（${total("bundleUnverified")} 组待核或身份未确认）。有可靠身份的待核文件可在未分类查看。`:"";
+   const summary=scanOutcome(plan,done,inserted,revisited)+classTotals+coverageNote;
    setProgress(summary);
    if(saved)onComplete(summary,automatic,installed);
   }catch(e){setProgress(message(e));}
@@ -98,7 +85,8 @@ export function SimpleHome({ready,canStart,status,checking,prepare,recheck,onBus
    {ready&&<button disabled={busy} onClick={openLibrary}>打开项目库</button>}
    {!canStart&&!busy&&<button disabled={checking} onClick={recheck}>重新核对</button>}</div>
   {progress&&<p role="status" aria-live="polite">{progress}</p>}
-  {!!results.length&&<ul className="simple-results">{results.map(r=><li key={r.path}><strong>{r.path}</strong>　{r.state}{r.saved?` · 已保存，新增 ${r.added} 组，更新 ${r.revisited} 组，自动开发项目 ${r.automatic} 组，安装登记匹配 ${r.installed} 组（含配套组件），归档 ${r.archive} 个（待核或身份未确认 ${r.archiveUnverified} 个）`:""}</li>)}</ul>}
+  {!!skipped.length&&<ul className="simple-results" aria-label="本次未参加的盘符">{skipped.map(r=><li key={r.path}><strong>{r.path}</strong>　未参加：{r.reason}</li>)}</ul>}
+  {!!results.length&&<ul className="simple-results">{results.map(r=><li key={r.path}><strong>{r.path}</strong>　{r.state}{r.saved?` · 已保存，新增 ${r.added} 组，更新 ${r.revisited} 组，自动开发项目 ${r.automatic} 组，安装登记匹配 ${r.installed} 组（含配套组件；其中已核独立软件 ${r.independent} 组），归档 ${r.archive} 个（待核或身份未确认 ${r.archiveUnverified} 个），AI 模型 ${r.model} 个（待核或身份未确认 ${r.modelUnverified} 个），资料集合 ${r.resource} 组（待核或身份未确认 ${r.resourceUnverified} 组），整合包 ${r.bundle} 组（待核或身份未确认 ${r.bundleUnverified} 组）`:""}</li>)}</ul>}
  </section>;
 }
 const manualLabels={independent:"独立软件",project:"开发项目",archive:"安装包及归档",model:"AI 模型",resource:"资料与资源",bundle:"整合包",unclassified:"未分类"} as const;

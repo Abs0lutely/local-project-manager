@@ -397,6 +397,13 @@ impl SimpleInventory {
         let mut result = bound.as_ref().expect("bound above").dispatch(json!({
             "jsonrpc":"2.0","id":req.id,"method":shared_method,"params":req.params
         }));
+        if method == "scope.simple_begin" && result.get("result").is_some() {
+            // The ordinary result can name previously saved drive letters that
+            // are not in today's enumeration. A failed history read is unknown,
+            // not a claim that there were no old roots.
+            result["result"]["historical_roots"] = bound.as_ref().expect("bound above")
+                .normal_historical_drive_roots().unwrap_or(Value::Null);
+        }
         if method == "scope.simple_import" && result.get("result").is_some() {
             // The full internally trusted report was already saved, with all
             // R18 evidence. Simple UI only needs its exact receipt and gaps.
@@ -418,7 +425,7 @@ impl SimpleInventory {
             let archive=&value["report"]["archive_files"];
             let archive_count=archive["items"].as_array().map_or(0,|items|items.iter().filter(|i|i["proof"]["status"]=="verified").count());
             let archive_unverified=archive["unverified"].as_u64().unwrap_or(0)+archive["withheld"].as_u64().unwrap_or(0)+archive["msi"]["unverified"].as_u64().unwrap_or(0)+archive["msi"]["withheld"].as_u64().unwrap_or(0)+archive["items"].as_array().map_or(0,|items|items.iter().filter(|i|i["proof"]["status"]=="pending").count() as u64);
-            let mut summary=json!({"saved":value["saved"],"gaps":value["report"]["inventory"]["gaps"],"automatic_archive_files":archive_count,"archive_unverified":archive_unverified,
+            let mut summary=json!({"saved":value["saved"],"gaps":value["report"]["inventory"]["gaps"],"gap_reasons":gap_reasons(&value["report"]),"automatic_archive_files":archive_count,"archive_unverified":archive_unverified,
                 "automatic_project_groups":automatic,"automatic_installed_groups":installed,
                 "installation_coverage":{"registry_partial":registry_partial,"position_limited":position_limited}});
             if let Some(models)=value["report"].get("model_files") {
@@ -446,6 +453,43 @@ impl SimpleInventory {
         }
         result
     }
+}
+
+// A summary from the saved native report, never a diagnostic guessed from
+// an exception string. Planned exclusions/depth boundaries are not gaps.
+fn gap_reasons(report:&Value)->Value {
+    let Some(total)=report["inventory"]["gaps"].as_u64() else {return Value::Null};
+    let Some(coverage)=report["coverage"].as_array() else {return Value::Null};
+    let mut counts=std::collections::BTreeMap::<&'static str,u64>::new();
+    for entry in coverage.iter().filter(|row|row["status"]=="gap"){
+        let kind=match entry["reason"].as_str(){
+            Some("permission_denied")=>"permission_denied",
+            Some("offline_or_nonlocal")=>"offline_or_nonlocal",
+            Some("missing")=>"missing",
+            Some("identity_unavailable"|"changed_during_enumeration"|"entry_changed_or_unsafe")=>"identity_or_changed",
+            _=>"other",
+        };
+        *counts.entry(kind).or_default()+=1;
+    }
+    if counts.values().sum::<u64>()!=total{return Value::Null}
+    json!(counts)
+}
+
+#[cfg(test)]
+#[test]
+fn simple_gap_reasons_are_native_counts_only_not_planned_boundaries(){
+    let report=json!({"inventory":{"gaps":5},"coverage":[
+        {"status":"planned_boundary","reason":"permission_denied"},
+        {"status":"planned_boundary","reason":"configured_depth"},
+        {"status":"gap","reason":"permission_denied"},
+        {"status":"gap","reason":"offline_or_nonlocal"},
+        {"status":"gap","reason":"missing"},
+        {"status":"gap","reason":"changed_during_enumeration"},
+        {"status":"gap","reason":"new_unknown_reason"}
+    ]});
+    assert_eq!(gap_reasons(&report),json!({"permission_denied":1,"offline_or_nonlocal":1,"missing":1,"identity_or_changed":1,"other":1}));
+    assert_eq!(gap_reasons(&json!({"inventory":{"gaps":2},"coverage":[]})),Value::Null);
+    assert_eq!(gap_reasons(&json!({"inventory":{"gaps":0},"coverage":[{"status":"planned_boundary","reason":"configured_depth"}]})),json!({}));
 }
 
 #[cfg(test)]

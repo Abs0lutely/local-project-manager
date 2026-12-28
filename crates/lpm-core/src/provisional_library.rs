@@ -537,6 +537,17 @@ impl QualificationCatalog {
         persist(&self.data, observed, Some(&self.guard))
     }
 
+    /// Previously observed drive roots only. This is a read-only label for the
+    /// ordinary scan outcome, never a new search target or proof of current
+    /// physical availability. The saved root identity must be present.
+    pub fn normal_historical_drive_roots(&self) -> R<Value> {
+        self.ensure_current()?;
+        let c=current_catalog(&self.data,false)?;
+        let result=historical_drive_roots(&c)?;
+        migration::verify_path(&self.data,&self.guard)?;
+        Ok(result)
+    }
+
     /// Read-only normal product role projection; the qualification/CLI list is unchanged.
     pub fn list_normal_roles(&self) -> R<Value> {
         self.ensure_current()?;
@@ -551,6 +562,41 @@ impl QualificationCatalog {
         migration::verify_path(&self.data, &self.guard)?;
         Ok(value)
     }
+}
+
+fn historical_drive_roots(c:&Connection)->R<Value>{
+    let mut q=c.prepare("SELECT DISTINCT root_path,root_volume_id,root_file_id FROM provisional_shallow_reports WHERE length(root_path)=3 ORDER BY root_path,root_volume_id,root_file_id")?;
+    let mut rows=q.query([])?;
+    let mut known=BTreeSet::new();
+    while let Some(row)=rows.next()? {
+        let path:String=row.get(0)?;
+        let volume:String=row.get(1)?;
+        let file:String=row.get(2)?;
+        let bytes=path.as_bytes();
+        if bytes.len()==3 && bytes[0].is_ascii_uppercase() && bytes[1]==b':' && bytes[2]==b'\\'
+           && volume.strip_prefix("win-").is_some_and(|id|id.len()==8 && id.bytes().all(|b|b.is_ascii_hexdigit()&&!b.is_ascii_uppercase()))
+           && !file.is_empty() && file.bytes().all(|b|b.is_ascii_hexdigit()){
+            known.insert((path,volume));
+        }
+    }
+    Ok(Value::Array(known.into_iter().map(|(path,volume)|json!({"path":path,"volume_id":volume})).collect()))
+}
+
+#[cfg(test)]
+#[test]
+fn normal_history_roots_are_exact_physical_observations_not_subdirectories(){
+    let c=Connection::open_in_memory().unwrap();
+    c.execute_batch("CREATE TABLE provisional_shallow_reports(root_path TEXT,root_volume_id TEXT,root_file_id TEXT);").unwrap();
+    for (path,volume,file) in [
+        ("C:\\","win-12345678","0005000000000005"),("C:\\","win-12345678","0005000000000005"),
+        ("C:\\","win-87654321","0005000000000005"),("H:\\","win-abcdef01","0005000000000005"),
+        ("G:\\folder","win-12345678","0005000000000005"),("Z:\\","win-12345678",""),
+        ("Y:\\","wrong","0005000000000005"),("X:/","win-12345678","0005000000000005"),
+    ]{c.execute("INSERT INTO provisional_shallow_reports VALUES (?1,?2,?3)",params![path,volume,file]).unwrap();}
+    assert_eq!(historical_drive_roots(&c).unwrap(),json!([
+        {"path":"C:\\","volume_id":"win-12345678"},{"path":"C:\\","volume_id":"win-87654321"},{"path":"H:\\","volume_id":"win-abcdef01"}
+    ]));
+    assert_eq!(c.query_row("SELECT count(*) FROM provisional_shallow_reports",[],|r|r.get::<_,u64>(0)).unwrap(),8);
 }
 
 pub(crate) fn route(data: &Path, method: &str, p: &Value) -> R<Value> {
