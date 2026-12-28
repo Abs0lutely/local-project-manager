@@ -101,7 +101,15 @@ export function SimpleHome({ready,canStart,status,checking,prepare,recheck,onBus
  </section>;
 }
 type Category="project"|"independent"|"installed"|"component"|"unclassified"|"archive"|"model"|"resource"|"bundle";
-type DisplayRow={id:string;name:string;path:string;drive:string|null;family:string;members:number;category:Category;historical:boolean;projectLanguage?:string;projectEntry?:string;projectBasis?:string;installedBasis?:string;mainEntry?:string;componentReason?:string;componentSource?:string;archiveBasis?:string;aliasPaths?:string[];modelFormat?:string};
+type SourceClue={language:string;path:string;historical:boolean;packageName?:string};
+type ProjectCheck={category:"project"|"unclassified";historical:boolean;source?:SourceClue;projectLanguage?:string;projectEntry?:string;projectBasis?:string};
+type DetailEvidence=
+ | {kind:"installation";name:string;publisher:string;version:string}
+ | {kind:"project";sources:SourceClue[]}
+ | {kind:"bundle";paths:{label:string;path:string}[]}
+ | {kind:"resource";marker?:string;config?:string}
+ | {kind:"file";format:string|null;sizeBytes:number;model:boolean;basis:string};
+type DisplayRow={id:string;name:string;path:string;drive:string|null;family:string;members:number;category:Category;historical:boolean;projectLanguage?:string;projectEntry?:string;projectBasis?:string;installedBasis?:string;mainEntry?:string;componentReason?:string;componentSource?:string;archiveBasis?:string;aliasPaths?:string[];modelFormat?:string;detailEvidence?:DetailEvidence};
 function sameVolumeIdentity(v:unknown,root:Record<string,unknown>):boolean{
  return obj(v)&&v.volume_id===root.volume_id&&typeof v.file_id==="string"&&!!v.file_id;
 }
@@ -109,7 +117,7 @@ function pythonWitness(v:unknown,root:Record<string,unknown>,limit:number):boole
  return obj(v)&&sameVolumeIdentity(v.identity,root)
    &&count(v.size)&&v.size>0&&v.size<=limit&&digest(v.sha256);
 }
-function verifiedAutomatic(i:Record<string,unknown>,reports:Map<string,Record<string,unknown>>):{category:"project"|"unclassified";historical:boolean}{
+function verifiedAutomatic(i:Record<string,unknown>,reports:Map<string,Record<string,unknown>>):ProjectCheck{
  const base={category:"unclassified" as const,historical:false};
  if(i.source_family!=="project_names"||!obj(i.group_evidence)||!obj(i.root_identity))return base;
  const a=i.group_evidence.automatic_classification;
@@ -123,9 +131,10 @@ function verifiedAutomatic(i:Record<string,unknown>,reports:Map<string,Record<st
     !obj(p.source_entry)||typeof p.source_entry.path!=="string"||!["main.py","app.py","server.py","web.py"].includes(p.source_entry.path)||
     p.source_entry.structure!=="import_and_function_definition"||!pythonWitness(p.source_entry.witness,i.root_identity,65536)||
     !obj(p.readme)||p.readme.path!=="README.md"||!count(p.readme.size)||p.readme.size===0||!sameVolumeIdentity(p.readme.identity,i.root_identity))return base;
- return {category:"project",historical:a.basis_report_digest!==i.last_report_digest};
+ const historical=a.basis_report_digest!==i.last_report_digest;
+ return {category:"project",historical,source:{language:"Python",path:p.source_entry.path,historical}};
 }
-function verifiedRust(i:Record<string,unknown>,reports:Map<string,Record<string,unknown>>):{category:"project"|"unclassified";historical:boolean;projectLanguage?:string;projectEntry?:string;projectBasis?:string}{
+function verifiedRust(i:Record<string,unknown>,reports:Map<string,Record<string,unknown>>):ProjectCheck{
  const base={category:"unclassified" as const,historical:false};
  if(i.source_family!=="project_names"||!obj(i.group_evidence)||!obj(i.root_identity))return base;
  const a=i.group_evidence.automatic_rust_classification,role=i.automatic_rust_role;
@@ -145,10 +154,12 @@ function verifiedRust(i:Record<string,unknown>,reports:Map<string,Record<string,
     m.path!=="Cargo.toml"||!digest(m.sha256)||!count(m.size_bytes)||m.size_bytes===0||m.size_bytes>65536||
     !relative(t.relative_path)||t.relative_path==="."||!t.relative_path.endsWith(".rs")||!count(t.size_bytes)||t.size_bytes===0||
     p.source_contents_read!==false||p.manifest_text_retained!==false||p.workspace_members_verified!==false||p.execution_verified!==false)return base;
- return {category:"project",historical:a.basis_report_digest!==i.last_report_digest,projectLanguage:"Rust",
-    projectEntry:t.relative_path,projectBasis:(a.basis_report_digest!==i.last_report_digest?"上次已核 ":"")+"Rust Cargo 清单与本地源码文件 · "+p.package_name+" · "+t.relative_path+"（未读取源码）"};
+ const historical=a.basis_report_digest!==i.last_report_digest;
+ return {category:"project",historical,projectLanguage:"Rust",
+    source:{language:"Rust",packageName:p.package_name,path:t.relative_path,historical},
+    projectEntry:t.relative_path,projectBasis:(historical?"上次已核 ":"")+"Rust Cargo 清单与本地源码文件 · "+p.package_name+" · "+t.relative_path+"（未读取源码）"};
 }
-function verifiedNode(i:Record<string,unknown>,reports:Map<string,Record<string,unknown>>):{category:"project"|"unclassified";historical:boolean;projectLanguage?:string;projectEntry?:string;projectBasis?:string}{
+function verifiedNode(i:Record<string,unknown>,reports:Map<string,Record<string,unknown>>):ProjectCheck{
  const base={category:"unclassified" as const,historical:false};
  if(i.source_family!=="project_names"||!obj(i.group_evidence)||!obj(i.root_identity))return base;
  const a=i.group_evidence.automatic_node_classification,role=i.automatic_node_role;
@@ -168,8 +179,10 @@ function verifiedNode(i:Record<string,unknown>,reports:Map<string,Record<string,
     m.path!=="package.json"||!digest(m.sha256)||!count(m.size_bytes)||m.size_bytes===0||m.size_bytes>65536||
     !relative(t.relative_path)||t.relative_path==="."||!count(t.size_bytes)||t.size_bytes===0||
     p.source_contents_read!==false||p.manifest_text_retained!==false||p.execution_verified!==false)return base;
- return {category:"project",historical:a.basis_report_digest!==i.last_report_digest,projectLanguage:"Node/JS/TS",
-    projectEntry:t.relative_path,projectBasis:(a.basis_report_digest!==i.last_report_digest?"上次已核 ":"")+(t.basis==="vite_layout"?"Node/Vite 配置、package.json 与本地源码文件":t.basis==="script_start"||t.basis==="script_dev"?"Node package.json 与静态入口源码":"Node package.json 与本地源码文件")+" · "+p.package_name+" · "+t.relative_path+"（未读取源码）"};
+ const historical=a.basis_report_digest!==i.last_report_digest;
+ return {category:"project",historical,projectLanguage:"Node/JS/TS",
+    source:{language:"Node/JS/TS",packageName:p.package_name,path:t.relative_path,historical},
+    projectEntry:t.relative_path,projectBasis:(historical?"上次已核 ":"")+(t.basis==="vite_layout"?"Node/Vite 配置、package.json 与本地源码文件":t.basis==="script_start"||t.basis==="script_dev"?"Node package.json 与静态入口源码":"Node package.json 与本地源码文件")+" · "+p.package_name+" · "+t.relative_path+"（未读取源码）"};
 }
 function verifiedInstallation(i:Record<string,unknown>,reports:Map<string,Record<string,unknown>>) {
  if(i.source_family!=="software_names"||!obj(i.group_evidence)||!obj(i.root_identity))return;
@@ -178,11 +191,12 @@ function verifiedInstallation(i:Record<string,unknown>,reports:Map<string,Record
     a.reason!=="verified_install_registration_and_directory"||a.relative_root!==i.relative_group_path||
     !digest(a.basis_report_digest)||!obj(a.proof))return;
  const p=a.proof,r=reports.get(a.basis_report_digest);
+ const registration=[p.display_name,p.publisher,p.version];
  if(!r||!identity(r.root_identity,i.root_identity)||!obj(p.directory_identity)||!sameVolumeIdentity(p.directory_identity,i.root_identity)
     ||p.directory_identity.file_id===i.root_identity.file_id||
     typeof p.directory_identity.volume_instance!=="string"||!/^[0-9a-f-]{36}$/i.test(p.directory_identity.volume_instance)||
     !Array.isArray(p.registration_digests)||!p.registration_digests.length||!p.registration_digests.every(digest)||
-    ![p.display_name,p.publisher,p.version].every(value=>typeof value==="string"&&value.length>0&&value.length<=256))return;
+    !registration.every((value):value is string=>typeof value==="string"&&value.length>0&&value.length<=256))return;
  const role=i.automatic_component_role;
  const component=obj(role)&&exact(role,["policy","rule_id","role","reason","source_url","basis_report_digest","owner_verified","execution_verified"])
   &&role.policy==="registered_component_role_v1"&&role.basis_report_digest===a.basis_report_digest
@@ -201,7 +215,9 @@ function verifiedInstallation(i:Record<string,unknown>,reports:Map<string,Record
   identity(entry.file_identity,independentRole.entry_identity)&&sameVolumeIdentity(entry.file_identity,i.root_identity)&&identity(entry.directory_identity,p.directory_identity)&&
   obj(entry.pe)&&(entry.pe.subsystem===2||entry.pe.subsystem===3)&&entry.pe.bytes_checked===158&&
   obj(appPaths)&&appPaths.policy==="literal_app_paths_four_views_v1"&&appPaths.exact_target===true&&appPaths.physical_match===true&&appPaths.scope_conflict===false;
+ const [name,publisher,version]=registration;
  return {category:component?"component" as const:independent?"independent" as const:"installed" as const,historical:a.basis_report_digest!==i.last_report_digest,
+    detailEvidence:{kind:"installation" as const,name,publisher,version},
     ...(independent?{mainEntry:entry.basename as string}:{}),
     ...(component?{componentReason:role.reason as string,componentSource:role.source_url as string}:{}),
     installedBasis:`${p.display_name} · ${p.publisher} · ${p.version}`};
@@ -236,8 +252,11 @@ function displayRows(value:Json):LibraryListing{
        (verified&&![p.launcher,p.runtime,p.application,p.resource].every(v=>obj(v)&&relative(v.relative_path)&&sameVolumeIdentity(v.identity,i.root_identity as Record<string,unknown>))))throw malformed();
    ids.add(i.provisional_id);
    const root=r.root_path,rel=i.relative_group_path;
+   const references=[["启动脚本引用",p.launcher],["本地运行组件",p.runtime],["应用源码",p.application],["模型资源",p.resource]] as const;
+   const paths=verified?references.flatMap(([label,ref])=>obj(ref)&&relative(ref.relative_path)&&ref.relative_path!=="."?[{label,path:ref.relative_path}]:[]):[];
    rows.push({id:i.provisional_id,name:rel==="."?root:rel.split("/").at(-1)!,path:rel==="."?root:root.replace(/[\\/]$/,"")+"/"+rel,drive:r.drive,
       family:"AI 整合包",members:1,category:verified?"bundle":"unclassified",historical:false,
+      detailEvidence:{kind:"bundle",paths},
       archiveBasis:verified?"本地启动脚本引用、Python 运行组件、应用与模型资源；未执行":p.reason==="ai_bundle_resource_unconfirmed"?"已有本地启动结构，整合资源线索不足":"启动脚本与本地运行结构未能核对"});
    continue;
   }
@@ -252,8 +271,11 @@ function displayRows(value:Json):LibraryListing{
        (verified&&![p.marker_identity,p.config_identity,p.note_identity].every(value=>sameVolumeIdentity(value,i.root_identity as Record<string,unknown>))))throw malformed();
    ids.add(i.provisional_id);
    const root=r.root_path,rel=i.relative_group_path;
+   const marker=verified&&typeof p.marker_name==="string"&&p.marker_name.toLowerCase()===".obsidian"?p.marker_name:undefined;
+   const config=verified&&marker&&typeof p.config_name==="string"&&["app.json","appearance.json","core-plugins.json","workspace.json"].includes(p.config_name)?marker+"/"+p.config_name:undefined;
    rows.push({id:i.provisional_id,name:rel==="."?root:rel.split("/").at(-1)!,path:rel==="."?root:root.replace(/[\\/]$/,"")+"/"+rel,drive:r.drive,
       family:"Obsidian 资料集合",members:1,category:verified?"resource":"unclassified",historical:false,
+      detailEvidence:{kind:"resource",marker,config},
       archiveBasis:verified?"Obsidian 配置名称与 Markdown 笔记结构；未读取正文":p.reason==="obsidian_marker_unconfirmed"?"Obsidian 配置目录未能核对":p.reason==="obsidian_config_unconfirmed"?"Obsidian 配置文件线索不足":"本次浅查未确认笔记结构"});
    continue;
   }
@@ -275,13 +297,16 @@ function displayRows(value:Json):LibraryListing{
       !r||!identity(r.root_identity,i.root_identity)||!obj(e)||e.relative_path!==i.relative_file_path||!obj(p)||!count(p.size_bytes)||!obj(i.root_identity)||!sameVolumeIdentity(p.file_identity,i.root_identity)||
       p.payload_verified!==false||p.installer_verified!==false||!Array.isArray(e.aliases)||!e.aliases.length)throw malformed();
    ids.add(i.provisional_id);
+   const format=gguf?"GGUF":safetensors?"Safetensors":msi?"MSI":zip?"ZIP":null;
+   const fileBasis=model?(gguf?"GGUF 模型结构线索":safetensors?"Safetensors 模型头结构线索":p.reason==="safetensors_metadata_budget"?"Safetensors 元数据超出核对限额":p.reason==="safetensors_structure_unsupported"?"此 Safetensors 结构超出本次支持范围":p.reason==="safetensors_structure_unconfirmed"?"Safetensors 模型结构未能核实":p.reason==="content_unavailable"?"文件内容无法读取":p.reason==="gguf_metadata_budget"?"GGUF 元数据超出核对限额":p.reason==="gguf_structure_unsupported"?"此 GGUF 结构超出本次支持范围":"GGUF 模型结构未能核实")
+      :(msi?"Windows MSI 安装包数据库结构":zip?"ZIP 容器结构线索":p.reason==="content_unavailable"?"文件内容无法读取，格式待核":p.reason==="msi_metadata_budget"?"MSI 元数据超出本次核对限额，格式待核":p.reason==="msi_database_unconfirmed"?"MSI 安装数据库未能核实，格式待核":p.reason==="zip_structure_unsupported"?"超出本次支持范围，格式待核":"ZIP 结构未能核实，格式待核");
+   const archiveLimitation=model?"":" · "+(msi?"载荷、可信度与可安装性未验证":"内容、用途与是否安装器未确认");
    const path=r.root_path.replace(/[\\/]$/,"")+"/"+i.relative_file_path;
    rows.push({id:i.provisional_id,name:i.relative_file_path.split("/").at(-1)!,path,drive:r.drive,family:model?(safetensors?"Safetensors 模型文件":gguf?"GGUF 模型文件":"模型文件"):"归档文件",members:e.aliases.length,category:verified?(model?"model":"archive"):"unclassified",historical:false,
        modelFormat:safetensors?"Safetensors":gguf?"GGUF":undefined,
        aliasPaths:model?e.aliases.flatMap(alias=>obj(alias)&&relative(alias.relative_path)?[alias.relative_path]:[]):undefined,
-       archiveBasis:model
-        ?`${gguf?"GGUF 模型结构线索":safetensors?"Safetensors 模型头结构线索":p.reason==="safetensors_metadata_budget"?"Safetensors 元数据超出核对限额":p.reason==="safetensors_structure_unsupported"?"此 Safetensors 结构超出本次支持范围":p.reason==="safetensors_structure_unconfirmed"?"Safetensors 模型结构未能核实":p.reason==="content_unavailable"?"文件内容无法读取":p.reason==="gguf_metadata_budget"?"GGUF 元数据超出核对限额":p.reason==="gguf_structure_unsupported"?"此 GGUF 结构超出本次支持范围":"GGUF 模型结构未能核实"} · ${p.size_bytes.toLocaleString("zh-CN")} 字节`
-        :`${msi?"Windows MSI 安装包数据库结构":zip?"ZIP 容器结构线索":p.reason==="content_unavailable"?"文件内容无法读取，格式待核":p.reason==="msi_metadata_budget"?"MSI 元数据超出本次核对限额，格式待核":p.reason==="msi_database_unconfirmed"?"MSI 安装数据库未能核实，格式待核":p.reason==="zip_structure_unsupported"?"超出本次支持范围，格式待核":"ZIP 结构未能核实，格式待核"} · ${p.size_bytes.toLocaleString("zh-CN")} 字节 · ${msi?"载荷、可信度与可安装性未验证":"内容、用途与是否安装器未确认"}`});
+       detailEvidence:{kind:"file",format,sizeBytes:p.size_bytes,model,basis:fileBasis+archiveLimitation},
+       archiveBasis:fileBasis+" · "+p.size_bytes.toLocaleString("zh-CN")+" 字节"+archiveLimitation});
    continue;
   }
   if(!obj(i)||!digest(i.provisional_id)||ids.has(i.provisional_id)||!digest(i.last_report_digest)||i.category!=="unclassified"||!relative(i.relative_group_path)
@@ -296,13 +321,61 @@ function displayRows(value:Json):LibraryListing{
   const rust=verifiedRust(i,reports),node=verifiedNode(i,reports);
   const rustOk=rust.category==="project",nodeOk=node.category==="project",pythonOk=python.category==="project";
   const langs=[...(pythonOk?["Python"]:[]),...(rustOk?["Rust"]:[]),...(nodeOk?["Node/JS/TS"]:[])];
+  const sources=[python.source,rust.source,node.source].filter(source=>source!==undefined);
   const evidence=[...(pythonOk?[python.historical?"上次已核 Python 结构":"Python 源码与依赖结构已验证"]:[]),...(rustOk?[rust.projectBasis]:[]),...(nodeOk?[node.projectBasis]:[])];
   const projectProof=langs.length?{category:"project" as const,historical:(pythonOk&&python.historical)||(rustOk&&rust.historical)||(nodeOk&&node.historical),
+      detailEvidence:{kind:"project" as const,sources},
       projectLanguage:langs.join(" / "),projectEntry:[rustOk?rust.projectEntry:"",nodeOk?node.projectEntry:""].filter(Boolean).join(" "),
       projectBasis:evidence.join("；另有 ")}:node.projectBasis?node:rust;
   rows.push({id:i.provisional_id,name:rel==="."?root:rel.split("/").at(-1)!,path,drive:r.drive,family:i.source_family==="project_names"?"项目名称线索":"运行软件名称线索",members:i.group_evidence.observed_members.length,...(verifiedInstallation(i,reports)??projectProof)});
  }
  return {rows,drives:[...drives].sort()};
+}
+function CandidateFacts({row,label,basis}:{row:DisplayRow;label:string;basis:string}){
+ const evidence=row.detailEvidence;
+ const file=evidence?.kind==="file"?evidence:undefined;
+ const registration=evidence?.kind==="installation"?evidence:undefined;
+ const pending=row.category==="unclassified";
+ const status=pending?(row.historical?"待核（沿用上次保存的观察）":"待核（最近一次保存的观察）"):
+   row.historical?"含上次保存的核对证据":"已核对（最近一次保存的观察）";
+ const detailBasis=file?.basis??(registration?"安装登记与保存的目录位置已核对；运行未验证。":
+   pending&&!row.archiveBasis&&!row.projectBasis?"现有名称线索不足以核实类别。":basis);
+ const size=file?(file.sizeBytes===0?"空文件（已记录的单文件长度）":
+   file.sizeBytes.toLocaleString("zh-CN")+" 字节（单文件长度）"):"未知";
+ const facts:[string,string][]=[
+  ["类别",label],["盘符",row.drive?row.drive+":":"未知"],["位置",row.path],
+  ["版本",registration?registration.version+"（安装登记声明）":"未知"],["大小",size],
+  ["用途","未知"],["归属","未知"],["核对状态",status],
+ ];
+ if(pending){
+  const clue=file?(file.model?"模型文件名线索":"归档文件名线索"):
+    evidence?.kind==="resource"?"Obsidian 集合结构线索":evidence?.kind==="bundle"?"整合包静态结构线索":row.family;
+  facts.push(["来源线索",clue]);
+ }
+ facts.push([pending?"待核原因":"识别线索",detailBasis]);
+ if(registration)facts.push(["登记名称",registration.name+"（安装登记声明）"],["发布者",registration.publisher+"（安装登记声明）"]);
+ if(registration||evidence?.kind==="project"||evidence?.kind==="bundle"){
+  facts.push(["主入口",row.mainEntry?row.mainEntry+"（入口线索已核对，未执行）":"未知"]);
+ }
+ if(row.componentReason)facts.push(["组件角色",row.componentReason]);
+ if(row.componentSource)facts.push(["角色依据",row.componentSource]);
+ if(evidence?.kind==="project")for(const source of evidence.sources){
+  if(source.packageName!==undefined)facts.push([source.language+" 包名（清单）",source.packageName||"未知"]);
+  const when=source.historical?"上次保存的观察":"最近一次保存的观察";
+  facts.push([source.language+" 源码线索",source.path+"（"+when+"，未执行）"]);
+ }
+ if(evidence?.kind==="bundle"){
+  facts.push(["静态结构线索",evidence.paths.length?"以下路径相对于整合包目录，未执行。":"未知"]);
+  for(const {label,path} of evidence.paths)facts.push([label,path]);
+ }
+ if(evidence?.kind==="resource"){
+  facts.push(["已观察的标记目录",evidence.marker??"未知"],["已观察的配置文件",evidence.config??"未知"]);
+ }
+ if(file){
+  facts.push(["格式",file.format??"未知"],[file.model?"量化":"可安装性","未知"]);
+  if(file.model)facts.push(["模型权重","未验证"]);
+ }
+ return <dl>{facts.map(([name,value])=><React.Fragment key={name}><dt>{name}</dt><dd>{value}</dd></React.Fragment>)}</dl>;
 }
 export function UnclassifiedLibrary({ready,visible,category="unclassified"}:{ready:boolean;visible:boolean;category?:Category}){
  const [{rows,drives},setListing]=useState<LibraryListing>({rows:[],drives:[]});
@@ -376,7 +449,7 @@ export function UnclassifiedLibrary({ready,visible,category="unclassified"}:{rea
   </nav>
   {detail?<section className="card candidate-detail" aria-label="候选详情">
    <h2 ref={detailHeading} tabIndex={-1}>{detail.name}</h2>
-   <dl><dt>类别</dt><dd>{rowLabel(detail)}</dd><dt>位置</dt><dd>{detail.path}</dd><dt>识别线索</dt><dd>{rowBasis(detail)}</dd></dl>
+   <CandidateFacts row={detail} label={rowLabel(detail)} basis={rowBasis(detail)}/>
   </section>:<section className="card simple-library" aria-label={label+"项目库"}><header><div><h2>{label}</h2><p>{project?"依据 Python 源码与依赖结构，或 Rust Cargo / Node package.json 清单与本地源码文件元数据自动识别。未执行项目，不代表已确认归属、运行或活跃状态。":independent?"已核安装登记与同根明确主入口（App Paths、可执行文件头）。这是安装登记的子集，不重复计数，未执行软件。":installed?"目录与安装注册位置已核对，含已核主入口的独立软件；同一候选不重复计数，配套组件另列。没有匹配不代表未安装。":component?"依据已核对的安装登记与明确的产品角色规则归入配套组件。未确认它专属于哪个软件，也不代表可独立启动。":archive?"根据普通文件的 ZIP 容器或 Windows MSI 安装数据库结构分类。载荷、可信度和可安装性未验证。":model?"已核对的 GGUF 或 Safetensors 模型文件。权重读取、实际用途和运行验证不在此项范围。":resource?"已核对 Obsidian 配置名称与本次浅查可见的笔记结构。按整个笔记库显示，不读取笔记正文。":bundle?"已核对有限启动引用及本地运行组件、应用和模型资源结构；不代表已经运行或验证权重。":"已保存的候选尚无足够可靠的类别证明，不把名称线索冒充已确认资产。"}</p></div><button type="button" disabled={!ready||loading} onClick={()=>setRefresh(x=>x+1)}>刷新{label}</button></header>
   <p role="status">{ready?status:"先在首页开始盘点，创建本地项目库。"}</p>
   <div className="actions">
