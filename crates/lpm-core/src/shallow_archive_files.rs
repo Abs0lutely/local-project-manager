@@ -8,11 +8,13 @@ use std::{
 
 pub(crate) const POLICY: &str = "shallow_zip_container_v1";
 pub(crate) const MODEL_POLICY: &str = "shallow_gguf_model_v1";
+pub(crate) const MODEL_POLICY_V2: &str = "shallow_model_formats_v2";
 
 pub(crate) fn slot(hint: &str) -> usize {
     match hint {
         "msi" => 1,
         "gguf" => 2,
+        "safetensors" => 3,
         _ => 0,
     }
 }
@@ -27,6 +29,7 @@ pub(crate) fn extension_hint(path: &str) -> Option<&'static str> {
         (".appxbundle", "appx_bundle_name"),
         (".msi", "msi"),
         (".gguf", "gguf"),
+        (".safetensors", "safetensors"),
     ]
     .iter()
     .find_map(|(suffix, kind)| name.ends_with(suffix).then_some(*kind))
@@ -50,7 +53,7 @@ impl Counts {
 #[derive(Default)]
 pub(crate) struct Collector {
     files: Vec<(String, u64, &'static str)>,
-    counts: [Counts; 3],
+    counts: [Counts; 4],
 }
 
 impl Collector {
@@ -87,6 +90,7 @@ impl Collector {
             let observe = match hint {
                 "msi" => pandian_scanner::shallow_zip_format::observe_msi,
                 "gguf" => pandian_scanner::shallow_zip_format::observe_gguf,
+                "safetensors" => pandian_scanner::shallow_zip_format::observe_safetensors,
                 _ => pandian_scanner::shallow_zip_format::observe,
             };
             let Some(proof) = observe(root, identity, instance, &relative, size) else {
@@ -131,7 +135,7 @@ impl Collector {
         }
         let (models, archives): (Vec<_>, Vec<_>) = groups
             .into_values()
-            .partition(|row| row["aliases"][0]["name_hint"] == "gguf");
+            .partition(|row| matches!(row["aliases"][0]["name_hint"].as_str(),Some("gguf"|"safetensors")));
         let instance = instance.to_ascii_lowercase();
         let mut report = self.counts[0].summary();
         report["policy"] = json!(POLICY);
@@ -141,9 +145,12 @@ impl Collector {
         if self.counts[1].seen != 0 {
             report["msi"] = self.counts[1].summary();
         }
-        let models = (self.counts[2].seen != 0).then(|| {
+        let models = (self.counts[2].seen != 0 || self.counts[3].seen != 0).then(|| {
             let mut report = self.counts[2].summary();
-            report["policy"] = json!(MODEL_POLICY);
+            report["policy"] = json!(if self.counts[3].seen != 0 { MODEL_POLICY_V2 } else { MODEL_POLICY });
+            if self.counts[3].seen != 0 {
+                report["safetensors"] = self.counts[3].summary();
+            }
             report["root_identity"] = identity.clone();
             report["volume_instance"] = json!(instance);
             report["items"] = json!(models);

@@ -148,6 +148,8 @@ impl SimpleInventory {
                     summary["automatic_model_files"]=json!(items.iter().filter(|row|row["proof"]["status"]=="verified").count());
                     summary["model_unverified"]=json!(models["unverified"].as_u64().unwrap_or(0)
                         +models["withheld"].as_u64().unwrap_or(0)
+                        +models["safetensors"]["unverified"].as_u64().unwrap_or(0)
+                        +models["safetensors"]["withheld"].as_u64().unwrap_or(0)
                         +items.iter().filter(|row|row["proof"]["status"]=="pending").count() as u64);
                 }
             }

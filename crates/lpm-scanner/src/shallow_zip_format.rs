@@ -18,6 +18,11 @@ pub fn observe_gguf(root:&Path,identity:&Value,instance:&str,rel:&str,expected_s
         "gguf_model_structure_v1", crate::shallow_gguf_format::check)
 }
 
+pub fn observe_safetensors(root:&Path,identity:&Value,instance:&str,rel:&str,expected_size:u64)->Option<Value>{
+    observe_format(root, identity, instance, rel, expected_size, "safetensors",
+        "safetensors_model_header_v1", crate::shallow_safetensors_format::check)
+}
+
 fn observe_format(root:&Path,identity:&Value,instance:&str,rel:&str,expected_size:u64,
     format:&'static str, reason:&'static str, check:impl FnOnce(&mut std::fs::File,u64)->FormatCheck)->Option<Value>{
     if !clean_absolute(root)||!relative(rel)||rel=="." {return None}

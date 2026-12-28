@@ -96,7 +96,7 @@ export function SimpleHome({ready,canStart,status,checking,prepare,recheck,onBus
  </section>;
 }
 type Category="project"|"installed"|"component"|"unclassified"|"archive"|"model";
-type DisplayRow={id:string;name:string;path:string;family:string;members:number;category:Category;historical:boolean;installedBasis?:string;componentReason?:string;componentSource?:string;archiveBasis?:string;aliasPaths?:string[]};
+type DisplayRow={id:string;name:string;path:string;family:string;members:number;category:Category;historical:boolean;installedBasis?:string;componentReason?:string;componentSource?:string;archiveBasis?:string;aliasPaths?:string[];modelFormat?:string};
 function sameVolumeIdentity(v:unknown,root:Record<string,unknown>):boolean{
  return obj(v)&&v.volume_id===root.volume_id&&typeof v.file_id==="string"&&!!v.file_id;
 }
@@ -162,10 +162,11 @@ function displayRows(value:Json):DisplayRow[]{
    const zip=obj(p)&&p.status==="verified"&&p.format==="zip"&&p.reason==="zip_header_and_directory_bounds_v1";
    const msi=obj(p)&&p.status==="verified"&&p.format==="msi"&&p.reason==="msi_installer_database_structure_v1";
    const gguf=obj(p)&&p.status==="verified"&&p.format==="gguf"&&p.reason==="gguf_model_structure_v1";
-   const verified=model?gguf:zip||msi;
+   const safetensors=obj(p)&&p.status==="verified"&&p.format==="safetensors"&&p.reason==="safetensors_model_header_v1";
+   const verified=model?gguf||safetensors:zip||msi;
    const pending=obj(p)&&p.status==="pending"&&p.format==="unknown"&&
         (p.reason==="content_unavailable"||(model
-     ?["gguf_structure_unconfirmed","gguf_structure_unsupported","gguf_metadata_budget"]
+     ?["gguf_structure_unconfirmed","gguf_structure_unsupported","gguf_metadata_budget","safetensors_structure_unconfirmed","safetensors_structure_unsupported","safetensors_metadata_budget"]
      :["zip_structure_unconfirmed","zip_structure_unsupported","msi_database_unconfirmed","msi_metadata_budget"]
     ).some(reason=>reason===p.reason));
    if(!digest(i.provisional_id)||ids.has(i.provisional_id)||!((verified&&i.category===(model?"model":"archive"))||(pending&&i.category==="unclassified"))||!relative(i.relative_file_path)||i.relative_file_path==="."||
@@ -173,10 +174,11 @@ function displayRows(value:Json):DisplayRow[]{
       p.payload_verified!==false||p.installer_verified!==false||!Array.isArray(e.aliases)||!e.aliases.length)throw malformed();
    ids.add(i.provisional_id);
    const path=(r.root_path as string).replace(/[\\/]$/,"")+"/"+i.relative_file_path;
-   rows.push({id:i.provisional_id,name:i.relative_file_path.split("/").at(-1)!,path,family:model?"GGUF 模型文件":"归档文件",members:e.aliases.length,category:verified?(model?"model":"archive"):"unclassified",historical:false,
+   rows.push({id:i.provisional_id,name:i.relative_file_path.split("/").at(-1)!,path,family:model?(safetensors?"Safetensors 模型文件":gguf?"GGUF 模型文件":"模型文件"):"归档文件",members:e.aliases.length,category:verified?(model?"model":"archive"):"unclassified",historical:false,
+       modelFormat:safetensors?"Safetensors":gguf?"GGUF":undefined,
        aliasPaths:model?e.aliases.flatMap(alias=>obj(alias)&&relative(alias.relative_path)?[alias.relative_path]:[]):undefined,
        archiveBasis:model
-        ?`${gguf?"GGUF 模型结构线索":p.reason==="content_unavailable"?"文件内容无法读取":p.reason==="gguf_metadata_budget"?"GGUF 元数据超出核对限额":p.reason==="gguf_structure_unsupported"?"此 GGUF 结构超出本次支持范围":"GGUF 模型结构未能核实"} · ${p.size_bytes.toLocaleString("zh-CN")} 字节`
+        ?`${gguf?"GGUF 模型结构线索":safetensors?"Safetensors 模型头结构线索":p.reason==="safetensors_metadata_budget"?"Safetensors 元数据超出核对限额":p.reason==="safetensors_structure_unsupported"?"此 Safetensors 结构超出本次支持范围":p.reason==="safetensors_structure_unconfirmed"?"Safetensors 模型结构未能核实":p.reason==="content_unavailable"?"文件内容无法读取":p.reason==="gguf_metadata_budget"?"GGUF 元数据超出核对限额":p.reason==="gguf_structure_unsupported"?"此 GGUF 结构超出本次支持范围":"GGUF 模型结构未能核实"} · ${p.size_bytes.toLocaleString("zh-CN")} 字节`
         :`${msi?"Windows MSI 安装包数据库结构":zip?"ZIP 容器结构线索":p.reason==="content_unavailable"?"文件内容无法读取，格式待核":p.reason==="msi_metadata_budget"?"MSI 元数据超出本次核对限额，格式待核":p.reason==="msi_database_unconfirmed"?"MSI 安装数据库未能核实，格式待核":p.reason==="zip_structure_unsupported"?"超出本次支持范围，格式待核":"ZIP 结构未能核实，格式待核"} · ${p.size_bytes.toLocaleString("zh-CN")} 字节 · ${msi?"载荷、可信度与可安装性未验证":"内容、用途与是否安装器未确认"}`});
    continue;
   }
@@ -205,10 +207,10 @@ export function UnclassifiedLibrary({ready,visible,category="unclassified"}:{rea
  },[ready,visible,refresh]);
  const query=modelSearch.trim().toLowerCase();
  const shown=rows.filter(r=>r.category===category&&(category!=="model"||!query||
-    [r.name,r.path,"GGUF",...(r.aliasPaths??[])].some(text=>text.toLowerCase().includes(query))));
+    [r.name,r.path,r.modelFormat??"",...(r.aliasPaths??[])].some(text=>text.toLowerCase().includes(query))));
  const project=category==="project",installed=category==="installed",component=category==="component",archive=category==="archive",model=category==="model";
  const label=project?"开发项目（自动）":installed?"已安装软件（自动）":component?"配套组件（自动）":archive?"安装包及归档":model?"AI 模型":"未分类";
- return <section className="card simple-library" aria-label={label+"项目库"}><header><div><h2>{label}</h2><p>{project?"已验证有限的 Python 源码与依赖结构并自动分类。不是确认独立身份、实际入口、归属或活跃开发状态。":installed?"目录已与安装注册位置核对，已识别的配套组件另列。未确认独立身份、软件归属或启动入口，仅匹配本次盘点范围；没有匹配不代表未安装，目录列表也不代表完整安装清单。":component?"依据已核对的安装登记与明确的产品角色规则归入配套组件。未确认它专属于哪个软件，也不代表可独立启动。":archive?"根据普通文件的 ZIP 容器或 Windows MSI 安装数据库结构分类。载荷、可信度和可安装性未验证。":model?"已核对的 GGUF 模型文件。权重读取和运行验证不在此项范围。":"已保存的候选尚无足够可靠的类别证明，不把名称线索冒充已确认资产。"}</p></div><button type="button" disabled={!ready||loading} onClick={()=>setRefresh(x=>x+1)}>刷新{label}</button></header>
+ return <section className="card simple-library" aria-label={label+"项目库"}><header><div><h2>{label}</h2><p>{project?"已验证有限的 Python 源码与依赖结构并自动分类。不是确认独立身份、实际入口、归属或活跃开发状态。":installed?"目录已与安装注册位置核对，已识别的配套组件另列。未确认独立身份、软件归属或启动入口，仅匹配本次盘点范围；没有匹配不代表未安装，目录列表也不代表完整安装清单。":component?"依据已核对的安装登记与明确的产品角色规则归入配套组件。未确认它专属于哪个软件，也不代表可独立启动。":archive?"根据普通文件的 ZIP 容器或 Windows MSI 安装数据库结构分类。载荷、可信度和可安装性未验证。":model?"已核对的 GGUF 或 Safetensors 模型文件。权重读取、实际用途和运行验证不在此项范围。":"已保存的候选尚无足够可靠的类别证明，不把名称线索冒充已确认资产。"}</p></div><button type="button" disabled={!ready||loading} onClick={()=>setRefresh(x=>x+1)}>刷新{label}</button></header>
   <p role="status">{ready?status:"先在首页开始盘点，创建本地项目库。"}</p>
   {model&&<label>搜索 AI 模型 <input type="search" value={modelSearch} onChange={event=>setModelSearch(event.target.value)} placeholder="按名称、位置或格式" /></label>}
   {!loading&&ready&&!!rows.length&&!shown.length&&<p>{model&&query?"没有匹配的 AI 模型。":"当前类别暂无候选。"}</p>}

@@ -952,3 +952,5 @@ mod partial_witness_tests {
 pub mod shallow_zip_format;
 pub mod shallow_msi_format;
 pub mod shallow_gguf_format;
+
+pub mod shallow_safetensors_format;

@@ -17,14 +17,15 @@ pub(super) fn validated(report:&Value,root:&Value)->R<Option<(String,Vec<Value>)
     if files["policy"]!=crate::shallow_archive_files::POLICY||files["root_identity"]!=*root||
         ["name_candidates","withheld","unverified","rejected"].iter().any(|key|files[*key].as_u64().is_none()){return Err(invalid_report())}
     let model_items= match models {
-        Some(model) if model["policy"]==crate::shallow_archive_files::MODEL_POLICY
+        Some(model) if (model["policy"]==crate::shallow_archive_files::MODEL_POLICY && model.get("safetensors").is_none()
+                || model["policy"]==crate::shallow_archive_files::MODEL_POLICY_V2 && model.get("safetensors").is_some())
             && model["root_identity"]==*root && model["volume_instance"]==instance =>
                 model["items"].as_array().ok_or_else(invalid_report)?.as_slice(),
         Some(_) => return Err(invalid_report()),
         None => &[],
     };
     let mut identities=BTreeSet::new();
-    let mut paths=BTreeSet::new();let mut aliases_seen=[0u64;3];
+    let mut paths=BTreeSet::new();let mut aliases_seen=[0u64;4];
     for (item,model) in items.iter().map(|item|(item,false)).chain(model_items.iter().map(|item|(item,true))){
         let path=required_text(item,"relative_path")?;
         let proof=&item["proof"];
@@ -48,6 +49,7 @@ pub(super) fn validated(report:&Value,root:&Value)->R<Option<(String,Vec<Value>)
                 let expected = match proof["reason"].as_str(){
                     Some("msi_database_unconfirmed"|"msi_metadata_budget")=>1,
                     Some("gguf_structure_unconfirmed"|"gguf_structure_unsupported"|"gguf_metadata_budget")=>2,
+                    Some("safetensors_structure_unconfirmed"|"safetensors_structure_unsupported"|"safetensors_metadata_budget")=>3,
                     _=>0,
                 };
                 if slot!=expected {return Err(invalid_report())}
@@ -63,7 +65,8 @@ pub(super) fn validated(report:&Value,root:&Value)->R<Option<(String,Vec<Value>)
     };
     if Some(aliases_seen[0])!=observed_aliases(files)||
         files.get("msi").map_or(Some(0),observed_aliases)!=Some(aliases_seen[1])||
-        models.map_or(Some(0),observed_aliases)!=Some(aliases_seen[2]) {return Err(invalid_report())}
+        models.map_or(Some(0),observed_aliases)!=Some(aliases_seen[2])||
+        models.and_then(|m|m.get("safetensors")).map_or(Some(0),observed_aliases)!=Some(aliases_seen[3]) {return Err(invalid_report())}
     Ok(Some((instance.to_owned(),items.iter().chain(model_items).cloned().collect())))
 }
 fn valid_format(proof:&Value)->bool{
@@ -73,17 +76,18 @@ fn valid_format(proof:&Value)->bool{
                 (Some("zip"),Some("zip_header_and_directory_bounds_v1"))=>4168,
                 (Some("msi"),Some("msi_installer_database_structure_v1"))=>pandian_scanner::shallow_msi_format::MAX_BYTES_CHECKED,
                 (Some("gguf"),Some("gguf_model_structure_v1"))=>pandian_scanner::shallow_gguf_format::MAX_BYTES_CHECKED,
+                (Some("safetensors"),Some("safetensors_model_header_v1"))=>pandian_scanner::shallow_safetensors_format::MAX_BYTES_CHECKED,
                 _=>return false,
             };
             proof["bytes_checked"].as_u64().is_some_and(|n|n>0&&n<=cap)
         },
         Some("pending")=>proof["format"]=="unknown"&&proof["bytes_checked"].is_null()&&
-            matches!(proof["reason"].as_str(),Some("content_unavailable"|"zip_structure_unconfirmed"|"zip_structure_unsupported"|"msi_database_unconfirmed"|"msi_metadata_budget"|"gguf_structure_unconfirmed"|"gguf_structure_unsupported"|"gguf_metadata_budget")),
+            matches!(proof["reason"].as_str(),Some("content_unavailable"|"zip_structure_unconfirmed"|"zip_structure_unsupported"|"msi_database_unconfirmed"|"msi_metadata_budget"|"gguf_structure_unconfirmed"|"gguf_structure_unsupported"|"gguf_metadata_budget"|"safetensors_structure_unconfirmed"|"safetensors_structure_unsupported"|"safetensors_metadata_budget")),
         _=>false
     }
 }
 fn family(item:&Value)->&'static str{
-    if item["aliases"][0]["name_hint"]=="gguf"{"model_files"}else{"archive_files"}
+    if matches!(item["aliases"][0]["name_hint"].as_str(),Some("gguf"|"safetensors")){"model_files"}else{"archive_files"}
 }
 
 fn stable_id(volume:&str,root_file:&str,instance:&str,file_id:&str)->String{
@@ -280,3 +284,6 @@ mod msi_tests;
 
 #[cfg(all(test, target_os = "linux"))]
 mod model_tests;
+
+#[cfg(all(test, target_os = "linux"))]
+mod safetensors_tests;
