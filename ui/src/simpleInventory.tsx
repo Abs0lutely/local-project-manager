@@ -107,7 +107,7 @@ export function SimpleHome({ready,canStart,status,checking,prepare,recheck,onBus
  function requestStop(){
   if(!running.current||stopWanted.current||finishing.current)return;
   stopWanted.current=true;setStopping(true);
-  setProgress("正在停止盘点… 等待当前读取或已经开始的原子保存结束；不再启动其他盘，已保存记录保留。");
+  setProgress("正在停止盘点… 等待本盘读取或保存结束，不再启动其他盘，已保存记录保留。");
   if(scanId.current)void signalStop(scanId.current);
  }
  async function start(){
@@ -128,7 +128,7 @@ export function SimpleHome({ready,canStart,status,checking,prepare,recheck,onBus
    const done:Row[]=[];let inserted=0,revisited=0,automatic=0,installed=0;
    for(const target of list){
     if(stopWanted.current)break;
-    setProgress(`正在盘点 ${target.path}（已处理 ${done.length}/${list.length}，已确认保存的观察 ${inserted+revisited} 组）…`);
+    setProgress(`正在盘点 ${target.path}（已处理 ${done.length}/${list.length}，已保存 ${inserted+revisited} 组）…`);
     let row:Row;let dispatched=false;
     try{
      if(!target.volume_id)throw new Error("卷身份无法核对。");
@@ -179,9 +179,10 @@ export function SimpleHome({ready,canStart,status,checking,prepare,recheck,onBus
    }else if(finishOk&&completed)onComplete(completed.summary,completed.automatic,completed.installed);
   }
  }
- return <><section className="card simple-home" aria-labelledby="simple-home-heading">
+ return <><section className="card simple-home" aria-busy={busy} aria-labelledby="simple-home-heading">
   <h2 id="simple-home-heading">盘点我的软件与项目</h2>
-  <p>一键盘点所有可用固定盘，先浅查前三层目录名称，再有限核对项目依赖和源码结构。候选自动保存到项目库；符合证据要求的开发项目、已安装软件、已核主入口独立软件、已识别的配套组件、安装包及归档、AI 模型、整合包和资料集合自动分类，其余列入「未分类」，不会执行、移动或删除文件。</p>
+  {!busy&&<p>扫描全部可用固定盘，将候选保存到本地项目库。不会执行、移动或删除文件。</p>}
+  <details hidden={busy}><summary>盘点范围与识别方式</summary><p>一键盘点所有可用固定盘，先浅查前三层目录名称，再有限核对项目依赖和源码结构。候选自动保存到项目库；符合证据要求的开发项目、已安装软件、已核主入口独立软件、已识别的配套组件、安装包及归档、AI 模型、整合包和资料集合自动分类，其余列入「未分类」，不会执行、移动或删除文件。</p></details>
   {!ready&&<p role="status">{status}</p>}
   {!closeReady&&<p role="status">{closeListenerFailed?"窗口关闭保护未能启用，请重新打开盘点。":"正在准备窗口关闭保护；未就绪时不会开始盘点。"}</p>}
   <div className="actions"><button type="button" className="primary simple-start" disabled={busy||!canStart||!closeReady||closeDialog!==null||!!unfinishedScan.current} onClick={()=>void start()}>{busy?"正在盘点…":"开始盘点"}</button>
@@ -189,8 +190,10 @@ export function SimpleHome({ready,canStart,status,checking,prepare,recheck,onBus
    {ready&&<button disabled={busy} onClick={openLibrary}>打开项目库</button>}
    {!canStart&&!busy&&<button disabled={checking} onClick={recheck}>重新核对</button>}</div>
   {progress&&<p role="status" aria-live="polite">{progress}</p>}
+  {(!!skipped.length||!!results.length)&&<details><summary>查看各盘结果</summary>
   {!!skipped.length&&<ul className="simple-results" aria-label="本次未参加的盘符">{skipped.map(r=><li key={r.path}><strong>{r.path}</strong>　未参加：{r.reason}</li>)}</ul>}
   {!!results.length&&<ul className="simple-results">{results.map(r=><li key={r.path}><strong>{r.path}</strong>　{r.state}{r.saved?` · 已保存，新增 ${r.added} 组，更新 ${r.revisited} 组，自动开发项目 ${r.automatic} 组，安装登记匹配 ${r.installed} 组（含配套组件；其中已核独立软件 ${r.independent} 组）${r.conda?"，独立 Conda 工具 "+r.conda+" 组":""}，归档 ${r.archive} 个（待核或身份未确认 ${r.archiveUnverified} 个），AI 模型 ${r.model} 个（待核或身份未确认 ${r.modelUnverified} 个），资料集合 ${r.resource} 组（待核或身份未确认 ${r.resourceUnverified} 组），整合包 ${r.bundle} 组（待核或身份未确认 ${r.bundleUnverified} 组）`:""}</li>)}</ul>}
+  </details>}
  </section>{closeDialog&&createPortal(<div className="ordinary-close-backdrop">
   <div className="ordinary-close-dialog card" ref={closeDialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="ordinary-close-title"
    onKeyDown={e=>{
@@ -1097,6 +1100,7 @@ export function UnclassifiedLibrary({ready,visible,category="unclassified",onCat
   {detail?<section className="card candidate-detail" aria-label="候选详情">
    <h2 ref={detailHeading} tabIndex={-1}>{detail.name}</h2>
    {entryRefreshing&&<p role="status">正在更新此对象的入口资格，请稍候。</p>}
+   <p className="original-path">{detail.path}</p>
    <fieldset disabled={entryRefreshing} style={{border:0,padding:0,margin:0,minWidth:0}}>
    <OpenCandidateLocation key={"location-"+detail.id} candidateId={detail.id}/>
    {!detail.manualIgnored&&detail.manualLaunchAvailable&&(effective(detail)==="independent"||effective(detail)==="project"||effective(detail)==="bundle"||(effective(detail)==="installed"&&!detail.manualCategory))&&
@@ -1120,22 +1124,23 @@ export function UnclassifiedLibrary({ready,visible,category="unclassified",onCat
    }}/>
    </fieldset>
    <CandidateFacts row={detail} label={rowLabel(detail)} basis={rowBasis(detail)}/>
-  </section>:<section className="card simple-library" aria-label={label+"项目库"}><header><div><h2>{label}</h2><p>{ignoredView?"已忽略对象仅从普通项目库隐藏；原类别、识别证据及文件仍保留。可查看详情并恢复显示。":project?"包含自动核对及人工归入的开发项目。自动识别可依据 Python、Rust Cargo、Node 清单及源码文件元数据；人工分类不代表结构、归属、运行或活跃状态已验证。":independent?"包含自动核对及人工归入的独立软件。自动核对可依据安装登记与主入口；人工分类不代表入口或运行已验证。":installed?"目录与安装注册位置已核对，含已核主入口的独立软件；同一候选不重复计数，配套组件另列。没有匹配不代表未安装。":component?"依据已核对的安装登记与明确的产品角色规则归入配套组件。未确认它专属于哪个软件，也不代表可独立启动。":archive?"包含自动核对及人工归入的安装包及归档。自动核对可依据 ZIP/MSI 容器结构；人工分类不代表格式、载荷或可安装性已验证。":model?"包含自动核对及人工归入的 AI 模型。自动核对可依据 GGUF 或 Safetensors 结构；人工分类不代表格式、权重、用途或运行已验证。":resource?"包含自动核对及人工归入的资料与资源。自动核对可依据 Obsidian 配置与笔记结构；人工分类不代表结构已验证，不读取笔记正文。":bundle?"包含自动核对及人工归入的整合包。自动核对可依据启动引用、运行组件、应用及资源结构；人工分类不代表结构、运行或权重已验证。":"包含尚缺可靠类别证据或人工归入未分类的对象，不把名称线索或人工决定冒充已验证资产。"}</p></div><button type="button" disabled={!ready||loading} onClick={()=>setRefresh(x=>x+1)}>刷新{label}</button></header>
+  </section>:<section className="card simple-library" aria-label={label+"项目库"}><header><div><details><summary>类别说明</summary><p>{ignoredView?"已忽略对象仅从普通项目库隐藏；原类别、识别证据及文件仍保留。可查看详情并恢复显示。":project?"包含自动核对及人工归入的开发项目。自动识别可依据 Python、Rust Cargo、Node 清单及源码文件元数据；人工分类不代表结构、归属、运行或活跃状态已验证。":independent?"包含自动核对及人工归入的独立软件。自动核对可依据安装登记与主入口，或 Conda 同根工具结构；人工分类不代表入口或运行已验证。":installed?"目录与安装注册位置已核对，含已核主入口的独立软件；同一候选不重复计数，配套组件另列。没有匹配不代表未安装。":component?"依据已核对的安装登记与明确的产品角色规则归入配套组件。未确认它专属于哪个软件，也不代表可独立启动。":archive?"包含自动核对及人工归入的安装包及归档。自动核对可依据 ZIP/MSI 容器结构；人工分类不代表格式、载荷或可安装性已验证。":model?"包含自动核对及人工归入的 AI 模型。自动核对可依据 GGUF 或 Safetensors 结构；人工分类不代表格式、权重、用途或运行已验证。":resource?"包含自动核对及人工归入的资料与资源。自动核对可依据 Obsidian 配置与笔记结构；人工分类不代表结构已验证，不读取笔记正文。":bundle?"包含自动核对及人工归入的整合包。自动核对可依据启动引用、运行组件、应用及资源结构；人工分类不代表结构、运行或权重已验证。":"包含尚缺可靠类别证据或人工归入未分类的对象，不把名称线索或人工决定冒充已验证资产。"}</p></details></div><button type="button" disabled={!ready||loading} onClick={()=>setRefresh(x=>x+1)}>刷新{label}</button></header>
   <AddMissingItem ready={ready&&!loading} onLocate={id=>locateItem(id)} onAdded={(id,cat)=>locateItem(id,cat)}/>
-  <p role="status">{ready?tally:"先在首页开始盘点，创建本地项目库。"}</p>
+  {!!rows.length&&<details><summary>{label} · 当前显示 {shown.length} 项</summary><p>{tally}</p></details>}
+  <p role="status">{ready?status:"先在首页开始盘点，创建本地项目库。"}</p>
   <div className="actions">
-   <label className="simple-drive-filter">盘符
+   <label className="simple-drive-filter"><span className="filter-name">盘符</span>
     <select value={drive} onChange={event=>setDrive(event.target.value)} disabled={!ready||loading}>
      <option value="">全部盘符</option>
      {drives.map(letter=><option key={letter} value={letter}>{letter}:</option>)}
      {drive&&!drives.includes(drive)&&<option value={drive}>{drive}:（暂无保存记录）</option>}
     </select>
    </label>
-   <label>搜索 {label} <input ref={searchInput} type="search" value={search} onChange={event=>setSearch(event.target.value)} placeholder="按名称、位置或识别线索" /></label>
+   <label><span className="filter-name">搜索 {label}</span><input ref={searchInput} type="search" value={search} onChange={event=>setSearch(event.target.value)} placeholder={"搜索"+label+" · 名称、位置或识别线索"} /></label>
    <button type="button" disabled={!search} onClick={()=>{setSearch("");searchInput.current?.focus();}}>清除搜索</button>
   </div>
   {!loading&&ready&&!!rows.length&&!shown.length&&<p>{(drive||query)?"没有匹配的 "+label+"。":"当前类别暂无候选。"}</p>}
-  {!!shown.length&&<><p>单击选中，双击或按 Enter 查看详情。</p>
+  {!!shown.length&&<><p className="row-hint">单击选中，双击或按 Enter 查看详情。</p>
    <div className="simple-table-wrap" ref={tableWrap}><table><thead><tr><th scope="col">名称</th><th scope="col">类别</th><th scope="col">位置</th><th scope="col">识别线索</th></tr></thead>
    <tbody>{shown.map(r=><tr key={r.id} data-selected={r.id===selectedId} onClick={event=>{
     setSelectedId(r.id);
@@ -1143,7 +1148,7 @@ export function UnclassifiedLibrary({ready,visible,category="unclassified",onCat
    }} onDoubleClick={()=>openDetail(r)}>
     <td><button type="button" className="candidate-name" aria-pressed={r.id===selectedId} ref={r.id===selectedId?selectedButton:null}
      onKeyDown={event=>{if(event.key==="Enter"){event.preventDefault();openDetail(r);}}}>{r.name}</button></td>
-    <td>{rowLabel(r)}</td><td title={r.path}>{r.path}</td><td>{rowBasis(r)}</td>
+    <td title={rowLabel(r)}>{rowLabel(r)}</td><td title={r.path}>{r.path}</td><td title={rowBasis(r)}>{rowBasis(r)}</td>
    </tr>)}</tbody></table></div></>}
  </section>}
  </>;

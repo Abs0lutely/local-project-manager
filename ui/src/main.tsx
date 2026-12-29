@@ -11,6 +11,8 @@ import RuntimeReview from "./runtimeReview";
 import RuntimeGroups from "./runtimeGroups";
 import RulePacks from "./rulePacks";
 import {ProjectFileBackupHistory} from "./userBackup";
+import "./glass.css";
+import {preferences} from "./appearance";
 const CURRENT_CATALOG_SCHEMA=18;
 function text(x:unknown){return typeof x==="string"?x:"";}
 function obj(v:Json):Record<string,Json>{return v!==null&&typeof v==="object"&&!Array.isArray(v)?v:{};}
@@ -90,6 +92,16 @@ function RailIcon({id}:{id:string}){
 }
 type Page="home"|"discovery"|"library"|"rules"|"backup"|"run";
 function App(){
+ const [menu,setMenu]=useState(false);
+ const capsule=useRef<HTMLDivElement>(null);
+ useEffect(()=>{
+  if(!menu)return;
+  const close=(e:PointerEvent)=>{if(!capsule.current?.contains(e.target as Node))setMenu(false)};
+  const escape=(e:KeyboardEvent)=>{if(e.key==="Escape"){setMenu(false);capsule.current?.querySelector<HTMLButtonElement>("[aria-label=更多]")?.focus()}};
+  document.addEventListener("pointerdown",close);document.addEventListener("keydown",escape);
+  return ()=>{document.removeEventListener("pointerdown",close);document.removeEventListener("keydown",escape)};
+ },[menu]);
+ function appearance(page:string){setMenu(false);preferences(page)}
  const [tab,setTab]=useState<Page>("home");
  const [fold,setFold]=useState(()=>{try{return window.localStorage.getItem("pandian.navigation.compact")==="yes"}catch{return false}});
  const [ruleRevision,setRuleRevision]=useState(0);
@@ -131,9 +143,19 @@ function App(){
  function complete(summary:string,automatic:number,installed:number){setBatchSummary(summary);setLibraryMode(automatic>0?"project":installed>0?"installed":"unclassified");setTab("library");}
  function select(id:string){if(busy)return;setFocusedId(id);setLibraryMode("registered");navigate("library");}
  return <main className={"app-frame"+(fold?" rail-fold":"")}>
- <aside className="app-rail"><div className="rail-brand"><span className="product-mark" aria-hidden="true"><svg viewBox="0 0 28 28" width="24" height="24" fill="none" stroke="currentColor" strokeWidth="1.8"><path d="M4 8h8l2 2h10v12H4z"/><path d="m8 5 6 1 2 2h5"/></svg></span><b className="rail-text">盘点</b><button className="fold-button" onClick={()=>setFold(!fold)} aria-label={fold?"展开导航":"收起导航"} title={fold?"展开导航":"收起导航"}>{fold?"›":"‹"}</button></div>
- <div className="rail-label rail-text">工作区</div><nav aria-label="主要功能">{([["home","首页","开始或更新盘点"],["library","项目库","查找与管理条目"],["discovery","高级发现","选择范围与审阅"],["rules","识别规则","预检与导入"],["run","运行中心","核对入口和环境"],["backup","备份与恢复","保护本地记录"]] as const).map(([id,label,hint])=><button key={id} aria-label={label} aria-current={tab===id?"page":undefined} title={label} disabled={busy} onClick={()=>navigate(id)}><RailIcon id={id}/><span className="rail-text"><strong>{label}</strong><small>{hint}</small></span></button>)}</nav>
- <div className="rail-foot"><span className="rail-dot" aria-hidden="true"/><span className="rail-text">本地工作区</span></div></aside>
+ <aside className="app-rail">
+  <div className="capsule" ref={capsule}>
+   <button aria-label="返回首页" disabled={busy||tab==="home"} onClick={()=>navigate("home")}>←</button>
+   <b>盘点</b>
+   <button aria-label="更多" aria-expanded={menu} onClick={()=>setMenu(!menu)}>•••</button>
+   {menu&&<div className="pop">
+    <button onClick={()=>appearance("personal")}>个性化</button>
+    <button onClick={()=>appearance("settings")}>设置</button>
+    <button onClick={()=>{setFold(!fold);setMenu(false)}}>{fold?"展开导航":"收起导航"}</button>
+   </div>}
+  </div>
+  <nav aria-label="主要功能">{([["home","首页","开始或更新盘点"],["library","项目库","查找与管理条目"],["discovery","高级发现","选择范围与审阅"],["rules","识别规则","预检与导入"],["run","运行中心","核对入口和环境"],["backup","备份与恢复","保护本地记录"]] as const).map(([id,label,hint])=><button key={id} aria-label={label} aria-current={tab===id?"page":undefined} title={label} disabled={busy} onClick={()=>navigate(id)}><RailIcon id={id}/><span className="rail-text"><strong>{label}</strong><small>{hint}</small></span></button>)}</nav>
+ <button className="theme" onClick={()=>appearance("personal")}>◉　个性化</button></aside>
  <div className="app-space"><header className="app-titlebar"><div><small>个人工作区</small><h1>{tab==="home"?"首页":tab==="discovery"?"高级发现":tab==="library"?"项目库":tab==="rules"?"识别规则":tab==="run"?"运行中心":"备份与恢复"}</h1></div>{ready&&<details className="ready-info"><summary>本地项目库已就绪</summary><p>{status}</p><button disabled={busy||checking} onClick={()=>void check()}>重新核对</button></details>}</header>
  {tab!=="home"&&!ready&&<section className="card onboarding"><div className="onboard-number" aria-hidden="true">1</div><div><h2>创建我的项目库</h2><p>为软件和项目建一个本地索引。下一步可选盘符或目录；只有你点击扫描才开始读取。</p><div className="actions"><button className="primary" disabled={!canInitialize||checking||busy} onClick={()=>void initialize()}>创建我的项目库</button><button disabled={checking||busy} onClick={()=>void check()}>重新核对</button></div><p role="status">{status}</p></div></section>}
  <Location select={(id)=>void select(id)}/>
@@ -141,7 +163,20 @@ function App(){
  {advancedVisited&&<div hidden={tab!=="discovery"}><Discovery ready={ready} ruleRevision={ruleRevision} goLibrary={()=>{setLibraryMode("registered");navigate("library")}}/></div>}
  <div hidden={tab!=="library"}>
  {batchSummary&&<p className="simple-summary" role="status">{batchSummary}</p>}
- <div className="actions simple-library-tabs" aria-label="项目库分类"><button aria-pressed={libraryMode==="project"} onClick={()=>setLibraryMode("project")}>开发项目</button><button aria-pressed={libraryMode==="independent"} onClick={()=>setLibraryMode("independent")}>独立软件</button><button aria-pressed={libraryMode==="installed"} onClick={()=>setLibraryMode("installed")}>已安装软件（自动）</button><button aria-pressed={libraryMode==="component"} onClick={()=>setLibraryMode("component")}>配套组件（自动）</button><button aria-pressed={libraryMode==="model"} onClick={()=>setLibraryMode("model")}>AI 模型</button><button aria-pressed={libraryMode==="archive"} onClick={()=>setLibraryMode("archive")}>安装包及归档</button><button aria-pressed={libraryMode==="bundle"} onClick={()=>setLibraryMode("bundle")}>整合包</button><button aria-pressed={libraryMode==="resource"} onClick={()=>setLibraryMode("resource")}>资料与资源</button><button aria-pressed={libraryMode==="unclassified"} onClick={()=>setLibraryMode("unclassified")}>未分类</button><button aria-pressed={libraryMode==="ignored"} onClick={()=>setLibraryMode("ignored")}>已忽略</button><button aria-pressed={libraryMode==="registered"} onClick={()=>setLibraryMode("registered")}>已确认资产</button></div>
+ <div className="simple-library-tabs">
+  <select aria-label="项目库分类" value={libraryMode} onChange={event=>setLibraryMode(event.target.value as typeof libraryMode)}>
+   <optgroup label="类别">
+    <option value="independent">独立软件</option><option value="project">开发项目</option>
+    <option value="bundle">整合包</option><option value="model">AI 模型</option>
+    <option value="resource">资料与资源</option><option value="archive">安装包及归档</option>
+    <option value="unclassified">未分类</option>
+   </optgroup>
+   <optgroup label="其他视图">
+    <option value="installed">已安装软件（自动）</option><option value="component">配套组件（自动）</option>
+    <option value="ignored">已忽略</option><option value="registered">已确认资产</option>
+   </optgroup>
+  </select>
+ </div>
  <div hidden={libraryMode==="registered"}><UnclassifiedLibrary ready={ready} visible={tab==="library"&&libraryMode!=="registered"} category={libraryMode==="registered"?"unclassified":libraryMode} onCategoryChange={setLibraryMode}/></div>
  <div hidden={libraryMode!=="registered"}><LibraryView ready={ready} focusedId={focusedId} visible={tab==="library"&&libraryMode==="registered"}/></div>
  </div>
