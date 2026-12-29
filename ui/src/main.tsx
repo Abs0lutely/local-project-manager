@@ -1,3 +1,4 @@
+import CategoryPicker,{type LibraryMode} from "./CategoryPicker";
 import {version as releaseVersion} from "../package.json";
 import "./shell.css";
 import React,{useCallback,useEffect,useRef,useState} from "react";
@@ -107,7 +108,7 @@ function App(){
  const [fold,setFold]=useState(()=>{try{return window.localStorage.getItem("pandian.navigation.compact")==="yes"}catch{return false}});
  const [ruleRevision,setRuleRevision]=useState(0);
  const [busy,setBusy]=useState(false),[advancedVisited,setAdvancedVisited]=useState(false);
- const [libraryMode,setLibraryMode]=useState<"project"|"unclassified"|"independent"|"installed"|"component"|"archive"|"model"|"resource"|"bundle"|"ignored"|"registered">("unclassified");
+ const [libraryMode,setLibraryMode]=useState<LibraryMode>("unclassified");
  const [batchSummary,setBatchSummary]=useState("");
  function navigate(target:Page){if(busy)return;if(target==="discovery")setAdvancedVisited(true);setTab(target);}
  useEffect(()=>{try{window.localStorage.setItem("pandian.navigation.compact",fold?"yes":"no")}catch{}},[fold]);
@@ -164,20 +165,7 @@ function App(){
  {advancedVisited&&<div hidden={tab!=="discovery"}><Discovery ready={ready} ruleRevision={ruleRevision} goLibrary={()=>{setLibraryMode("registered");navigate("library")}}/></div>}
  <div hidden={tab!=="library"}>
  {batchSummary&&<p className="simple-summary" role="status">{batchSummary}</p>}
- <div className="simple-library-tabs">
-  <select aria-label="项目库分类" value={libraryMode} onChange={event=>setLibraryMode(event.target.value as typeof libraryMode)}>
-   <optgroup label="类别">
-    <option value="independent">独立软件</option><option value="project">开发项目</option>
-    <option value="bundle">整合包</option><option value="model">AI 模型</option>
-    <option value="resource">资料与资源</option><option value="archive">安装包及归档</option>
-    <option value="unclassified">未分类</option>
-   </optgroup>
-   <optgroup label="其他视图">
-    <option value="installed">已安装软件（自动）</option><option value="component">配套组件（辅助）</option>
-    <option value="ignored">已忽略</option><option value="registered">已确认资产</option>
-   </optgroup>
-  </select>
- </div>
+ <CategoryPicker value={libraryMode} onChange={setLibraryMode}/>
  <div hidden={libraryMode==="registered"}><UnclassifiedLibrary ready={ready} visible={tab==="library"&&libraryMode!=="registered"} category={libraryMode==="registered"?"unclassified":libraryMode} onCategoryChange={setLibraryMode}/></div>
  <div hidden={libraryMode!=="registered"}><LibraryView ready={ready} focusedId={focusedId} visible={tab==="library"&&libraryMode==="registered"}/></div>
  </div>

@@ -1,0 +1,10 @@
+.app-frame .simple-library-tabs .sort-categories{margin-left:6px;padding-inline:12px;background-color:rgb(var(--tint)/.9)}
+.category-order{width:min(410px,94vw);max-height:90vh;border:1px solid var(--rim);border-radius:22px;padding:20px;color:var(--ink);background:rgb(var(--tint))}
+.category-order::backdrop{background:#081b3666}
+.category-order ol{margin:8px 0;padding:0}
+.category-order li{display:flex;gap:8px;align-items:center;padding:5px;border-bottom:1px solid var(--line);cursor:grab}
+.category-order strong{flex:1}
+.category-order li:hover{background:var(--fill)}
+.app-frame .category-order li button{width:34px;margin:0;padding:4px;justify-content:center}
+.category-order [role=status]{min-height:1.6em;margin:8px 0}
+.category-order .primary{float:right}
