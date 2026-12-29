@@ -153,7 +153,7 @@ export function SimpleHome({ready,canStart,status,checking,prepare,recheck,onBus
    const registryPartial=done.some(r=>r.saved&&r.registryPartial),positionLimited=done.some(r=>r.saved&&r.positionLimited);
    const coverageNote=saved?((registryPartial?" 部分安装登记无法读取；已核实的条目仍已保存。":"")+(positionLimited?" 部分安装位置未能核对。":"")+" 安装登记只匹配本次范围；没有匹配不代表未安装。"):"";
    const total=(key:"automatic"|"installed"|"independent"|"conda"|"archive"|"archiveUnverified"|"model"|"modelUnverified"|"resource"|"resourceUnverified"|"bundle"|"bundleUnverified")=>done.reduce((sum,row)=>sum+(row.saved?row[key]:0),0);
-   const classTotals=saved?` 本次确认保存结果的自动分类：开发项目 ${total("automatic")} 组、安装登记匹配 ${total("installed")} 组（其中已核独立软件 ${total("independent")} 组，另有配套组件）${total("conda")?"、独立 Conda 工具 "+total("conda")+" 组":""}、已核安装包及归档 ${total("archive")} 个（${total("archiveUnverified")} 个待核或身份未确认）、AI 模型 ${total("model")} 个（${total("modelUnverified")} 个待核或身份未确认）、Obsidian 资料集合 ${total("resource")} 组（${total("resourceUnverified")} 组待核或身份未确认）、AI 整合包 ${total("bundle")} 组（${total("bundleUnverified")} 组待核或身份未确认）。有可靠身份的待核文件可在未分类查看。`:"";
+   const classTotals=saved?` 本次确认保存结果的自动分类：开发项目 ${total("automatic")} 组、安装登记匹配 ${total("installed")} 组（其中已核独立软件 ${total("independent")} 组，另有配套组件）${total("conda")?"、独立 Conda 工具 "+total("conda")+" 组":""}、已核安装包及归档 ${total("archive")} 个（${total("archiveUnverified")} 个待核或身份未确认）、AI 模型文件 ${total("model")} 个（${total("modelUnverified")} 个待核或身份未确认）、Obsidian 资料集合 ${total("resource")} 组（${total("resourceUnverified")} 组待核或身份未确认）、AI 整合包 ${total("bundle")} 组（${total("bundleUnverified")} 组待核或身份未确认）。有可靠身份的待核文件可在未分类查看。`:"";
    const summary=scanOutcome(plan,done,inserted,revisited,stopWanted.current,stopConfirmed)+classTotals+coverageNote;
    setProgress(summary);
    if(saved)completed={summary,automatic,installed};
@@ -266,7 +266,7 @@ function readLaunchChoices(raw:unknown):LaunchChoice[]{
   return {id,source:item.source,path:item.path,cwd:item.cwd,customCwd:item.custom_cwd as string|undefined};
  });
 }
-type DisplayRow={id:string;condaTool?:boolean;launchChoices?:LaunchChoice[];manualLaunchAvailable?:boolean;manualLaunchEntry?:{path:string;cwd:string};observation?:Observation;manualRecordedAt?:string;manualAdded?:boolean;manualFile?:boolean;automaticMatches?:DisplayRow[];manualIgnored?:boolean;automaticEffective?:ManualCategory;additionalCollection?:{category:ManualCategory;path:string;report:string;observation?:Observation};manualCategory?:ManualCategory;categoryEditable?:boolean;name:string;path:string;drive:string|null;family:string;members:number;category:Category;historical:boolean;projectLanguage?:string;projectEntry?:string;projectBasis?:string;installedBasis?:string;mainEntry?:string;componentReason?:string;componentSource?:string;archiveBasis?:string;aliasPaths?:string[];modelFormat?:string;detailEvidence?:DetailEvidence};
+type DisplayRow={id:string;condaTool?:boolean;launchChoices?:LaunchChoice[];manualLaunchAvailable?:boolean;manualLaunchEntry?:{path:string;cwd:string};observation?:Observation;manualRecordedAt?:string;manualAdded?:boolean;manualFile?:boolean;automaticMatches?:DisplayRow[];manualIgnored?:boolean;automaticEffective?:ManualCategory;additionalCollection?:{category:ManualCategory;path:string;report:string;observation?:Observation};manualCategory?:ManualCategory;categoryEditable?:boolean;name:string;path:string;drive:string|null;family:string;members:number;category:Category;historical:boolean;projectLanguage?:string;projectEntry?:string;projectBasis?:string;installedBasis?:string;mainEntry?:string;componentReason?:string;componentSource?:string;archiveBasis?:string;aliasPaths?:string[];modelFormat?:string;modelQuantization?:string;modelVersions?:DisplayRow[];modelGroup?:{architecture:string;sizeLabel:string;baseRepo:string;shape:string;tensorCount:number};detailEvidence?:DetailEvidence};
 function sameVolumeIdentity(v:unknown,root:Record<string,unknown>):boolean{
  return obj(v)&&v.volume_id===root.volume_id&&typeof v.file_id==="string"&&!!v.file_id;
 }
@@ -394,7 +394,7 @@ function savedDrive(root:string):string|null{
  return /^(?:\\\\\?\\)?([a-z]):[\\/]/i.exec(root)?.[1].toUpperCase()??null;
 }
 function displayRows(value:Json):LibraryListing{
- if(!obj(value)||!exact(value,["items","reports","global_revision"])||!Array.isArray(value.items)||!Array.isArray(value.reports)||!count(value.global_revision))throw malformed();
+ if(!obj(value)||!exact(value,["items","reports","global_revision",...(Object.hasOwn(value,"model_variant_groups")?["model_variant_groups"]:[])])||!Array.isArray(value.items)||!Array.isArray(value.reports)||!count(value.global_revision))throw malformed();
  const reports=new Map<string,Record<string,unknown>&{root_path:string;drive:string|null}>();
  const drives=new Set<string>();
  for(const r of value.reports){
@@ -516,9 +516,10 @@ function displayRows(value:Json):LibraryListing{
       :(msi?"Windows MSI 安装包数据库结构":zip?"ZIP 容器结构线索":p.reason==="content_unavailable"?"文件内容无法读取，格式待核":p.reason==="msi_metadata_budget"?"MSI 元数据超出本次核对限额，格式待核":p.reason==="msi_database_unconfirmed"?"MSI 安装数据库未能核实，格式待核":p.reason==="zip_structure_unsupported"?"超出本次支持范围，格式待核":"ZIP 结构未能核实，格式待核");
    const archiveLimitation=model?"":" · "+(msi?"载荷、可信度与可安装性未验证":"内容、用途与是否安装器未确认");
    const path=r.root_path.replace(/[\\/]$/,"")+"/"+i.relative_file_path;
+    const quantization=gguf&&obj(p.gguf_identity)&&typeof p.gguf_identity.quantization==="string"?p.gguf_identity.quantization:undefined;
    rows.push({id:i.provisional_id,name:i.relative_file_path.split("/").at(-1)!,path,drive:r.drive,family:model?(safetensors?"Safetensors 模型文件":gguf?"GGUF 模型文件":"模型文件"):"归档文件",members:e.aliases.length,category:verified?(model?"model":"archive"):"unclassified",historical:false,
-       modelFormat:safetensors?"Safetensors":gguf?"GGUF":undefined,
-       aliasPaths:model?e.aliases.flatMap(alias=>obj(alias)&&relative(alias.relative_path)?[alias.relative_path]:[]):undefined,
+       modelFormat:safetensors?"Safetensors":gguf?"GGUF":undefined,modelQuantization:quantization,
+       aliasPaths:model?e.aliases.flatMap(alias=>obj(alias)&&relative(alias.relative_path)?[r.root_path.replace(/[\\/]$/,"")+"/"+alias.relative_path]:[]):undefined,
        detailEvidence:{kind:"file",format,sizeBytes:p.size_bytes,model,basis:fileBasis+archiveLimitation},
        archiveBasis:fileBasis+" · "+p.size_bytes.toLocaleString("zh-CN")+" 字节"+archiveLimitation});
    continue;
@@ -543,13 +544,39 @@ function displayRows(value:Json):LibraryListing{
       projectBasis:evidence.join("；另有 ")}:node.projectBasis?node:rust;
   rows.push({id:i.provisional_id,name:python.source?.packageName??(rel==="."?root:rel.split("/").at(-1)!),path,drive:r.drive,family:i.source_family==="project_names"?"项目名称线索":"运行软件名称线索",members:i.group_evidence.observed_members.length,...(verifiedInstallation(i,reports)??projectProof)});
  }
- return {rows:rows.map(row=>{
+ const physical=rows.map(row=>{
     const observation=observations.get(row.id);
     const staleObservation=!row.manualAdded&&observation?.state!=="observed";
     const historical=row.historical||staleObservation;
     const detailEvidence=row.detailEvidence?.kind==="project"?{...row.detailEvidence,sources:row.detailEvidence.sources.map(source=>({...source,historical:source.historical||staleObservation}))}:row.detailEvidence;
     return {...row,...manual.get(row.id),...launchChoices.get(row.id),observation,historical,detailEvidence};
- }),drives:[...drives].sort(),revision:value.global_revision};
+  });
+ const groupRows:DisplayRow[]=[],grouped=new Set<string>();
+ const physicalById=new Map(physical.map(row=>[row.id,row]));
+ if(value.model_variant_groups!==undefined){
+  if(!Array.isArray(value.model_variant_groups))throw malformed();
+  for(const g of value.model_variant_groups){
+   if(!obj(g)||!digest(g.group_id)||ids.has(g.group_id)||typeof g.name!=="string"||!g.name||
+      typeof g.architecture!=="string"||typeof g.size_label!=="string"||typeof g.base_repo!=="string"||
+      !digest(g.shape_sha256)||!count(g.tensor_count)||!Array.isArray(g.members)||g.members.length<2)throw malformed();
+   ids.add(g.group_id);
+   const members:DisplayRow[]=[],quants=new Set<string>();
+   for(const m of g.members){
+    if(!obj(m)||!digest(m.candidate_id)||typeof m.quantization!=="string"||quants.has(m.quantization)||grouped.has(m.candidate_id))throw malformed();
+    const row=physicalById.get(m.candidate_id);
+    if(!row||row.category!=="model"||row.manualCategory||row.manualIgnored||row.modelFormat!=="GGUF"||
+       row.modelQuantization!==m.quantization||row.drive!== (members[0]?.drive??row.drive))throw malformed();
+    grouped.add(row.id);quants.add(m.quantization);members.push(row);
+   }
+   groupRows.push({id:g.group_id,name:g.name,path:members.length+" 个量化版本",drive:members[0].drive,
+    family:"GGUF 多量化版本",members:members.length,category:"model",historical:members.some(m=>m.historical),
+    modelFormat:"GGUF",modelVersions:members,modelGroup:{architecture:g.architecture,sizeLabel:g.size_label,
+      baseRepo:g.base_repo,shape:g.shape_sha256,tensorCount:g.tensor_count},
+    aliasPaths:members.flatMap(m=>[m.path,...(m.aliasPaths??[])]),
+    archiveBasis:"模型标识、来源、架构、规模与张量名称及维度一致；量化类型不同（未读取权重）"});
+  }
+ }
+ return {rows:[...physical.filter(row=>!grouped.has(row.id)),...groupRows],drives:[...drives].sort(),revision:value.global_revision};
 }
 function CandidateFacts({row,label,basis}:{row:DisplayRow;label:string;basis:string}){
  const evidence=row.detailEvidence;
@@ -613,7 +640,7 @@ function CandidateFacts({row,label,basis}:{row:DisplayRow;label:string;basis:str
   facts.push(["已观察的标记目录",evidence.marker??"未知"],["已观察的配置文件",evidence.config??"未知"]);
  }
  if(file){
-  facts.push(["格式",file.format??"未知"],[file.model?"量化":"可安装性","未知"]);
+  facts.push(["格式",file.format??"未知"],[file.model?"量化":"可安装性",row.modelQuantization??"未知"]);
   if(file.model)facts.push(["模型权重","未验证"]);
  }
  return <dl>{facts.map(([name,value])=><React.Fragment key={name}><dt>{name}</dt><dd>{value}</dd></React.Fragment>)}</dl>;
@@ -1021,7 +1048,7 @@ export function UnclassifiedLibrary({ready,visible,category="unclassified",onCat
  const hiddenCount=rows.filter(row=>row.manualIgnored===true).length;
  const totals=rows.reduce((counts,row)=>{if(row.manualIgnored===true)return counts; const key=effective(row);counts[key]=(counts[key]??0)+1;return counts;},{} as Partial<Record<Category,number>>);
  const tally=rows.length?("已保存 "+(rows.length-hiddenCount)+" 组可见候选，其中 "+(["project","independent","installed","component","archive","model","resource","bundle","unclassified"] as const)
-    .map(key=>(key==="project"?manualLabels.project:categoryLabel(key))+" "+(totals[key]??0)+" "+(key==="archive"||key==="model"?"个":"组")).join("，")+"；已忽略 "+hiddenCount+" 组"):status;
+    .map(key=>(key==="project"?manualLabels.project:categoryLabel(key))+" "+(totals[key]??0)+" "+(key==="model"?"个主项":key==="archive"?"个":"组")).join("，")+"；已忽略 "+hiddenCount+" 组"):status;
  const rowLabel=(row:DisplayRow)=>row.manualAdded?manualLabels[row.manualCategory??"unclassified"]+"（人工添加）":row.manualCategory?manualLabels[row.manualCategory]+"（人工）":
     row.condaTool?"独立软件 · Conda 工具":row.category==="independent"?(row.historical?"独立软件 · 已保存安装线索":"独立软件 · 已安装"):categoryLabel(effective(row));
  const recognitionBasis=(r:DisplayRow)=>{
@@ -1036,14 +1063,14 @@ export function UnclassifiedLibrary({ready,visible,category="unclassified",onCat
     (r.mainEntry?" · 主入口："+r.mainEntry+"（未执行）":"")+
     (r.category==="component"?" · "+r.componentReason+" · 规则来源："+r.componentSource:"");
  };
- const rowBasis=(r:DisplayRow)=>r.manualAdded?recognitionBasis(r):observationShort(r.observation)+" · "+recognitionBasis(r);
+ const rowBasis=(r:DisplayRow)=>r.modelVersions?recognitionBasis(r):r.manualAdded?recognitionBasis(r):observationShort(r.observation)+" · "+recognitionBasis(r);
  const searchBasis=ignoredView||archive||installed||component||category==="unclassified";
  const query=search.trim().toLowerCase();
  const pathQuery=query.replaceAll("\\","/");
  const registered=(r:DisplayRow)=>r.category==="installed"||(r.category==="independent"&&!r.condaTool);
  const shown=rows.filter(r=>(ignoredView?r.manualIgnored===true:r.manualIgnored!==true&&(installed?(registered(r)||r.automaticMatches?.some(registered)):component?(r.category==="component"||r.automaticMatches?.some(a=>a.category==="component")):effective(r)===category))&&(!drive||r.drive===drive)&&(!query||
     [r.path,...(r.aliasPaths??[])].some(path=>path.toLowerCase().replaceAll("\\","/").includes(pathQuery))||
-    [r.name,r.modelFormat,r.family,r.mainEntry,r.installedBasis,r.projectLanguage,r.projectEntry,r.projectBasis,...(r.automaticMatches??[]).map(a=>a.name)].some(text=>text?.toLowerCase().includes(query))||
+    [r.name,r.modelFormat,r.modelQuantization,r.family,r.mainEntry,r.installedBasis,r.projectLanguage,r.projectEntry,r.projectBasis,...(r.modelVersions??[]).flatMap(m=>[m.name,m.modelQuantization]),...(r.automaticMatches??[]).map(a=>a.name)].some(text=>text?.toLowerCase().includes(query))||
     searchBasis&&rowBasis(r).toLowerCase().includes(query)));
  const current=ready&&visible&&navigation?.category===category?navigation:null;
  const target=shown.find(row=>row.id===current?.id);
@@ -1058,12 +1085,13 @@ export function UnclassifiedLibrary({ready,visible,category="unclassified",onCat
  },[loading,current,target,detail,selectedId,selectionVisible]);
  useEffect(()=>{
   if(!locate||loading||category!==locate.category)return;
-  if(rows.some(r=>r.id===locate.id)){
-   setSelectedId(locate.id);setNavigation({id:locate.id,category,inDetail:true});setLocate(null);
+  const located=rows.find(r=>r.id===locate.id||r.modelVersions?.some(m=>m.id===locate.id));
+  if(located){
+   setSelectedId(located.id);setNavigation({id:located.id,category,inDetail:true});setLocate(null);
   }
  },[locate,loading,category,rows]);
  function locateItem(id:string,cat?:Category){
-  const row=rows.find(r=>r.id===id);
+  const row=rows.find(r=>r.id===id||r.modelVersions?.some(m=>m.id===id));
   const target=cat??(row?.manualIgnored?"ignored":row?effective(row):"unclassified");
   setDrive("");setSearches(prior=>({...prior,[target]:""}));setLocate({id,category:target});
   if(target!==category)onCategoryChange?.(target);
@@ -1101,6 +1129,22 @@ export function UnclassifiedLibrary({ready,visible,category="unclassified",onCat
    <h2 ref={detailHeading} tabIndex={-1}>{detail.name}</h2>
    {entryRefreshing&&<p role="status">正在更新此对象的入口资格，请稍候。</p>}
    <p className="original-path">{detail.path}</p>
+   {detail.modelVersions&&detail.modelGroup?<section aria-label="模型量化版本">
+    <p>作为一个模型主项显示；保留各文件的独立记录。模型身份根据 GGUF 声明及张量结构核对，不表示权重相同。</p>
+    <dl><dt>架构</dt><dd>{detail.modelGroup.architecture}</dd><dt>规模</dt><dd>{detail.modelGroup.sizeLabel}</dd>
+     <dt>基础模型来源声明</dt><dd>{detail.modelGroup.baseRepo}</dd>
+     <dt>张量结构</dt><dd>{detail.modelGroup.tensorCount} 项名称及维度相同</dd></dl>
+    {detail.modelVersions.map(member=><section key={member.id} className="card" aria-label={member.modelQuantization+" 量化版本"}>
+     <h3>{member.modelQuantization}</h3><p className="original-path">{member.path}</p>
+     {(member.aliasPaths??[]).filter(path=>path!==member.path).map(path=><p key={path}>其他文件路径：{path}</p>)}
+     <fieldset disabled={entryRefreshing} style={{border:0,padding:0,margin:0,minWidth:0}}>
+      <OpenCandidateLocation candidateId={member.id}/>
+      <ChangeCandidateCategory row={member} revision={revision} onSaved={()=>refreshEntryEligibility()}/>
+      <CandidateVisibility row={member} revision={revision} onSaved={()=>refreshEntryEligibility()}/>
+     </fieldset>
+     <CandidateFacts row={member} label={rowLabel(member)} basis={rowBasis(member)}/>
+    </section>)}
+   </section>:<>
    <fieldset disabled={entryRefreshing} style={{border:0,padding:0,margin:0,minWidth:0}}>
    <OpenCandidateLocation key={"location-"+detail.id} candidateId={detail.id}/>
    {!detail.manualIgnored&&detail.manualLaunchAvailable&&(effective(detail)==="independent"||effective(detail)==="project"||effective(detail)==="bundle"||(effective(detail)==="installed"&&!detail.manualCategory))&&
@@ -1124,6 +1168,7 @@ export function UnclassifiedLibrary({ready,visible,category="unclassified",onCat
    }}/>
    </fieldset>
    <CandidateFacts row={detail} label={rowLabel(detail)} basis={rowBasis(detail)}/>
+   </>}
   </section>:<section className="card simple-library" aria-label={label+"项目库"}><header><div><details><summary>类别说明</summary><p>{ignoredView?"已忽略对象仅从普通项目库隐藏；原类别、识别证据及文件仍保留。可查看详情并恢复显示。":project?"包含自动核对及人工归入的开发项目。自动识别可依据 Python、Rust Cargo、Node 清单及源码文件元数据；人工分类不代表结构、归属、运行或活跃状态已验证。":independent?"包含自动核对及人工归入的独立软件。自动核对可依据安装登记与主入口，或 Conda 同根工具结构；人工分类不代表入口或运行已验证。":installed?"目录与安装注册位置已核对，含已核主入口的独立软件；同一候选不重复计数，配套组件另列。没有匹配不代表未安装。":component?"依据已核对的安装登记与明确的产品角色规则归入配套组件。未确认它专属于哪个软件，也不代表可独立启动。":archive?"包含自动核对及人工归入的安装包及归档。自动核对可依据 ZIP/MSI 容器结构；人工分类不代表格式、载荷或可安装性已验证。":model?"包含自动核对及人工归入的 AI 模型。自动核对可依据 GGUF 或 Safetensors 结构；人工分类不代表格式、权重、用途或运行已验证。":resource?"包含自动核对及人工归入的资料与资源。自动核对可依据 Obsidian 配置与笔记结构；人工分类不代表结构已验证，不读取笔记正文。":bundle?"包含自动核对及人工归入的整合包。自动核对可依据启动引用、运行组件、应用及资源结构；人工分类不代表结构、运行或权重已验证。":"包含尚缺可靠类别证据或人工归入未分类的对象，不把名称线索或人工决定冒充已验证资产。"}</p></details></div><button type="button" disabled={!ready||loading} onClick={()=>setRefresh(x=>x+1)}>刷新{label}</button></header>
   <AddMissingItem ready={ready&&!loading} onLocate={id=>locateItem(id)} onAdded={(id,cat)=>locateItem(id,cat)}/>
   {!!rows.length&&<details><summary>{label} · 当前显示 {shown.length} 项</summary><p>{tally}</p></details>}

@@ -5,26 +5,26 @@ use std::{io::{Read,Seek,SeekFrom},path::Path};
 
 pub fn observe(root:&Path,identity:&Value,instance:&str,rel:&str,expected_size:u64)->Option<Value>{
     observe_format(root, identity, instance, rel, expected_size, "zip",
-        "zip_header_and_directory_bounds_v1", zip_structure)
+        "zip_header_and_directory_bounds_v1", |f,n|(zip_structure(f,n),None))
 }
 
 pub fn observe_msi(root:&Path,identity:&Value,instance:&str,rel:&str,expected_size:u64)->Option<Value>{
     observe_format(root, identity, instance, rel, expected_size, "msi",
-        "msi_installer_database_structure_v1", crate::shallow_msi_format::check)
+        "msi_installer_database_structure_v1", |f,n|(crate::shallow_msi_format::check(f,n),None))
 }
 
 pub fn observe_gguf(root:&Path,identity:&Value,instance:&str,rel:&str,expected_size:u64)->Option<Value>{
     observe_format(root, identity, instance, rel, expected_size, "gguf",
-        "gguf_model_structure_v1", crate::shallow_gguf_format::check)
+        "gguf_model_structure_v1", crate::shallow_gguf_format::check_with_identity)
 }
 
 pub fn observe_safetensors(root:&Path,identity:&Value,instance:&str,rel:&str,expected_size:u64)->Option<Value>{
     observe_format(root, identity, instance, rel, expected_size, "safetensors",
-        "safetensors_model_header_v1", crate::shallow_safetensors_format::check)
+        "safetensors_model_header_v1", |f,n|(crate::shallow_safetensors_format::check(f,n),None))
 }
 
 fn observe_format(root:&Path,identity:&Value,instance:&str,rel:&str,expected_size:u64,
-    format:&'static str, reason:&'static str, check:impl FnOnce(&mut std::fs::File,u64)->FormatCheck)->Option<Value>{
+    format:&'static str, reason:&'static str, check:impl FnOnce(&mut std::fs::File,u64)->(FormatCheck,Option<Value>))->Option<Value>{
     if !clean_absolute(root)||!relative(rel)||rel=="." {return None}
     let roots=Dir::chain(root).ok()?;
     let anchor=roots.last()?;
@@ -38,14 +38,14 @@ fn observe_format(root:&Path,identity:&Value,instance:&str,rel:&str,expected_siz
     let first=dir.regular_stamp(name).ok()?;
     if first["size"].as_u64()!=Some(expected_size)||first["identity"]["volume_id"]!=identity["volume_id"] {return None}
     // A metadata-proven ordinary file remains a candidate when content cannot be read.
-    let outcome=match dir.regular(name){
+    let (outcome,gguf_identity)=match dir.regular(name){
         Ok(mut f)=>{
             if stable_stamp(&f,false).ok()?!=first{return None}
             let result=check(&mut f,expected_size);
             if stable_stamp(&f,false).ok()?!=first{return None}
             result
         },
-        Err(_)=>FormatCheck::Pending("content_unavailable"),
+        Err(_)=>(FormatCheck::Pending("content_unavailable"),None),
     };
     if dir.regular_stamp(name).ok()?!=first||
        Dir::chain(root).ok()?.last()?.identity().as_ref()!=Some(identity)||
@@ -55,10 +55,12 @@ fn observe_format(root:&Path,identity:&Value,instance:&str,rel:&str,expected_siz
         FormatCheck::Pending(reason)=>("pending",reason,None),
         FormatCheck::Rejected(reason)=>("rejected",reason,None),
     };
-    Some(json!({"file_identity":first["identity"],"size_bytes":expected_size,
+    let mut proof=json!({"file_identity":first["identity"],"size_bytes":expected_size,
         "status":status,"reason":reason,"format":if status=="verified"{format}else{"unknown"},
         "metadata_stamp":first,"bytes_checked":checked,
-        "payload_verified":false,"installer_verified":false}))
+        "payload_verified":false,"installer_verified":false});
+    if let Some(identity)=gguf_identity{proof["gguf_identity"]=identity;}
+    Some(proof)
 }
 fn u16_at(b:&[u8],n:usize)->Option<u16>{Some(u16::from_le_bytes(b.get(n..n+2)?.try_into().ok()?))}
 fn u32_at(b:&[u8],n:usize)->Option<u32>{Some(u32::from_le_bytes(b.get(n..n+4)?.try_into().ok()?))}

@@ -502,7 +502,12 @@ fn list_snapshot(tx: &rusqlite::Transaction<'_>, normal_roles: bool) -> R<Value>
         refresh_basis.project(&mut items);
         manual_entry::project(tx,&mut items,&json!(reports))?;
     }
-    Ok(json!({"items":items,"reports":reports,"global_revision":revision}))
+    let mut result=json!({"items":items,"reports":reports,"global_revision":revision});
+    if normal_roles {
+        let groups=model_variant_groups::project(result["items"].as_array().expect("library items"));
+        if !groups.is_empty(){result["model_variant_groups"]=json!(groups);}
+    }
+    Ok(result)
 }
 
 fn read_report(data: &Path, p: &Value) -> R<Value> {
@@ -679,3 +684,5 @@ mod installed_tests;
 
 #[cfg(all(test, target_os = "linux"))]
 mod traditional_installation_tests;
+
+mod model_variant_groups;

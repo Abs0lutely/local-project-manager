@@ -70,6 +70,10 @@ pub(super) fn validated(report:&Value,root:&Value)->R<Option<(String,Vec<Value>)
     Ok(Some((instance.to_owned(),items.iter().chain(model_items).cloned().collect())))
 }
 fn valid_format(proof:&Value)->bool{
+    if let Some(identity)=proof.get("gguf_identity"){
+        if proof["status"]!="verified"||proof["format"]!="gguf"||
+            !pandian_scanner::shallow_gguf_format::valid_identity(identity){return false;}
+    }
     match proof["status"].as_str(){
         Some("verified")=>{
             let cap = match (proof["format"].as_str(),proof["reason"].as_str()){
@@ -144,11 +148,13 @@ pub(super) fn list(tx:&Transaction<'_>,basis:&Basis)->R<Vec<Value>>{
         let stored_family:String=r.get(11)?;
         if stored_family!=family(&evidence)||*expected_root!=root||expected_instance!=&instance||expected!=&evidence||evidence["relative_path"]!=path||
            stable_id(&volume,&root_file,&instance,&file_id)!=id{return Err(invalid_report())}
-        result.push(json!({"provisional_id":id,"root_identity":root,"source_family":stored_family,
+        let mut row=json!({"provisional_id":id,"root_identity":root,"source_family":stored_family,
             "relative_file_path":path,"category":if evidence["proof"]["status"]=="verified"{
                 if stored_family=="model_files"{"model"}else{"archive"}
             }else{"unclassified"},"file_evidence":evidence,"last_report_digest":key,
-            "first_seen":r.get::<_,String>(8)?,"last_seen":r.get::<_,String>(9)?,"last_seen_revision":r.get::<_,i64>(10)?}));
+            "first_seen":r.get::<_,String>(8)?,"last_seen":r.get::<_,String>(9)?,"last_seen_revision":r.get::<_,i64>(10)?});
+        if row["file_evidence"]["proof"].get("gguf_identity").is_some(){row["model_variant_scope"]=json!(instance);}
+        result.push(row);
     }
     Ok(result)
 }
