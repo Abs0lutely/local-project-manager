@@ -910,30 +910,39 @@ function ChooseLaunchEntry({row,onSaved}:{row:DisplayRow;onSaved:(entries:Launch
  </div>;
 }
 function ChangeCandidateCategory({row,revision,onSaved}:{row:DisplayRow;revision:number;onSaved:(value:ManualCategory,revision:number)=>void}){
- const [editing,setEditing]=useState(false),[target,setTarget]=useState<ManualCategory|"">(""),[busy,setBusy]=useState(false),[notice,setNotice]=useState("");
+ const [target,setTarget]=useState<ManualCategory|"">(""),[busy,setBusy]=useState(false),[notice,setNotice]=useState("");
  const active=useRef(false);
+ const controls=useRef<HTMLDivElement>(null);
+ const [panelMode,setPanelMode]=useState<"expanded"|"compact">();
+ usePanelEntrance(controls,panelMode,"controls");
+ const editing=panelMode==="expanded";
+ function changeLayout(expand:boolean){
+  setPanelMode(expand?"expanded":"compact");
+ }
  async function save(){
   if(!target||active.current)return;
   active.current=true;setBusy(true);setNotice("");
   try{
    const value=await rpc("scope.simple_change_category",{candidate_id:row.id,category:target,expected_revision:revision});
    if(!obj(value)||value.manual_category!==target||!count(value.global_revision)||value.global_revision<revision)throw malformed();
-   onSaved(target,value.global_revision);setEditing(false);setNotice("已保存人工类别。");
+   onSaved(target,value.global_revision);changeLayout(false);setNotice("已保存人工类别。");
   }catch(error){setNotice(message(error));}
   finally{active.current=false;setBusy(false);}
  }
  return <div>
+  <div ref={controls} className="category-controls" style={{transformOrigin:"top left"}}>
   {!editing?<button type="button" disabled={!row.categoryEditable} title={!row.categoryEditable?"请更新盘点以核对对象身份":undefined}
-   onClick={()=>{const prior=row.manualCategory??row.category;setTarget(isManualCategory(prior)?prior:"");setEditing(true);setNotice("");}}>改类别</button>:
+   onClick={()=>{const prior=row.manualCategory??row.category;setTarget(isManualCategory(prior)?prior:"");changeLayout(true);setNotice("");}}>改类别</button>:
    <div className="actions">
     <label>人工类别<select value={target} disabled={busy} onChange={event=>{const value=event.target.value;if(isManualCategory(value)||value==="")setTarget(value);}}>
      <option value="">选择类别</option>
      {Object.entries(manualLabels).map(([value,label])=><option key={value} value={value}>{label}</option>)}
     </select></label>
     <button type="button" disabled={!target||busy} onClick={()=>void save()}>确认改类别</button>
-    <button type="button" disabled={busy} onClick={()=>setEditing(false)}>取消</button>
+    <button type="button" disabled={busy} onClick={()=>changeLayout(false)}>取消</button>
     <p>仅更改此对象的类别，保留自动识别线索及已观察的角色。</p>
    </div>}
+  </div>
   {!row.categoryEditable&&!editing&&<p>尚未核对该对象身份。请回首页更新盘点，再尝试改类别。</p>}
   {notice&&<p role="status">{notice}</p>}
  </div>;
