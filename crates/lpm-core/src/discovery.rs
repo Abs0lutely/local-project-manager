@@ -989,3 +989,48 @@ mod exact_cancel_contract {
   }
  }
 }
+
+#[cfg(all(test,windows))]
+mod registered_scope_schema_tests {
+    use super::*;
+    use std::fs;
+    #[test]
+    fn registered_root_current_schema_scan_query_repeat_and_reopen() {
+        let t=tempfile::tempdir().unwrap();
+        let root=t.path().join("root");
+        let project=root.join("SampleNode");
+        let data=t.path().join("catalog");
+        fs::create_dir_all(project.join("src")).unwrap();
+        fs::create_dir(&data).unwrap();
+        fs::write(project.join("package.json"),br#"{"name":"scope-fixture","version":"1.0.0","scripts":{"start":"node src/index.js"}}"#).unwrap();
+        fs::write(project.join("README.md"),b"Scope fixture").unwrap();
+        fs::write(project.join("src/index.js"),b"console.log('inert fixture');").unwrap();
+        crate::initialize(&data).unwrap();
+        let added=crate::invoke(&data,"roots.add",json!({"path":root,"depth":3})).unwrap();
+        let rid=added["root_id"].as_str().unwrap();
+        assert_eq!(crate::connection(&data,false).unwrap().pragma_query_value(None,"user_version",|r|r.get::<_,i64>(0)).unwrap(),18);
+        let scan=||crate::invoke(&data,"discovery.scan",json!({"root_id":rid,"confirm":true})).unwrap();
+        let query=|session:&Value|crate::invoke(&data,"discovery.list",json!({"session_id":session,"root_id":rid})).unwrap();
+        let first=scan();
+        assert_eq!(first["status"],"completed","{first}");
+        assert_eq!(first["assets_created"],0);
+        let first_session=&first["session_id"];
+        let one=query(first_session);
+        assert!(one["total_matches"].as_u64().is_some_and(|n|n>0),"{one}");
+        let second=scan();
+        assert_eq!(second["status"],"completed","{second}");
+        assert_ne!(first_session,&second["session_id"]);
+        let two=query(&second["session_id"]);
+        assert_eq!(one["total_matches"],two["total_matches"]);
+        assert_eq!(query(first_session)["total_matches"],one["total_matches"]);
+        let c=crate::connection(&data,false).unwrap();
+        assert_eq!(c.query_row("SELECT count(*) FROM scan_roots",[],|r|r.get::<_,i64>(0)).unwrap(),1);
+        assert_eq!(c.query_row("SELECT count(*) FROM scan_sessions",[],|r|r.get::<_,i64>(0)).unwrap(),2);
+        assert_eq!(c.query_row("SELECT last_baseline_scan_id FROM scan_roots",[],|r|r.get::<_,String>(0)).unwrap(),second["session_id"].as_str().unwrap());
+        assert_eq!(c.query_row("SELECT count(*) FROM assets",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+        assert_eq!(c.query_row("PRAGMA quick_check",[],|r|r.get::<_,String>(0)).unwrap(),"ok");
+        drop(c);
+        let rejected=crate::invoke(&data,"roots.add",json!({"path":root,"depth":33})).unwrap_err();
+        assert_eq!(rejected.code,"ERR_VALIDATION");
+    }
+}

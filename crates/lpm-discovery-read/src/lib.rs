@@ -73,7 +73,7 @@ fn pages(page:usize,size:usize)->Result<usize>{
 }
 fn rev(c:&Connection)->Result<i64>{
     let schema:i64=c.pragma_query_value(None,"user_version",|r|r.get(0)).map_err(db)?;
-    if !matches!(schema,2|3|4|5|6|7|8|9|10){return Err(err("ERR_DB_INCOMPATIBLE"))}
+    if !pandian_native_catalog_bridge::supports_discovery_schema(schema){return Err(err("ERR_DB_INCOMPATIBLE"))}
     c.query_row("SELECT global_revision FROM catalog_meta WHERE id=1",[],|r|r.get::<_,i64>(0)).map_err(db)
 }
 fn require_rev(expected:Option<i64>,actual:i64)->Result<()>{
