@@ -9,6 +9,7 @@ SetCompressor /SOLID lzma
 !include "native_install_guard.nsh"
 SetOverwrite off
 ShowInstDetails show
+!define MUI_PAGE_CUSTOMFUNCTION_PRE PrepareInstallPage
 !define MUI_PAGE_CUSTOMFUNCTION_LEAVE ValidatePage
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
@@ -31,8 +32,10 @@ Var StandardDevice
 Var TempBinding
 Var CatalogCheckPath
 Var CatalogEmpty
+Var RequestedProgram
 !include "${DELETE_LIST}"
 !include "normal_lifecycle.nsh"
+!include "same_build_maintenance.nsh"
 
 ; Component boundary comparison after local device and long-path checking.
 Function IsNested
@@ -217,27 +220,33 @@ no:
   Push "no"
 FunctionEnd
 
-; Determine whether the user already has a selected data location. A known
-; existing default catalog is preserved, even on a different program drive.
-; Nonempty unrecognized defaults are not treated as fresh installs.
-Function SelectFreshData
-  StrCpy $AutoData ""
-  StrCpy $AutoSibling ""
+; Read explicit environment or custom binding without falling through on errors.
+Function ReadSelectedData
   System::Call 'kernel32::SetLastError(i 0)'
   System::Call 'kernel32::GetEnvironmentVariableW(w "LPM_DATA_DIR", w .r0, i 1024) i.r1 ?e'
   Pop $2
   IntCmp $1 0 env_empty 0 0
   IntCmp $1 1024 no 0 no
   StrCpy $SelectedCustom $0
-  Goto explicit
+  Push "yes"
+  Return
 env_empty:
   IntCmp $2 203 read_custom no no
 read_custom:
   Call ReadExistingCustom
+  Return
+no:
+  Push "no"
+FunctionEnd
+
+; Existing defaults are kept even on a different program drive.
+Function SelectFreshData
+  StrCpy $AutoData ""
+  StrCpy $AutoSibling ""
+  Call ReadSelectedData
   Pop $0
   StrCmp $0 "yes" 0 no
   StrCmp $SelectedCustom "" standard
-explicit:
   Push $SelectedCustom
   Call CheckDisjoint
   Pop $0
@@ -431,11 +440,7 @@ no:
   Push "no"
 FunctionEnd
 
-Function ValidateFresh
-  StrCpy $FailureReason "当前用户已存在盘点的卸载登记或开始菜单位置。请先核对现有安装；本次不会覆盖或接管。"
-  Call LifecycleFree
-  Pop $0
-  StrCmp $0 "yes" 0 invalid
+Function ValidateProgramDirectory
   StrCpy $FailureReason "安装位置不是可验证的本机独立目录。请选择新文件夹，不要选择盘符根目录或链接。"
   Push $INSTDIR
   Call GuardCanonical
@@ -464,6 +469,20 @@ Function ValidateFresh
   StrCpy $FailureReason "安装目录不能与台账或缓存目录重叠。原数据不会被移动或覆盖。"
   Push "$LOCALAPPDATA\Pandian"
   Call CheckDisjoint
+  Pop $0
+  StrCmp $0 "yes" 0 invalid
+  Push "yes"
+  Return
+invalid:
+  Push "no"
+FunctionEnd
+
+Function ValidateFresh
+  StrCpy $FailureReason "当前用户已存在盘点的卸载登记或开始菜单位置。请先核对现有安装。"
+  Call LifecycleFree
+  Pop $0
+  StrCmp $0 "yes" 0 invalid
+  Call ValidateProgramDirectory
   Pop $0
   StrCmp $0 "yes" 0 invalid
   Call SelectFreshData
@@ -520,13 +539,18 @@ override_found:
   Pop $4
   StrCmp $4 $ProgramCanon 0 reject
   StrCpy $INSTDIR $ProgramCanon
-  Return
+  StrCpy $RequestedProgram $ProgramCanon
+  Goto choose_mode
 no_override:
   IfSilent reject
+choose_mode:
+  Call SelectMaintenanceMode
+  Pop $0
+  StrCmp $0 "yes" 0 reject
   Return
 reject:
   IfSilent reject_exit
-  MessageBox MB_OK|MB_ICONSTOP "命令行指定的安装目录无法核实；没有回退到默认位置。请正常打开安装程序并选择独立空目录。"
+  MessageBox MB_OK|MB_ICONSTOP "命令行指定的安装目录无法核实；没有回退到默认位置。请正常打开安装程序并核对所选位置。"
 reject_exit:
   SetErrorLevel 2
   Abort
@@ -541,7 +565,16 @@ Function ValidatePage
 ok:
 FunctionEnd
 
-Section "Fresh ordinary installation"
+Function ExtractInstalledPayload
+  File /r "${PAYLOAD}\*"
+FunctionEnd
+
+Section "普通安装"
+  StrCmp $MaintenanceRoot "" fresh
+  Call ReinstallSameBuild
+  Pop $0
+  StrCmp $0 "yes" done message
+fresh:
   Call ValidateFresh
   Pop $0
   StrCmp $0 "yes" 0 unsafe
@@ -558,7 +591,7 @@ Section "Fresh ordinary installation"
   StrCmp $1 "yes" 0 unsafe
   ClearErrors
   SetOverwrite off
-  File /r "${PAYLOAD}\*"
+  Call ExtractInstalledPayload
   IfErrors failed
   StrCmp $ExpectedAutoData "" no_auto_binding
   Call BindFreshData

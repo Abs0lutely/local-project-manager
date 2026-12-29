@@ -346,19 +346,30 @@ FunctionEnd
 ; The following operations are reached only by an explicitly confirmed
 ; non-silent uninstall. Each source file is held read+DELETE, share=0,
 ; and is copied from that exact handle, not reopened by guessed path.
-Function un.OpenOwnedCatalogFile
+!macro RequireHealthText Prefix Text
+  Push $DataHealthOutput
+  Push '${Text}'
+  Call ${Prefix}DataHasText
+  Pop $0
+  StrCmp $0 "yes" +2
+  Goto no
+!macroend
+
+; Shared snapshot helpers: uninstall requests delete access, maintenance only read.
+!macro CatalogSnapshotHelpers Prefix Access Root
+Function ${Prefix}OpenOwnedCatalogFile
   Pop $DataCopyName
-  System::Call 'kernel32::GetFileAttributesW(w "$CreatedDataPath\$DataCopyName") i.r1 ?e'
+  System::Call 'kernel32::GetFileAttributesW(w "${Root}\$DataCopyName") i.r1 ?e'
   Pop $2
   IntCmp $1 -1 missing 0 0
   IntOp $1 $1 & 0x411
   IntCmp $1 0 0 no no
-  System::Call 'kernel32::CreateFileW(w "$CreatedDataPath\$DataCopyName", i 0x80010000, i 0, p 0, i 3, i 0x00200000, p 0) p.r0'
+  System::Call 'kernel32::CreateFileW(w "${Root}\$DataCopyName", i ${Access}, i 0, p 0, i 3, i 0x00200000, p 0) p.r0'
   IntCmp $0 -1 no
   StrCpy $DataCopyHandle $0
   Push $DataCopyHandle
   Push "file"
-  Call un.OwnedFingerprint
+  Call ${Prefix}OwnedFingerprint
   Pop $0
   StrCmp $0 "" close_no
   Push $DataCopyHandle
@@ -379,7 +390,7 @@ FunctionEnd
 ; unfamiliar file merely because its name resembles a SQLite companion.
 ; A normal checkpoint-truncated WAL may be 0 bytes alongside a verified
 ; SHM. Unknown nonempty, orphaned or invalid companions force retention.
-Function un.CheckOwnedCompanionHeader
+Function ${Prefix}CheckOwnedCompanionHeader
   Pop $DataCopyName
   Pop $DataCopyHandle
   StrCmp $DataCopyHandle "0" yes
@@ -423,11 +434,11 @@ yes:
   Push "yes"
 FunctionEnd
 
-Function un.StillAbsentCompanion
+Function ${Prefix}StillAbsentCompanion
   Pop $DataCopyName
   Pop $DataCopyHandle
   StrCmp $DataCopyHandle "0" 0 yes
-  System::Call 'kernel32::GetFileAttributesW(w "$CreatedDataPath\$DataCopyName") i.r1 ?e'
+  System::Call 'kernel32::GetFileAttributesW(w "${Root}\$DataCopyName") i.r1 ?e'
   Pop $2
   IntCmp $1 -1 0 no no
   IntCmp $2 2 yes
@@ -439,7 +450,7 @@ yes:
   Push "yes"
 FunctionEnd
 
-Function un.CopyOwnedCatalogHandle
+Function ${Prefix}CopyOwnedCatalogHandle
   Pop $DataCopyName
   Pop $DataCopyHandle
   StrCmp $DataCopyHandle "0" yes
@@ -474,7 +485,7 @@ yes:
   Push "yes"
 FunctionEnd
 
-Function un.DataHasText
+Function ${Prefix}DataHasText
   Pop $DataSearchNeedle
   Pop $DataSearchHaystack
   StrLen $1 $DataSearchNeedle
@@ -493,16 +504,7 @@ present:
   Push "yes"
 FunctionEnd
 
-!macro RequireHealthText Text
-  Push $DataHealthOutput
-  Push '${Text}'
-  Call un.DataHasText
-  Pop $0
-  StrCmp $0 "yes" +2
-  Goto no
-!macroend
-
-Function un.VerifySnapshotNative
+Function ${Prefix}VerifySnapshotNative
   ; Hold the exact installed CLI read-only against replacement while hashing
   ; and invoking it. It is a known same-build binary, not user input.
   System::Call 'kernel32::CreateFileW(w "$INSTDIR\lpm.exe", i 0x80000000, i 1, p 0, i 3, i 0x00200000, p 0) p.r0'
@@ -510,7 +512,7 @@ Function un.VerifySnapshotNative
   StrCpy $DataCliHandle $0
   Push $DataCliHandle
   Push "file"
-  Call un.OwnedFingerprint
+  Call ${Prefix}OwnedFingerprint
   Pop $0
   StrCmp $0 "" no
   System::Call 'kernel32::SetEnvironmentVariableW(w "PANDIAN_VERIFY_CLI", w "$INSTDIR\lpm.exe") i.r0'
@@ -526,23 +528,23 @@ Function un.VerifySnapshotNative
   Pop $0
   Pop $DataHealthOutput
   StrCmp $0 "0" 0 no
-  !insertmacro RequireHealthText '"ok":true'
-  !insertmacro RequireHealthText '"native":true'
-  !insertmacro RequireHealthText '"migration_pending":false'
-  !insertmacro RequireHealthText '"quick_check":"ok"'
+  !insertmacro RequireHealthText "${Prefix}" '"ok":true'
+  !insertmacro RequireHealthText "${Prefix}" '"native":true'
+  !insertmacro RequireHealthText "${Prefix}" '"migration_pending":false'
+  !insertmacro RequireHealthText "${Prefix}" '"quick_check":"ok"'
   Push $DataHealthOutput
   Push '"schema_version":${APP_SCHEMA},'
-  Call un.DataHasText
+  Call ${Prefix}DataHasText
   Pop $0
   StrCmp $0 "yes" schema_ok
-  !insertmacro RequireHealthText '"schema_version":${APP_SCHEMA}}'
+  !insertmacro RequireHealthText "${Prefix}" '"schema_version":${APP_SCHEMA}}'
 schema_ok:
   Push $DataHealthOutput
   Push '"target_schema_version":${APP_SCHEMA},'
-  Call un.DataHasText
+  Call ${Prefix}DataHasText
   Pop $0
   StrCmp $0 "yes" target_ok
-  !insertmacro RequireHealthText '"target_schema_version":${APP_SCHEMA}}'
+  !insertmacro RequireHealthText "${Prefix}" '"target_schema_version":${APP_SCHEMA}}'
 target_ok:
   System::Call 'kernel32::CloseHandle(p $DataCliHandle)'
   StrCpy $DataCliHandle "0"
@@ -551,6 +553,10 @@ target_ok:
 no:
   Push "no"
 FunctionEnd
+
+!macroend
+!insertmacro CatalogSnapshotHelpers "un." 0x80010000 "$CreatedDataPath"
+!insertmacro CatalogSnapshotHelpers "" 0x80000000 "$DataCanon"
 
 ; FILE_DISPOSITION_INFO is one BOOLEAN. Marking an already-pinned file
 ; never follows a new pathname; undo marks on failure before closing.

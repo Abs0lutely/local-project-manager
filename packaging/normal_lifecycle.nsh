@@ -204,11 +204,11 @@ no:
   Push "no"
 FunctionEnd
 
-; A real uninstall can act only on the canonical currently registered
-; program root, not a supplied arbitrary directory or a qualification copy.
-Function un.ValidateLifecycle
+; The registration, exact marker and shortcut bind actions to this installed root.
+!macro ValidateOwnedLifecycle Prefix AllowMissingLink
+Function ${Prefix}ValidateLifecycle
   Push $INSTDIR
-  Call un.GuardCanonical
+  Call ${Prefix}GuardCanonical
   Pop $LifecycleRoot
   StrCmp $LifecycleRoot "" invalid
   StrLen $0 $LifecycleRoot
@@ -256,10 +256,13 @@ check_marker:
   FileRead $0 $1
   FileClose $0
   StrCmp $1 "PandianNormalInstalledV1$\n" 0 invalid
-  Call un.LifecycleLinkCheck
+  Call ${Prefix}LifecycleLinkCheck
   Pop $0
   StrCmp $0 "owned" valid
-  StrCmp $0 "missing" valid invalid
+  !if "${AllowMissingLink}" == "yes"
+    StrCmp $0 "missing" valid
+  !endif
+  Goto invalid
 marker_bad:
   FileClose $0
 invalid:
@@ -268,14 +271,18 @@ invalid:
 valid:
   Push "yes"
 FunctionEnd
+!macroend
+!insertmacro ValidateOwnedLifecycle "un." "yes"
+!insertmacro ValidateOwnedLifecycle "" "no"
 
 ; Exact ordinary file, canonical parent. Refuse ambiguity or locked files.
 ; Missing known paths are OK on a retry after partial payload removal.
-Function un.CheckOwnedFile
+!macro CheckOwnedFile Prefix
+Function ${Prefix}CheckOwnedFile
   Pop $LifecyclePath
   ${GetParent} "$LifecyclePath" $LifecycleParent
   Push $LifecycleParent
-  Call un.GuardCanonical
+  Call ${Prefix}GuardCanonical
   Pop $0
   StrCmp $0 $LifecycleParent 0 no
   System::Call 'kernel32::GetFileAttributesW(w "$LifecyclePath") i.r1 ?e'
@@ -297,6 +304,9 @@ absent:
 no:
   Push "no"
 FunctionEnd
+!macroend
+!insertmacro CheckOwnedFile "un."
+!insertmacro CheckOwnedFile ""
 
 Function un.DeleteOwnedFile
   Call un.CheckOwnedFile

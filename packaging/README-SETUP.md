@@ -1,8 +1,8 @@
-# 盘点 · Windows x64 安装预览（仅全新安装）
+# 盘点 · Windows x64 安装预览
 
 这是 Rust/Tauri 重构分支的普通安装预览。它与同源码构建产出的便携 ZIP 使用逐字相同的 Windows x64 GUI、CLI 和嵌入前端，不是 V90 资格包。Setup.exe 是官方 NSIS 3.11 的 x86 Unicode 包装器，应用本体是 AMD64。提交、源码树、原生台账版本 18、工具链、每个安装文件和完整 Setup 哈希见 MANIFEST-INSTALLED.json 及 SETUP-RECEIPT.json。
 
-## 安装及数据
+## 全新安装及数据
 
 1. 双击 Setup.exe，选择一个本机固定盘上的空新目录，例如 G:\Apps\Pandian。默认程序安装目录是当前用户 LocalAppData\Programs\Pandian。无需管理员权限。
 2. 完成程序复制及必要的数据位置登记后，安装器创建当前用户的“盘点（Abs0lutely） / 盘点”开始菜单快捷方式，生成本次安装根的 Uninstall.exe，并在 Windows 当前用户应用列表登记真实卸载入口。正常卸载时先退出同一安装位置运行的盘点窗口和 CLI，再从 Windows 应用列表选卸载或双击该 Uninstall.exe；确认页明确保留数据。仅移除本版实际安装文件、属于本版的快捷方式/登记和空程序目录，未知额外文件、全部台账、配置、缓存、日志默认保留。若文件被占用或归属核对失败，提示未完成；不会结束用户程序、递归删除程序根或清理数据。不覆盖既有登记或开始菜单项；升级另行实现。
@@ -11,6 +11,12 @@
 4. 现有 LPM_DATA_DIR、自定义台账和有原台账的默认位置保持不变，不搬迁旧数据。即使旧自定义目录为空，也保留已选位置；默认空目录不删除。旧位置不明、不可访问或含未识别内容时拒绝自动定位。拟建的同盘旁边目录若已存在（即使为空）请改选安装目录，不自动借用。数据位置只在程序文件复制成功后以本机配置目录内的完整 UTF-8 临时文件进行不覆盖原子登记，失败明确提示安装未完成，不静默回到 C 盘。可能保留本次复制的程序与新空目录，请核对后选择其他空安装位置；不会删除用户既有内容。程序和数据、缓存目录必须互不重叠。
 5. 程序安装目录不得选择盘符根、系统目录、链接、非空目录或台账/缓存目录。无法核实就不写；静默测试/安装必须明确最后一个不加引号的有效 /D=绝对目录，若 NSIS 忽略该参数或请求值与实际值不一致则拒绝而非回退；推荐普通 GUI 安装。部分复制意外失败时保留原文件和当前输出，请选新的空目录，不能继续覆盖重试。
 6. Windows x64 需要预装 Microsoft Edge WebView2 Evergreen Runtime、UCRT 和相应 VC++ 运行时。本包不下载、不安装、不分发完整系统运行时，不需 Node/Rust 工具链。实际在有运行时的 Windows 11 上验证；无干净 Win10/11 或物理断网结论。
+
+## 重新安装同一构建
+
+关闭当前安装的盘点窗口和 CLI，双击原 Setup.exe。若当前用户的安装登记、快捷方式、安装标志和程序文件均可核实，且完整提交、源码树、安装清单和文件哈希与本 Setup 一致，安装器直接显示原程序和台账位置。确认后才开始，取消即退出。显示版本号不能用来判定同一构建。
+
+重装先在原盘暂存和核对整套程序文件，再替换字节相同的已知文件。若某个替换失败，之前已替换的文件仍属于原构建，关掉占用程序后可重试。保留原卸载器、快捷方式、登记、额外文件及既有台账绑定。始终不启动程序、不迁移、不新建台账或台账备份。原数据位置不可用时停止。只支持交互式重装健康的同构建安装，跨构建升级和缺失或修改过的程序文件修复另行实现。
 
 ## 构建同版两包
 
@@ -21,7 +27,7 @@ Setup writer 需要官方 NSIS 3.11 ZIP，已锁定该版官方包：<https://so
 ~~~powershell
 python packaging/package_portable.py build --output G:\Build\Pandian\same-build --sdk G:\Downloads\microsoft.web.webview2.1.0.3800.47.nupkg
 python packaging/package_portable.py pack --build G:\Build\Pandian\same-build --output G:\Build\Pandian\portable
-python packaging/package_setup.py --build G:\Build\Pandian\same-build --nsis-archive G:\Downloads\nsis-3.11.zip --output G:\Build\Pandian\fresh-setup
+python packaging/package_setup.py --build G:\Build\Pandian\same-build --nsis-archive G:\Downloads\nsis-3.11.zip --output G:\Build\Pandian\setup
 ~~~
 
 所有输出目录必须全新。安装 payload 与便携 payload 的差异严格仅普通安装 marker、安装说明、NSIS 来源与许可证，另有非自引用的安装 manifest。安装 payload 不含 portable-data、真实台账、缓存、旧资格标志。Setup 文件有独立 SHA256；真实 Uninstall.exe 由本版 NSIS WriteUninstaller 安装时生成，收据记录生成来源和明确删除清单，安装 manifest 不包含伪造的自引用卸载器哈希。便携 ZIP 同输入复现规则不变，且不含安装登记或卸载器。两者是内部候选工件，无签名或公开 Release；基本卸载默认保留数据；可选清除仅适用于本次确实自动创建且可核实的台账和绑定，不是全量清理。升级尚未实现。

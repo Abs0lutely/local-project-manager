@@ -1,4 +1,4 @@
-"""Create the normal fresh Setup.exe using exactly a current portable-build receipt."""
+"""Create the normal Setup.exe using exactly a current portable-build receipt."""
 from __future__ import annotations
 
 import argparse
@@ -22,6 +22,7 @@ SCRIPT = "packaging/setup_normal_fresh.nsi"
 GUARD = "packaging/native_install_guard.nsh"
 LIFECYCLE = "packaging/normal_lifecycle.nsh"
 OWNED_DATA = "packaging/owned_data_uninstall.nsh"
+MAINTENANCE = "packaging/same_build_maintenance.nsh"
 README = "packaging/README-SETUP.md"
 
 
@@ -83,7 +84,15 @@ def removal_include(payload_names):
     for name in sorted(dirs, key=lambda n: (n.count("/"), n), reverse=True):
         win = name.replace("/", "\\")
         lines.extend([f'  Push "$INSTDIR\\{win}"', '  Call un.PruneOwnedDirectory'])
-    lines.extend(['!macroend',''])
+    lines.extend(['!macroend', '!macro ForInstalledPayload Action'])
+    for name in names:
+        win = name.replace("/", "\\")
+        lines.append(f'  !insertmacro ${{Action}} "{win}"')
+    lines.extend(['!macroend', '!macro PruneMaintenanceStage'])
+    for name in sorted(dirs, key=lambda n: (n.count("/"), n), reverse=True):
+        win = name.replace("/", "\\")
+        lines.append(f'  RMDir "$MaintenanceStage\\{win}"')
+    lines.extend(['!macroend', ''])
     return "\n".join(lines).encode("utf-8"), files, sorted(dirs)
 
 def setup(args):
@@ -118,7 +127,8 @@ def setup(args):
                 "generated_installed_files": {"Uninstall.exe": "NSIS WriteUninstaller at install time; not embedded payload or a self-hash"},
                 "lifecycle": {"scope": "per-user", "registry_key": r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Abs0lutely.Pandian.Rebuild",
                               "start_menu": "盘点（Abs0lutely）/盘点.lnk", "uninstall_retains_data": True,
-                              "optional_owned_data_clear": "explicit interactive confirmation; auto-created sibling and exact binding only"},
+                              "optional_owned_data_clear": "explicit interactive confirmation; auto-created sibling and exact binding only",
+                              "maintenance": "interactive reinstall of healthy same-build installed payload"},
                 "payload": {name: {"size": len(data), "sha256": p.sha(data)} for name, data in sorted(payload.items())}}
     installed_manifest = p.stable_json(manifest)
     p.add(payload, "MANIFEST-INSTALLED.json", installed_manifest)
@@ -140,7 +150,9 @@ def setup(args):
     # compiler only; no historical package binaries or auto-run operations.
     p.command([compiler, "/INPUTCHARSET", "UTF8", "/V3", f"/DOUT={exe}", f"/DPAYLOAD={stage}", f"/DDELETE_LIST={delete_list}",
                f"/DAPP_VERSION={source['workspace_version']}", f"/DAPP_SCHEMA={source['schema']}",
-               f"/DAPP_CLI_SHA={pe[p.CLI]['sha256']}", p.ROOT / SCRIPT], cwd=p.ROOT / "packaging", env=env)
+               f"/DAPP_CLI_SHA={pe[p.CLI]['sha256']}", f"/DAPP_COMMIT={source['commit']}", f"/DAPP_TREE={source['tree']}",
+               f"/DAPP_MANIFEST_SHA={p.sha(installed_manifest)}", f"/DAPP_MANIFEST_BYTES={len(installed_manifest)}",
+               p.ROOT / SCRIPT], cwd=p.ROOT / "packaging", env=env)
     p.require(p.identity() == source, "source changed during installer compile")
     data = exe.read_bytes()
     off = struct.unpack_from("<I", data, 0x3c)[0]
@@ -160,7 +172,9 @@ def setup(args):
                "uninstaller_source": "NSIS WriteUninstaller, generated at installation",
                "nsis": nsis_receipt, "setup_stub": "x86 Unicode NSIS on Windows x64; app GUI and CLI AMD64",
                "setup_sha256": p.sha(data), "setup_size": len(data), "setup_filename": name,
-               "setup_private_path_scan": hits, "request_execution_level": "user", "fresh_only": True,
+               "setup_private_path_scan": hits, "request_execution_level": "user", "fresh_only": False,
+               "maintenance_script_sha256": p.sha(p.gitblob(MAINTENANCE)),
+               "maintenance": "interactive reinstall of healthy same-build installed payload; catalog and binding unchanged",
                "uninstaller_or_arp": True, "uninstall_retains_data_config_cache_logs_by_default": True,
                "optional_owned_data_clear": "confirmed auto-created sibling + exact binding; native current-schema copied snapshot via exact CLI hash", "no_data_relocation_or_runtime_install": True,
                "fresh_data_binding": "different physical drive, fresh-only sibling, atomic no-replace custom configuration"}
