@@ -1,0 +1,5 @@
+.result-count { font-variant-numeric: tabular-nums; }
+@media (prefers-reduced-motion: no-preference) {
+  .result-count > span { animation: pd-count-in 140ms ease-out; }
+}
+@keyframes pd-count-in { from { opacity: .6 } to { opacity: 1 } }
