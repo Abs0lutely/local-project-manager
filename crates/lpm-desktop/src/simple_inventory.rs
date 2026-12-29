@@ -39,6 +39,8 @@ pub fn is_simple_request(raw: &Value) -> bool {
                 | "scope.simple_revoke_resource"
                 | "scope.simple_assign_project_delivery"
                 | "scope.simple_revoke_project_delivery"
+                | "scope.simple_pin_independent"
+                | "scope.simple_release_independent"
                 | "scope.simple_assign_same_software"
                 | "scope.simple_revoke_same_software"
                 | "scope.simple_revoke_component"
@@ -104,6 +106,11 @@ fn resource_assign(p:&Value)->Option<(&str,&str,i64)>{
     let consumer=valid_candidate_id(o.get("consumer_id")?)?;
     if resource==consumer{return None}
     Some((resource,consumer,o.get("expected_revision")?.as_i64().filter(|v|*v>0)?))
+}
+fn independent_pin(p:&Value)->Option<(&str,i64)>{
+    let o=p.as_object().filter(|o|o.len()==3)?;
+    if o.get("confirm")?.as_bool()!=Some(true){return None}
+    Some((valid_candidate_id(o.get("candidate_id")?)?,o.get("expected_revision")?.as_i64().filter(|v|*v>0)?))
 }
 fn software_merge_assign(p:&Value)->Option<(&str,&str,i64)>{
     let o=p.as_object().filter(|o|o.len()==4)?;
@@ -507,6 +514,8 @@ impl SimpleInventory {
             "scope.simple_change_category" if explicit && category_change(&req.params).is_some() => req.method.as_str(),
             "scope.simple_assign_resource" if explicit && resource_assign(&req.params).is_some()=>req.method.as_str(),
             "scope.simple_assign_project_delivery" if explicit && delivery_assign(&req.params).is_some()=>req.method.as_str(),
+            "scope.simple_pin_independent" if explicit && independent_pin(&req.params).is_some()=>req.method.as_str(),
+            "scope.simple_release_independent" if explicit && component_revoke(&req.params).is_some()=>req.method.as_str(),
             "scope.simple_assign_same_software" if explicit && software_merge_assign(&req.params).is_some()=>req.method.as_str(),
             "scope.simple_revoke_same_software" if explicit && component_revoke(&req.params).is_some()=>req.method.as_str(),
             "scope.simple_revoke_project_delivery" if explicit && component_revoke(&req.params).is_some()=>req.method.as_str(),
@@ -538,6 +547,8 @@ impl SimpleInventory {
             | "scope.simple_revoke_resource"
             | "scope.simple_assign_project_delivery"
             | "scope.simple_revoke_project_delivery"
+            | "scope.simple_pin_independent"
+            | "scope.simple_release_independent"
             | "scope.simple_assign_same_software"
             | "scope.simple_revoke_same_software"
             | "scope.simple_revoke_component"
@@ -672,6 +683,19 @@ impl SimpleInventory {
                 }else{
                     let (target,revision)=component_revoke(&req.params).expect("validated");
                     catalog.revoke_shared_resource(target,revision)
+                }
+            });
+            return match result{Ok(value)=>json!({"jsonrpc":"2.0","id":req.id,"result":value}),Err(e)=>fault(req.id,rpc_code(e.code),e.code,&e.message)};
+        }
+        if matches!(method,"scope.simple_pin_independent"|"scope.simple_release_independent"){
+            if self.has_active_scan_batch(){return fault(req.id,-32000,"ERR_BUSY","请等待本轮盘点结束。")}
+            let result=bound.as_ref().expect("bound").normal_cwd_catalog().and_then(|catalog|{
+                if method=="scope.simple_pin_independent"{
+                    let (id,revision)=independent_pin(&req.params).expect("validated");
+                    catalog.pin_independent(id,revision)
+                }else{
+                    let (target,revision)=component_revoke(&req.params).expect("validated");
+                    catalog.release_independent_pin(target,revision)
                 }
             });
             return match result{Ok(value)=>json!({"jsonrpc":"2.0","id":req.id,"result":value}),Err(e)=>fault(req.id,rpc_code(e.code),e.code,&e.message)};
@@ -1155,5 +1179,21 @@ fn same_software_rpc_requires_explicit_exact_existing_ids(){
     ]{
         let req=json!({"jsonrpc":"2.0","id":1,"method":method,"params":p});
         assert!(is_simple_request(&req));assert_eq!(host.dispatch(req)["error"]["code"],-32602);assert!(!absent.exists());
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn independent_pin_requires_explicit_confirmation_and_revision_before_catalog_access(){
+    let tmp=tempfile::tempdir().unwrap();let missing=tmp.path().join("catalog");let host=SimpleInventory::new_normal(missing.clone(),true);let a="a".repeat(64);
+    for (method,params) in [
+        ("scope.simple_pin_independent",json!({"candidate_id":a,"expected_revision":2,"confirm":false})),
+        ("scope.simple_pin_independent",json!({"candidate_id":a,"expected_revision":0,"confirm":true})),
+        ("scope.simple_pin_independent",json!({"candidate_id":a,"expected_revision":2,"confirm":true,"path":"D:/arbitrary"})),
+        ("scope.simple_release_independent",json!({"relation_revision":3,"expected_revision":2,"confirm":true})),
+        ("scope.simple_release_independent",json!({"relation_revision":2,"expected_revision":2,"confirm":false})),
+    ]{
+        let req=json!({"jsonrpc":"2.0","id":1,"method":method,"params":params});
+        assert!(is_simple_request(&req));assert_eq!(host.dispatch(req)["error"]["code"],-32602);assert!(!missing.exists());
     }
 }

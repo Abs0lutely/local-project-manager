@@ -258,6 +258,20 @@ fn preview_with_witness(root: &Path, expected: Option<(&Value, &str)>, witness: 
             }
         }
         report["manual_category_directory_identities"] = json!({"volume_instance":instance,"directories":receipts});
+        // A previously independent item may become a nested name candidate
+        // when a parent launcher appears. Keep identities already observed
+        // for these actual software candidate members, not a full tree.
+        let mut pin_receipts=serde_json::Map::new();
+        for group in report["software_groups"]["groups"].as_array().into_iter().flatten(){
+            for member in group["members"].as_array().into_iter().flatten(){
+                if let Some(path)=member["relative_root"].as_str().filter(|p|group["relative_root"]!=*p){
+                    if let Some(identity)=directory_identities.get(path).filter(|v|v.is_object()){
+                        pin_receipts.insert(path.to_owned(),identity.clone());
+                    }
+                }
+            }
+        }
+        if !pin_receipts.is_empty(){report["independent_pin_member_identities"]=json!({"volume_instance":instance,"directories":pin_receipts});}
         let (archives, models) = files.finish_stoppable(root, identity, instance,stop);
         check_scan(stop)?;
         report["archive_files"] = archives;

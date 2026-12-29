@@ -230,8 +230,11 @@ pub(super) fn resolve(row: &Value, summary: &Value, report: &Value, id: &str) ->
             (
                 relative,
                 group_proof(report, family, relative, root_identity).or_else(|e|{
-                    if row["exclusive_component"]["state"]=="active"&&super::manual_category::physical_key(row,report).is_some(){
-                        report["manual_category_directory_identities"]["directories"].get(relative).filter(|v|v.is_object()).ok_or(e)
+                    let pinned=row["independent_pins"].as_array().is_some_and(|v|v.iter().any(|p|p["state"]=="active"));
+                    if (row["exclusive_component"]["state"]=="active"||pinned)&&super::manual_category::physical_key(row,report).is_some(){
+                        report["manual_category_directory_identities"]["directories"].get(relative).filter(|v|v.is_object())
+                            .or_else(||(pinned&&row["independent_pin_nested_witness"]==true).then(||
+                                super::exclusive_components::independent_pin::nested_receipt(report,relative,root_identity)).flatten()).ok_or(e)
                     }else{Err(e)}
                 })?,
                 report["automatic_installed_classification"]["root_volume_instance"]

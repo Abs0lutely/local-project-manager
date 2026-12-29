@@ -27,7 +27,7 @@ fn discovery_schema_compatibility_is_bounded_to_known_versions(){
 /// A bare version 20 is insufficient. Both read and publication require
 /// the named migration and the corresponding relationship table and index.
 pub fn supports_discovery_catalog(c:&Connection,version:i64)->bool{
-    if !matches!(version,20|21|22){return supports_discovery_schema(version)}
+    if !matches!(version,20|21|22|23){return supports_discovery_schema(version)}
     let shared=c.query_row("SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=20 AND name='provisional_shared_resource_events')
         AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='provisional_shared_resource_events')
         AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type='index' AND name='idx_provisional_shared_resource_pair' AND tbl_name='provisional_shared_resource_events')",
@@ -36,10 +36,15 @@ pub fn supports_discovery_catalog(c:&Connection,version:i64)->bool{
         AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='provisional_project_delivery_events')
         AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type='index' AND name='idx_provisional_project_delivery_pair' AND tbl_name='provisional_project_delivery_events')",
         [],|r|r.get::<_,bool>(0)).unwrap_or(false);
-    shared&&(version==20||delivery&&(version==21||c.query_row("SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=22 AND name='provisional_same_software_merge_events')
+    let merge=c.query_row("SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=22 AND name='provisional_same_software_merge_events')
         AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='provisional_same_software_merge_events')
         AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type='index' AND name='idx_provisional_same_software_pair' AND tbl_name='provisional_same_software_merge_events')",
-        [],|r|r.get::<_,bool>(0)).unwrap_or(false)))
+        [],|r|r.get::<_,bool>(0)).unwrap_or(false);
+    let pin=c.query_row("SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=23 AND name='provisional_independent_pin_events')
+        AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='provisional_independent_pin_events')
+        AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type='index' AND name='idx_provisional_independent_pin_object' AND tbl_name='provisional_independent_pin_events')",
+        [],|r|r.get::<_,bool>(0)).unwrap_or(false);
+    shared&&(version==20||delivery&&(version==21||merge&&(version==22||pin)))
 }
 #[cfg(test)]
 #[test]
@@ -499,4 +504,13 @@ pub fn ingest_combined(c:&mut Connection,a:Scope<'_>,session:&str,scan:&V,recogn
   receipt=Some(publish_tx(tx,a,session,status,coverage,recognition,revision)?);Ok(())
  })?;
  Ok(json!({"history":history,"native":receipt}))
+}
+
+#[cfg(test)]
+#[test]
+fn independent_pin_schema_requires_prior_migrations_and_rejects_future(){
+    let c=Connection::open_in_memory().unwrap();c.execute_batch("CREATE TABLE schema_migrations(version INTEGER,name TEXT,applied_at TEXT)").unwrap();
+    for sql in [include_str!("../../../../migrations/020.sql"),include_str!("../../../../migrations/021.sql"),include_str!("../../../../migrations/022.sql")]{c.execute_batch(sql).unwrap();}
+    assert!(!supports_discovery_catalog(&c,23));c.execute_batch(include_str!("../../../../migrations/023.sql")).unwrap();
+    assert!(supports_discovery_catalog(&c,23));assert!(!supports_discovery_catalog(&c,24));c.execute_batch("DROP INDEX idx_provisional_independent_pin_object").unwrap();assert!(!supports_discovery_catalog(&c,23));
 }

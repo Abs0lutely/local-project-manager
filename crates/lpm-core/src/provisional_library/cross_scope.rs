@@ -103,6 +103,16 @@ pub(super) fn project(tx:&Transaction<'_>,items:&mut Vec<Value>,reports:&[Value]
             detail
         }).collect();
         items[primary]["other_scope_observations"]=json!(alternatives);
+        // Only pin-related rename history is combined here. Ordinary scope
+        // semantics and incompatible observations remain unchanged.
+        let mut pin_history=Vec::new();
+        for &i in indices{
+            if let Some(history)=items[i]["independent_pin_prior_names"].as_array(){
+                for entry in history{if !pin_history.contains(entry){pin_history.push(entry.clone())}}
+            }
+        }
+        if !pin_history.is_empty(){items[primary]["independent_pin_prior_names"]=json!(pin_history)}
+
     }
     items.retain(|row|!row["provisional_id"].as_str().is_some_and(|id|removed.contains_key(id)));
     Ok(removed)

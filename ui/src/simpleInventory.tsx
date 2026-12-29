@@ -309,6 +309,34 @@ function componentEdge(v:unknown):ComponentEdge{
  return {revision:v.revision,state:v.state,childId:v.child_id as string,childPath:v.child_path,childReport:v.child_report as string|null,
    ownerId:v.owner_id as string,ownerPath:v.owner_path,ownerReport:v.owner_report as string|null};
 }
+type IndependentPin={revision:number;state:"active"|"conflict";reason:string;savedPath:string;currentPath:string|null};
+type IndependentPinPast={path:string;category:ManualCategory|null;report:string;entries:string[]};
+function readIndependentPins(raw:unknown,id:string):IndependentPin[]{
+ if(raw===undefined)return [];
+ if(!Array.isArray(raw))throw malformed();
+ const seen=new Set<number>();let active=false;
+ return raw.map(e=>{
+  if(!obj(e)||!exact(e,["revision","state","reason","candidate_id","saved_candidate_id","saved_path","current_path","user_confirmed","category_changed","launch_preference_changed"])||
+    !count(e.revision)||!e.revision||seen.has(e.revision)||e.candidate_id!==id||!digest(e.saved_candidate_id)||
+    typeof e.saved_path!=="string"||!e.saved_path||e.current_path!==null&&(typeof e.current_path!=="string"||!e.current_path)||
+    e.user_confirmed!==true||e.category_changed!==false||e.launch_preference_changed!==false||
+    !["identity_changed","ambiguous_identity","not_currently_observed","category_or_visibility_changed","existing_relation","user_confirmed"].includes(String(e.reason))||
+    (e.state!=="active"&&e.state!=="conflict")||(e.state==="active"&&(active||e.reason!=="user_confirmed"||!e.current_path))||e.state==="conflict"&&e.reason==="user_confirmed")throw malformed();
+  seen.add(e.revision);if(e.state==="active")active=true;
+  return {revision:e.revision,state:e.state,reason:String(e.reason),savedPath:e.saved_path,currentPath:e.current_path as string|null};
+ });
+}
+function readIndependentPinHistory(raw:unknown):IndependentPinPast[]{
+ if(raw===undefined)return [];
+ if(!Array.isArray(raw))throw malformed();
+ return raw.map(e=>{
+  if(!obj(e)||!digest(e.candidate_id)||typeof e.path!=="string"||!e.path||!digest(e.report_digest)||
+   e.manual_category!==null&&!isManualCategory(e.manual_category)||e.launch_choices!==null&&!Array.isArray(e.launch_choices))throw malformed();
+  const entries=Array.isArray(e.launch_choices)?e.launch_choices.flatMap(x=>obj(x)&&typeof x.path==="string"?[x.path]:[]):[];
+  return {path:e.path,category:e.manual_category as ManualCategory|null,report:e.report_digest as string,entries};
+ });
+}
+const isPinned=(row:DisplayRow)=>row.independentPins?.some(e=>e.state==="active")===true;
 type SoftwareMerge={revision:number;state:"active"|"conflict";side:"main"|"member";mainId:string;mainPath:string;mainVersion:string|null;memberId:string;memberPath:string;memberVersion:string|null};
 function readSoftwareMerges(raw:unknown,id:string):SoftwareMerge[]{
  if(raw===undefined)return [];
@@ -357,7 +385,7 @@ function modelLinks(raw:unknown,side:"consumer"|"resource",id:string):ModelLink[
  });
 }
 type ReferenceInfo={model:boolean;consumer:boolean;consumers:ModelLink[];models:ModelLink[]};
-type DisplayRow={id:string;refs?:ReferenceInfo;softwareMergeEligible?:boolean;softwareMergeVersion?:string|null;softwareMerges?:SoftwareMerge[];projectDeliveryEligible?:boolean;projectDeliveries?:ProjectDelivery[];exclusiveChildEligible?:boolean;exclusiveOwnerEligible?:boolean;exclusiveComponent?:ComponentEdge;exclusiveComponents?:ComponentEdge[];condaTool?:boolean;launchChoices?:LaunchChoice[];manualLaunchAvailable?:boolean;manualLaunchEntry?:{path:string;cwd:string};observation?:Observation;manualRecordedAt?:string;manualAdded?:boolean;manualFile?:boolean;automaticMatches?:DisplayRow[];manualIgnored?:boolean;automaticEffective?:ManualCategory;additionalCollection?:{category:ManualCategory;path:string;report:string;observation?:Observation};manualCategory?:ManualCategory;categoryEditable?:boolean;name:string;path:string;drive:string|null;family:string;members:number;category:Category;historical:boolean;projectLanguage?:string;projectEntry?:string;projectBasis?:string;installedBasis?:string;mainEntry?:string;componentReason?:string;componentSource?:string;archiveBasis?:string;aliasPaths?:string[];modelFormat?:string;modelQuantization?:string;crossScopeConflict?:boolean;crossScopeObservations?:{path:string;root:string;aliases:string[];report:string}[];modelVersions?:DisplayRow[];modelGroup?:{architecture:string;sizeLabel:string;baseRepo:string;shape:string;tensorCount:number};detailEvidence?:DetailEvidence};
+type DisplayRow={id:string;independentPinEligible?:boolean;independentPins?:IndependentPin[];independentPinHistory?:IndependentPinPast[];refs?:ReferenceInfo;softwareMergeEligible?:boolean;softwareMergeVersion?:string|null;softwareMerges?:SoftwareMerge[];projectDeliveryEligible?:boolean;projectDeliveries?:ProjectDelivery[];exclusiveChildEligible?:boolean;exclusiveOwnerEligible?:boolean;exclusiveComponent?:ComponentEdge;exclusiveComponents?:ComponentEdge[];condaTool?:boolean;launchChoices?:LaunchChoice[];manualLaunchAvailable?:boolean;manualLaunchEntry?:{path:string;cwd:string};observation?:Observation;manualRecordedAt?:string;manualAdded?:boolean;manualFile?:boolean;automaticMatches?:DisplayRow[];manualIgnored?:boolean;automaticEffective?:ManualCategory;additionalCollection?:{category:ManualCategory;path:string;report:string;observation?:Observation};manualCategory?:ManualCategory;categoryEditable?:boolean;name:string;path:string;drive:string|null;family:string;members:number;category:Category;historical:boolean;projectLanguage?:string;projectEntry?:string;projectBasis?:string;installedBasis?:string;mainEntry?:string;componentReason?:string;componentSource?:string;archiveBasis?:string;aliasPaths?:string[];modelFormat?:string;modelQuantization?:string;crossScopeConflict?:boolean;crossScopeObservations?:{path:string;root:string;aliases:string[];report:string}[];modelVersions?:DisplayRow[];modelGroup?:{architecture:string;sizeLabel:string;baseRepo:string;shape:string;tensorCount:number};detailEvidence?:DetailEvidence};
 function sameVolumeIdentity(v:unknown,root:Record<string,unknown>):boolean{
  return obj(v)&&v.volume_id===root.volume_id&&typeof v.file_id==="string"&&!!v.file_id;
 }
@@ -498,6 +526,7 @@ function displayRows(value:Json):LibraryListing{
  const observations=new Map<string,Observation>();
  const references=new Map<string,ReferenceInfo>();
  const deliveries=new Map<string,Pick<DisplayRow,"projectDeliveryEligible"|"projectDeliveries">>();
+ const independentPins=new Map<string,Pick<DisplayRow,"independentPinEligible"|"independentPins"|"independentPinHistory">>();
  const softwareMerges=new Map<string,Pick<DisplayRow,"softwareMergeEligible"|"softwareMergeVersion"|"softwareMerges">>();
  const exclusive=new Map<string,Pick<DisplayRow,"exclusiveChildEligible"|"exclusiveOwnerEligible"|"exclusiveComponent"|"exclusiveComponents">>();
  const launchChoices=new Map<string,Pick<DisplayRow,"manualLaunchAvailable"|"manualLaunchEntry"|"launchChoices">>();
@@ -505,6 +534,8 @@ function displayRows(value:Json):LibraryListing{
  const manual=new Map<string,{manualIgnored?:boolean;automaticEffective?:ManualCategory;manualCategory?:ManualCategory;categoryEditable?:boolean;additionalCollection?:DisplayRow["additionalCollection"]}>();
  for(const i of value.items){
    if(obj(i)&&typeof i.provisional_id==="string"){
+    if(i.independent_pin_eligible!==undefined&&i.independent_pin_eligible!==true)throw malformed();
+    independentPins.set(i.provisional_id,{independentPinEligible:i.independent_pin_eligible===true,independentPins:readIndependentPins(i.independent_pins,i.provisional_id),independentPinHistory:readIndependentPinHistory(i.independent_pin_prior_names)});
     if(i.software_merge_eligible!==undefined&&i.software_merge_eligible!==true||i.software_merge_version!==undefined&&i.software_merge_version!==null&&(typeof i.software_merge_version!=="string"||!i.software_merge_version||i.software_merge_version.length>256))throw malformed();
     softwareMerges.set(i.provisional_id,{softwareMergeEligible:i.software_merge_eligible===true,softwareMergeVersion:i.software_merge_version as string|null|undefined,softwareMerges:readSoftwareMerges(i.software_merges,i.provisional_id)});
     if(i.project_delivery_eligible!==undefined&&i.project_delivery_eligible!==true)throw malformed();
@@ -670,7 +701,7 @@ function displayRows(value:Json):LibraryListing{
     const detailEvidence=row.detailEvidence?.kind==="project"?{...row.detailEvidence,sources:row.detailEvidence.sources.map(source=>({...source,historical:source.historical||staleObservation}))}:row.detailEvidence;
      const scopes=otherScopes.get(row.id);
      const supplemental=scopes?{...scopes,aliasPaths:[...new Set([...(row.aliasPaths??[]),...(scopes.crossScopeObservations??[]).flatMap(ref=>[ref.path,...ref.aliases])])]}:{};
-     return {...row,...manual.get(row.id),...launchChoices.get(row.id),...exclusive.get(row.id),...deliveries.get(row.id),...softwareMerges.get(row.id),refs:references.get(row.id),...supplemental,observation,historical,detailEvidence};
+     return {...row,...manual.get(row.id),...launchChoices.get(row.id),...exclusive.get(row.id),...deliveries.get(row.id),...softwareMerges.get(row.id),...independentPins.get(row.id),refs:references.get(row.id),...supplemental,observation,historical,detailEvidence};
   });
  const groupRows:DisplayRow[]=[],grouped=new Set<string>();
  const physicalById=new Map(physical.map(row=>[row.id,row]));
@@ -1034,6 +1065,43 @@ function ModelReferences({row,rows,revision,onSaved}:{row:DisplayRow;rows:Displa
   {notice&&<p role="alert">{notice}</p>}
  </section>;
 }
+function IndependentPinEditor({row,revision,onSaved}:{row:DisplayRow;revision:number;onSaved:()=>void}){
+ const [selection,setSelection]=useState<"pin"|number|null>(null),[busy,setBusy]=useState(false),[notice,setNotice]=useState("");
+ const saving=useRef(false);
+ const pins=row.independentPins??[];
+ if(!pins.length&&!row.independentPinEligible)return null;
+ async function save(target:"pin"|number){
+  if(saving.current)return;
+  saving.current=true;setBusy(true);setNotice("");
+  try{
+   const result=target==="pin"?await rpc("scope.simple_pin_independent",{candidate_id:row.id,expected_revision:revision,confirm:true}):
+     await rpc("scope.simple_release_independent",{relation_revision:target,expected_revision:revision,confirm:true});
+   if(!obj(result)||!count(result.global_revision)||result.global_revision<=revision||
+    (target==="pin"?(result.saved!==true||result.pin_revision!==result.global_revision):(result.released!==true||result.pin_revision!==target)))throw malformed();
+   setSelection(null);onSaved();
+  }catch(e){setNotice(message(e));}finally{saving.current=false;setBusy(false);}
+ }
+ const reasons:Record<string,string>={identity_changed:"原位置已不是同一物理对象；新对象不会继承设置。",ambiguous_identity:"同一物理身份的观察有冲突，暂不应用。",not_currently_observed:"最近观察未核实原对象，保留旧决定。",category_or_visibility_changed:"原类别或显示状态已变化，暂不应用。",existing_relation:"已有明确归属关系，未修改该关系。"};
+ return <section aria-label="保持独立"><h3>保持独立</h3>
+  {pins.map(e=><section key={e.revision} className="card" aria-label={e.state==="active"?"已保持独立":"独立锁待核"}>
+    <p>{e.state==="active"?"已保持独立：不会被自动归为其他软件的附属，也不会未经解除设置而合并。":reasons[e.reason]??"原决定待核。"}</p>
+    <p className="original-path">原确认位置：{e.savedPath}</p>
+    {e.currentPath&&e.currentPath!==e.savedPath&&<p className="original-path">当前位置：{e.currentPath}</p>}
+    {selection===e.revision?<><p>解除后恢复普通识别及归属判断，保留原类别、入口和记录。</p>
+      <button type="button" disabled={busy} onClick={()=>void save(e.revision)}>确认解除独立锁</button>
+      <button type="button" disabled={busy} onClick={()=>setSelection(null)}>取消解除</button></>:
+     <button type="button" disabled={busy} onClick={()=>setSelection(e.revision)}>解除独立锁</button>}
+   </section>)}
+  {row.independentPinHistory?.map(h=><section key={h.report+h.path}><p className="original-path">原位置记录：{h.path}</p>
+     {h.category&&<p>原人工类别：{manualLabels[h.category]}</p>}{h.entries.map(path=><p key={path} className="original-path">原入口：{path}</p>)}</section>)}
+  {!pins.length&&(selection==="pin"?<><p>将此物理对象保持为独立软件：</p><p className="original-path">{row.path}</p>
+      <p>原类别、识别依据、启动入口及磁盘文件不变。同一物理对象仍只计一项。</p>
+      <button type="button" disabled={busy} onClick={()=>void save("pin")}>确认保持独立</button>
+      <button type="button" disabled={busy} onClick={()=>setSelection(null)}>取消</button></>:
+     <button type="button" disabled={busy} onClick={()=>setSelection("pin")}>保持为独立软件</button>)}
+  {notice&&<p role="status">{notice}</p>}
+ </section>;
+}
 function SoftwareMergeEditor({row,rows,revision,onSaved,onView}:{row:DisplayRow;rows:DisplayRow[];revision:number;onSaved:()=>void;onView:(id:string)=>void}){
  const [selection,setSelection]=useState<string|number|null>(null),[busy,setBusy]=useState(false),[notice,setNotice]=useState("");
  const saving=useRef(false);
@@ -1388,7 +1456,7 @@ export function UnclassifiedLibrary({ready,visible,category="unclassified",onCat
  const project=category==="project",installed=category==="installed",component=category==="component",archive=category==="archive",model=category==="model",resource=category==="resource",bundle=category==="bundle",independent=category==="independent";
  const ignoredView=category==="ignored";
  const label=ignoredView?"已忽略":project?"开发项目":independent?"独立软件":installed?"已安装软件（自动）":component?"配套组件（辅助）":archive?"安装包及归档":model?"AI 模型":resource?"资料与资源":bundle?"整合包":"未分类";
- const effective=(row:DisplayRow):Category=>row.exclusiveComponent?.state==="active"?"component":row.manualCategory??row.automaticEffective??row.category;
+ const effective=(row:DisplayRow):Category=>row.exclusiveComponent?.state==="active"?"component":isPinned(row)?"independent":row.manualCategory??row.automaticEffective??row.category;
  const hiddenCount=rows.filter(row=>row.manualIgnored===true).length;
  const websiteDelivery=(row:DisplayRow)=>row.projectDeliveries?.find(e=>e.state==="active"&&e.side==="website");
  const activeWebsites=rows.filter(row=>!row.manualIgnored&&websiteDelivery(row)).length;
@@ -1402,7 +1470,7 @@ export function UnclassifiedLibrary({ready,visible,category="unclassified",onCat
  const attachedCount=rows.filter(row=>row.manualIgnored!==true&&row.exclusiveComponent?.state==="active").length;
  const tally=rows.length?("已保存 "+(rows.length-hiddenCount-attachedCount-activeWebsites-mergedSoftware)+" 组可见主项及其他候选，另有 "+attachedCount+" 组专属配套（不重复计主项）"+(activeWebsites?"，另有 "+activeWebsites+" 个网站交付物（已计入主项目）":"")+(mergedSoftware?"，另有 "+mergedSoftware+" 个软件版本位置（已计入主项）":"")+"，分类统计： "+(["project","independent","installed","component","archive","model","resource","bundle","unclassified"] as const)
     .map(key=>(key==="project"?manualLabels.project:categoryLabel(key))+" "+(totals[key]??0)+" "+(key==="model"?"个主项":key==="archive"?"个":"组")).join("，")+"；已忽略 "+hiddenCount+" 组"):status;
- const rowLabel=(row:DisplayRow)=>row.exclusiveComponent?.state==="active"?"配套组件（人工归属）":row.manualAdded?manualLabels[row.manualCategory??"unclassified"]+"（人工添加）":row.manualCategory?manualLabels[row.manualCategory]+"（人工）":
+ const rowLabel=(row:DisplayRow)=>row.exclusiveComponent?.state==="active"?"配套组件（人工归属）":isPinned(row)?"独立软件（已锁定）":row.manualAdded?manualLabels[row.manualCategory??"unclassified"]+"（人工添加）":row.manualCategory?manualLabels[row.manualCategory]+"（人工）":
     row.condaTool?"独立软件 · Conda 工具":row.category==="independent"?(row.historical?"独立软件 · 已保存安装线索":"独立软件 · 已安装"):categoryLabel(effective(row));
  const recognitionBasis=(r:DisplayRow)=>{
   if(r.manualAdded)return "人工添加（未自动核实）"+((r.automaticMatches?.length??0)>0?" · 已保留后来自动识别证据":"");
@@ -1416,14 +1484,14 @@ export function UnclassifiedLibrary({ready,visible,category="unclassified",onCat
     (r.mainEntry?" · 主入口："+r.mainEntry+"（未执行）":"")+
     (r.category==="component"?" · "+r.componentReason+" · 规则来源："+r.componentSource:"");
  };
- const rowBasis=(r:DisplayRow)=>(softwareMain(r)?"同一软件 · 两个位置（人工确认） · ":r.softwareMerges?.some(e=>e.state==="conflict")?"旧软件合并关系待核 · ":"")+(mainWebsite(r)?"一个项目 · 软件及网站交付物 · ":r.projectDeliveries?.some(e=>e.state==="conflict")?"旧项目交付关系待核 · ":"")+(r.exclusiveComponent?.state==="active"?"人工专属配套 · "+r.exclusiveComponent.ownerPath+" · ":r.exclusiveComponent?.state==="conflict"?"旧专属归属待核 · ":"")+(r.crossScopeConflict?"跨范围证据/人工记录需核对 · ":"")+(r.modelVersions?recognitionBasis(r):r.manualAdded?recognitionBasis(r):observationShort(r.observation)+" · "+recognitionBasis(r));
+ const rowBasis=(r:DisplayRow)=>(isPinned(r)?"保持独立 · ":r.independentPins?.some(e=>e.state==="conflict")?"旧独立锁待核 · ":"")+(softwareMain(r)?"同一软件 · 两个位置（人工确认） · ":r.softwareMerges?.some(e=>e.state==="conflict")?"旧软件合并关系待核 · ":"")+(mainWebsite(r)?"一个项目 · 软件及网站交付物 · ":r.projectDeliveries?.some(e=>e.state==="conflict")?"旧项目交付关系待核 · ":"")+(r.exclusiveComponent?.state==="active"?"人工专属配套 · "+r.exclusiveComponent.ownerPath+" · ":r.exclusiveComponent?.state==="conflict"?"旧专属归属待核 · ":"")+(r.crossScopeConflict?"跨范围证据/人工记录需核对 · ":"")+(r.modelVersions?recognitionBasis(r):r.manualAdded?recognitionBasis(r):observationShort(r.observation)+" · "+recognitionBasis(r));
  const searchBasis=ignoredView||archive||installed||component||category==="unclassified";
  const query=search.trim().toLowerCase();
  const pathQuery=query.replaceAll("\\","/");
  const registered=(r:DisplayRow)=>r.category==="installed"||(r.category==="independent"&&!r.condaTool);
- const shown=rows.filter(r=>(ignoredView?r.manualIgnored===true:r.manualIgnored!==true&&!websiteDelivery(r)&&!softwareMember(r)&&(installed?(r.exclusiveComponent?.state!=="active"&&(registered(r)||r.automaticMatches?.some(registered)||(softwarePeer(r)&&registered(softwarePeer(r)!)))):component?(r.exclusiveComponent?.state==="active"||r.category==="component"||r.automaticMatches?.some(a=>a.category==="component")):effective(r)===category||(independent&&softwarePeer(r)&&effective(softwarePeer(r)!)==="independent")))&&
+ const shown=rows.filter(r=>(ignoredView?r.manualIgnored===true:r.manualIgnored!==true&&!websiteDelivery(r)&&!softwareMember(r)&&(installed?(r.exclusiveComponent?.state!=="active"&&(registered(r)||r.automaticMatches?.some(registered)||(softwarePeer(r)&&registered(softwarePeer(r)!)))):component?(!isPinned(r)&&(r.exclusiveComponent?.state==="active"||r.category==="component"||r.automaticMatches?.some(a=>a.category==="component"))):effective(r)===category||(independent&&softwarePeer(r)&&effective(softwarePeer(r)!)==="independent")))&&
     (!drive||r.drive===drive||r.exclusiveComponents?.some(e=>e.state==="active"&&savedDrive(e.childPath)===drive)||(mainWebsite(r)&&savedDrive(mainWebsite(r)!.websitePath)===drive)||(softwareMain(r)&&savedDrive(softwareMain(r)!.memberPath)===drive))&&(!query||
-    [r.path,...(r.aliasPaths??[]),...(softwareMain(r)?[softwareMain(r)!.memberPath,...(softwarePeer(r)?.aliasPaths??[])]:[]),...(mainWebsite(r)?[mainWebsite(r)!.websitePath,...(deliveryPeer(r)?.aliasPaths??[])]:[]),...(r.exclusiveComponents??[]).filter(e=>e.state==="active").map(e=>e.childPath)].some(path=>path.toLowerCase().replaceAll("\\","/").includes(pathQuery))||
+    [r.path,...(r.aliasPaths??[]),...(r.independentPinHistory??[]).map(e=>e.path),...(softwareMain(r)?[softwareMain(r)!.memberPath,...(softwarePeer(r)?.aliasPaths??[])]:[]),...(mainWebsite(r)?[mainWebsite(r)!.websitePath,...(deliveryPeer(r)?.aliasPaths??[])]:[]),...(r.exclusiveComponents??[]).filter(e=>e.state==="active").map(e=>e.childPath)].some(path=>path.toLowerCase().replaceAll("\\","/").includes(pathQuery))||
     [r.name,softwarePeer(r)?.name,softwarePeer(r)?.softwareMergeVersion,softwareMain(r)?.memberVersion,deliveryPeer(r)?.name,r.modelFormat,r.modelQuantization,r.family,r.mainEntry,r.installedBasis,r.projectLanguage,r.projectEntry,r.projectBasis,...(r.modelVersions??[]).flatMap(m=>[m.name,m.modelQuantization]),...(r.automaticMatches??[]).map(a=>a.name),...(r.exclusiveComponents??[]).filter(e=>e.state==="active").map(e=>rows.find(x=>x.id===e.childId)?.name)].some(text=>text?.toLowerCase().includes(query))||
     searchBasis&&rowBasis(r).toLowerCase().includes(query)));
  const current=ready&&visible&&navigation?.category===category?navigation:null;
@@ -1530,6 +1598,7 @@ export function UnclassifiedLibrary({ready,visible,category="unclassified",onCat
    }}/>
    </fieldset>
    <fieldset disabled={entryRefreshing} style={{border:0,padding:0,margin:0,minWidth:0}}>
+    <IndependentPinEditor key={"independent-pin-"+detail.id+revision} row={detail} revision={revision} onSaved={()=>refreshEntryEligibility()}/>
     <SoftwareMergeEditor key={"software-merge-"+detail.id+revision} row={detail} rows={rows} revision={revision} onSaved={()=>refreshEntryEligibility()} onView={id=>{const peer=rows.find(r=>r.id===id);if(peer)openDetail(peer);}}/>
     <DeliveryRelationEditor key={"delivery-"+detail.id+revision} row={detail} rows={rows} revision={revision} onSaved={()=>refreshEntryEligibility()}/>
     <ComponentRelationEditor key={"component-"+detail.id} row={detail} rows={rows} revision={revision} onSaved={()=>refreshEntryEligibility()}/>

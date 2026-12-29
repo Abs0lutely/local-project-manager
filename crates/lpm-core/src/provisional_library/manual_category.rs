@@ -79,7 +79,9 @@ pub(super) fn physical_key(row: &Value, report: &Value) -> Option<Value> {
             let proof = open_location::group_proof(report, family, relative, root).ok();
             let observation = walk["directories"]
                 .get(relative)
-                .filter(|value| value.is_object());
+                .filter(|value| value.is_object())
+                .or_else(||(family=="software_names"&&row["independent_pin_nested_witness"]==true)
+                    .then(||super::exclusive_components::independent_pin::nested_receipt(report,relative,root)).flatten());
             // Both kinds of evidence, when present, must refer to one object.
             if let (Some(found), Some(proof)) = (observation, proof) {
                 if found["file_id"] != proof["file_id"] || found["volume_id"] != proof["volume_id"]

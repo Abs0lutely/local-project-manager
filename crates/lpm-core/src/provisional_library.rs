@@ -438,6 +438,8 @@ fn list_snapshot(tx: &rusqlite::Transaction<'_>, normal_roles: bool) -> R<Value>
         }
         out
     };
+    let pins=if normal_roles{exclusive_components::independent_pin::active(tx)?}else{Vec::new()};
+    let mut nested_pin_reports=BTreeSet::new();
     let mut refresh_basis=refresh_observation::Basis::default();
     let mut roles = BTreeMap::new();
     let mut file_basis = archive_files::Basis::new();
@@ -458,6 +460,7 @@ fn list_snapshot(tx: &rusqlite::Transaction<'_>, normal_roles: bool) -> R<Value>
             if normal_roles {
                 let identity=json!({"volume_id":r.get::<_,String>(1)?,"file_id":r.get::<_,String>(2)?});
                 let key:String=r.get(0)?;
+                if !pins.is_empty()&&original["independent_pin_member_identities"]["directories"].as_object().is_some_and(|m|!m.is_empty()){nested_pin_reports.insert(key.clone());}
                 refresh_basis.collect(&key,&identity,&r.get::<_,String>(3)?,&original,&r.get::<_,String>(6)?,r.get::<_,i64>(7)?);
                 component_roles::collect(&mut roles, &key, &evidence, &original,&identity);
                 archive_files::collect_basis(&mut file_basis,&key,&evidence,&original,&identity)?;
@@ -492,17 +495,21 @@ fn list_snapshot(tx: &rusqlite::Transaction<'_>, normal_roles: bool) -> R<Value>
         rust_project_roles::project(&mut items,&rust_basis);
         node_project_roles::project(&mut items,&node_basis);
         items.extend(archive_files::list(tx,&file_basis)?);
+        exclusive_components::independent_pin::reify_nested(tx,&mut items,&reports,&pins,&nested_pin_reports)?;
         manual_category::project(tx, &mut items, &reports)?;
         manual_visibility::project(tx, &mut items, &reports)?;
         let edited: Vec<Value> = items.iter().filter(|row| row.get("manual_category").is_some() || row.get("manual_ignored").is_some() || row.get("manual_decision_history").is_some()).cloned().collect();
+        let protected=exclusive_components::independent_pin::protected_raw(tx,&items,&reports,&pins)?;
         resource_collections::project(&mut items,resource_collections::list(tx,&resource_basis)?);
         bundle_collections::project(&mut items,bundle_collections::list(tx,&bundle_basis)?);
         manual_category::project(tx, &mut items, &reports)?;
         manual_visibility::project(tx, &mut items, &reports)?;
         manual_category::retain_absorbed_decisions(tx, &mut items, &edited)?;
+        exclusive_components::independent_pin::retain_protected(tx,&mut items,&reports,&protected)?;
         manual_items::project(tx,&mut items,&reports)?;
         refresh_basis.project(&mut items);
         manual_entry::project(tx,&mut items,&json!(reports))?;
+        exclusive_components::independent_pin::fold_prior_names(tx,&mut items,&reports,&pins)?;
         let groups=model_variant_groups::project(&items);
         let mapping=cross_scope::project(tx,&mut items,&reports)?;
         model_groups=model_variant_groups::remap(groups,&items,&mapping);

@@ -41,6 +41,9 @@ fn current<'a>(tx:&Transaction<'_>,a:&Action,listing:&'a Value)->R<(&'a Value,Va
     let row=open_location::unique(&listing["items"],"provisional_id",&a.id).map_err(|_|unavailable())?;
     let manual=row["source_family"]=="manual_items";
     if manual!=a.kind.starts_with("manual_"){return Err(unavailable())}
+    if a.kind=="manual_add"&&row["independent_pins"].as_array().is_some_and(|p|!p.is_empty()){
+        return Err(err("ERR_LOCATION_UNAVAILABLE","请先解除保持独立的设置，再撤销该人工添加记录。"))
+    }
     let physical=if manual{
         if a.key!=a.id||manual_items::manual_key(row).is_none(){return Err(unavailable())}
         manual_items::manual_key(row).ok_or_else(unavailable)?

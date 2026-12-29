@@ -20,6 +20,8 @@ type Params = {
  "scope.simple_reset_cwd":{candidate_id:string;entry_id:string;expected_revision:number;confirm:true};
  "scope.simple_change_category":{candidate_id:string;category:string;expected_revision:number};
  "scope.simple_assign_resource":{resource_id:string;consumer_id:string;expected_revision:number;confirm:true};
+ "scope.simple_pin_independent":{candidate_id:string;expected_revision:number;confirm:true};
+ "scope.simple_release_independent":{relation_revision:number;expected_revision:number;confirm:true};
  "scope.simple_assign_same_software":{main_id:string;member_id:string;expected_revision:number;confirm:true};
  "scope.simple_revoke_same_software":{relation_revision:number;expected_revision:number;confirm:true};
  "scope.simple_assign_project_delivery":{main_id:string;website_id:string;expected_revision:number;confirm:true};
