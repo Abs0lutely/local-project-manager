@@ -253,7 +253,7 @@ pub fn invoke_from(data:&Path,method:&str,p:Value,actor:ActorKind)->R<Value>{
  Ok(json!({"schema_version":version,"target_schema_version":migration::CURRENT,"migration_pending":version<migration::CURRENT,"quick_check":"ok","global_revision":c.query_row("SELECT global_revision FROM catalog_meta WHERE id=1",[],|r|r.get::<_,i64>(0))?,"native":true}))},
  "assets.get"=>{let id=p["id"].as_str().or_else(||p["asset_id"].as_str()).ok_or_else(||err("ERR_VALIDATION","缺少资产编号"))?;
  library_locations::attach(&c,data,id,asset_edit::get(&c,id)?)},
- "assets.search"=>pandian_m1_library_query::search(&c,&p).map_err(|e|{let code=match e.as_str(){"ERR_LIBRARY_SIZE_SOURCE_UNAVAILABLE"=>"ERR_LIBRARY_SIZE_SOURCE_UNAVAILABLE","ERR_LIBRARY_STORAGE"=>"ERR_DB_INCOMPATIBLE",_=>"ERR_VALIDATION"};err(code,&e)}),
+ "assets.search"=>pandian_m1_library_query::search(&c,&p).map_err(|e|{let code=match e.as_str(){"ERR_LIBRARY_SIZE_SOURCE_UNAVAILABLE"=>"ERR_LIBRARY_SIZE_SOURCE_UNAVAILABLE","ERR_LIBRARY_STORAGE"|"ERR_DB_INCOMPATIBLE"=>"ERR_DB_INCOMPATIBLE",_=>"ERR_VALIDATION"};err(code,&e)}),
  "assets.locate"=>locate::locate(&c,&p),
  "assets.browse_locations"=>registered_browse::browse(&c,&p),
  "rules.list"=>rule_import::list(&c,&p),

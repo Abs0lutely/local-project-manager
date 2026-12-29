@@ -1,4 +1,4 @@
-//! Read-only SQLite v2 library search. No discovery or launch side effects.
+//! Read-only SQLite library search. No discovery or launch side effects.
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{json, Value};
 pub type Result<T> = std::result::Result<T, String>;
@@ -78,7 +78,23 @@ pub fn validate_saved_filter(p:&Value)->Result<Value>{
 /// touch the filesystem, or change a SQLite row; caller must use its own local catalog ACL.
 pub fn search(c: &Connection, p: &Value) -> Result<Value> {
     let version=c.pragma_query_value(None,"user_version",|r|r.get::<_,i64>(0)).map_err(storage)?;
-    if !matches!(version,2|3|4|5|6|7|8|9|10) {return Err("ERR_DB_INCOMPATIBLE".into());}
+    // Core validates the full migration history and DDL before dispatch.
+    // 011–023 only add provisional tables. Each migration names its own
+    // table; a bumped user_version alone cannot enable the v5 query.
+    match version {
+        2..=10 => {}
+        11..=23 => {
+            let complete: bool = c.query_row(
+                "SELECT count(*) = ?1 - 10 FROM schema_migrations m
+                 JOIN sqlite_schema s ON s.type='table' AND s.name=m.name
+                 WHERE m.version BETWEEN 11 AND ?1 AND m.name GLOB 'provisional_*'
+                   AND trim(m.applied_at) <> ''",
+                [version], |row| row.get(0),
+            ).map_err(storage)?;
+            if !complete { return Err("ERR_DB_INCOMPATIBLE".into()); }
+        }
+        _ => return Err("ERR_DB_INCOMPATIBLE".into()),
+    }
     let mut resolved=parse(p)?;
     if let Some(id)=resolved["saved_view_id"].as_str() {
         let raw:Option<String>=c.query_row("SELECT filter_json FROM saved_views WHERE id=?1 AND length(filter_json)<=65536",[id],|r|r.get(0)).optional().map_err(storage)?;
@@ -110,3 +126,6 @@ pub fn search(c: &Connection, p: &Value) -> Result<Value> {
     if let Some(o)=result.as_object_mut(){o.remove("ownership_budget_exceeded");}
     Ok(result)
 }
+
+#[cfg(test)]
+mod catalog_versions;
