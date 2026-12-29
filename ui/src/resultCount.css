@@ -1,7 +1,7 @@
 .result-count { font-variant-numeric:tabular-nums; --shift:100%; }
 .result-count[data-direction=down] { --shift:-100%; }
 .result-count > span { display:inline-block; position:relative; width:1ch; overflow:hidden; vertical-align:bottom; }
-.result-count > span > span { display:block; }
+.result-count > span > span { display:inline-block; }
 .result-count [data-old] { display:none; }
 @media (prefers-reduced-motion:no-preference) {
   .result-count .rolling > span { animation:pd-count-in 200ms var(--pd-entrance-ease,ease-out) both; }
