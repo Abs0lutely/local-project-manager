@@ -3,7 +3,7 @@
 .path-wave-area{position:absolute;inset:0;display:grid;place-items:center;pointer-events:none}
 .path-wave{position:absolute;width:115%;aspect-ratio:1;border-radius:50%}
 @media(prefers-reduced-motion:no-preference){
-  .path-wave{animation:pd-rippling var(--duration) ease-out}
+  .path-wave{animation:pd-rippling var(--duration) var(--pd-entrance-ease,ease-out)}
 }
 @keyframes pd-rippling{
   0%{opacity:1}

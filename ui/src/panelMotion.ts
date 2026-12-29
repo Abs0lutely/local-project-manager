@@ -1,3 +1,4 @@
+import {entranceEase} from "./easing";
 import {useLayoutEffect, type RefObject} from "react";
 import {animate} from "motion/mini";
 
@@ -11,7 +12,7 @@ export function usePanelEntrance(ref:RefObject<HTMLElement>, identity?:string) {
     const animation=animate(node,{
       opacity:[0.72,1],
       transform:["translateY(5px)","translateY(0px)"]
-    },{duration:0.18,ease:"easeOut"});
+    },{duration:0.18,ease:entranceEase});
     const stop=()=>animation.cancel();
     reduced.addEventListener("change",stop);
     return ()=>{
