@@ -27,11 +27,28 @@ fn discovery_schema_compatibility_is_bounded_to_known_versions(){
 /// A bare version 20 is insufficient. Both read and publication require
 /// the named migration and the corresponding relationship table and index.
 pub fn supports_discovery_catalog(c:&Connection,version:i64)->bool{
-    if version!=20{return supports_discovery_schema(version)}
-    c.query_row("SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=20 AND name='provisional_shared_resource_events')
+    if version!=20&&version!=21{return supports_discovery_schema(version)}
+    let shared=c.query_row("SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=20 AND name='provisional_shared_resource_events')
         AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='provisional_shared_resource_events')
         AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type='index' AND name='idx_provisional_shared_resource_pair' AND tbl_name='provisional_shared_resource_events')",
-        [],|r|r.get::<_,bool>(0)).unwrap_or(false)
+        [],|r|r.get::<_,bool>(0)).unwrap_or(false);
+    shared&&(version==20||c.query_row("SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=21 AND name='provisional_project_delivery_events')
+        AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='provisional_project_delivery_events')
+        AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type='index' AND name='idx_provisional_project_delivery_pair' AND tbl_name='provisional_project_delivery_events')",
+        [],|r|r.get::<_,bool>(0)).unwrap_or(false))
+}
+#[cfg(test)]
+#[test]
+fn project_delivery_schema_requires_both_migrations_and_rejects_future(){
+    let c=Connection::open_in_memory().unwrap();
+    c.execute_batch("CREATE TABLE schema_migrations(version INTEGER,name TEXT,applied_at TEXT)").unwrap();
+    c.execute_batch(include_str!("../../../../migrations/020.sql")).unwrap();
+    assert!(!supports_discovery_catalog(&c,21));
+    c.execute_batch(include_str!("../../../../migrations/021.sql")).unwrap();
+    assert!(supports_discovery_catalog(&c,21));
+    assert!(!supports_discovery_catalog(&c,22));
+    c.execute_batch("DROP INDEX idx_provisional_project_delivery_pair").unwrap();
+    assert!(!supports_discovery_catalog(&c,21));
 }
 #[cfg(test)]
 #[test]

@@ -37,6 +37,8 @@ pub fn is_simple_request(raw: &Value) -> bool {
                 | "scope.simple_assign_resource"
                 | "scope.simple_assign_component"
                 | "scope.simple_revoke_resource"
+                | "scope.simple_assign_project_delivery"
+                | "scope.simple_revoke_project_delivery"
                 | "scope.simple_revoke_component"
                 | "scope.simple_set_ignored"
                 | "scope.simple_add_manual"
@@ -100,6 +102,14 @@ fn resource_assign(p:&Value)->Option<(&str,&str,i64)>{
     let consumer=valid_candidate_id(o.get("consumer_id")?)?;
     if resource==consumer{return None}
     Some((resource,consumer,o.get("expected_revision")?.as_i64().filter(|v|*v>0)?))
+}
+fn delivery_assign(p:&Value)->Option<(&str,&str,i64)>{
+    let o=p.as_object().filter(|o|o.len()==4)?;
+    if o.get("confirm")?.as_bool()!=Some(true){return None}
+    let main=valid_candidate_id(o.get("main_id")?)?;
+    let website=valid_candidate_id(o.get("website_id")?)?;
+    if main==website{return None}
+    Some((main,website,o.get("expected_revision")?.as_i64().filter(|v|*v>0)?))
 }
 fn component_assign(p:&Value)->Option<(&str,&str,i64)>{
     let o=p.as_object().filter(|o|o.len()==4)?;
@@ -486,6 +496,8 @@ impl SimpleInventory {
             "scope.simple_reset_cwd" if explicit && cwd_params(&req.params,false).is_some()=>req.method.as_str(),
             "scope.simple_change_category" if explicit && category_change(&req.params).is_some() => req.method.as_str(),
             "scope.simple_assign_resource" if explicit && resource_assign(&req.params).is_some()=>req.method.as_str(),
+            "scope.simple_assign_project_delivery" if explicit && delivery_assign(&req.params).is_some()=>req.method.as_str(),
+            "scope.simple_revoke_project_delivery" if explicit && component_revoke(&req.params).is_some()=>req.method.as_str(),
             "scope.simple_assign_component" if explicit && component_assign(&req.params).is_some()=>req.method.as_str(),
             "scope.simple_revoke_resource" if explicit && component_revoke(&req.params).is_some()=>req.method.as_str(),
             "scope.simple_revoke_component" if explicit && component_revoke(&req.params).is_some()=>req.method.as_str(),
@@ -512,6 +524,8 @@ impl SimpleInventory {
             | "scope.simple_assign_resource"
             | "scope.simple_assign_component"
             | "scope.simple_revoke_resource"
+            | "scope.simple_assign_project_delivery"
+            | "scope.simple_revoke_project_delivery"
             | "scope.simple_revoke_component"
             | "scope.simple_set_ignored"
             | "scope.simple_add_manual"
@@ -644,6 +658,19 @@ impl SimpleInventory {
                 }else{
                     let (target,revision)=component_revoke(&req.params).expect("validated");
                     catalog.revoke_shared_resource(target,revision)
+                }
+            });
+            return match result{Ok(value)=>json!({"jsonrpc":"2.0","id":req.id,"result":value}),Err(e)=>fault(req.id,rpc_code(e.code),e.code,&e.message)};
+        }
+        if matches!(method,"scope.simple_assign_project_delivery"|"scope.simple_revoke_project_delivery"){
+            if self.has_active_scan_batch(){return fault(req.id,-32000,"ERR_BUSY","请等待本轮盘点结束。")}
+            let result=bound.as_ref().expect("bound").normal_cwd_catalog().and_then(|catalog|{
+                if method=="scope.simple_assign_project_delivery"{
+                    let (main,website,revision)=delivery_assign(&req.params).expect("validated");
+                    catalog.assign_project_delivery(main,website,revision)
+                }else{
+                    let (target,revision)=component_revoke(&req.params).expect("validated");
+                    catalog.revoke_project_delivery(target,revision)
                 }
             });
             return match result{Ok(value)=>json!({"jsonrpc":"2.0","id":req.id,"result":value}),Err(e)=>fault(req.id,rpc_code(e.code),e.code,&e.message)};
@@ -1064,6 +1091,23 @@ fn shared_resource_rpc_rejects_unconfirmed_self_arbitrary_paths_and_stale_shapes
         ("scope.simple_assign_resource",json!({"resource_id":a,"consumer_id":b,"expected_revision":2,"confirm":true,"path":"G:/arbitrary"})),
         ("scope.simple_revoke_resource",json!({"relation_revision":3,"expected_revision":2,"confirm":true})),
         ("scope.simple_revoke_resource",json!({"relation_revision":2,"expected_revision":2,"confirm":false})),
+    ]{
+        let req=json!({"jsonrpc":"2.0","id":1,"method":method,"params":p});
+        assert!(is_simple_request(&req));assert_eq!(host.dispatch(req)["error"]["code"],-32602);assert!(!absent.exists());
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn project_delivery_rpc_requires_explicit_exact_existing_ids(){
+    let t=tempfile::tempdir().unwrap();let absent=t.path().join("absent");
+    let host=SimpleInventory::new_normal(absent.clone(),true);let a="a".repeat(64);let b="b".repeat(64);
+    for (method,p) in [
+        ("scope.simple_assign_project_delivery",json!({"main_id":a,"website_id":b,"expected_revision":2,"confirm":false})),
+        ("scope.simple_assign_project_delivery",json!({"main_id":a,"website_id":a,"expected_revision":2,"confirm":true})),
+        ("scope.simple_assign_project_delivery",json!({"main_id":a,"website_id":b,"expected_revision":2,"confirm":true,"path":"G:/arbitrary"})),
+        ("scope.simple_revoke_project_delivery",json!({"relation_revision":3,"expected_revision":2,"confirm":true})),
+        ("scope.simple_revoke_project_delivery",json!({"relation_revision":2,"expected_revision":2,"confirm":false})),
     ]{
         let req=json!({"jsonrpc":"2.0","id":1,"method":method,"params":p});
         assert!(is_simple_request(&req));assert_eq!(host.dispatch(req)["error"]["code"],-32602);assert!(!absent.exists());

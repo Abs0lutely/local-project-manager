@@ -309,6 +309,21 @@ function componentEdge(v:unknown):ComponentEdge{
  return {revision:v.revision,state:v.state,childId:v.child_id as string,childPath:v.child_path,childReport:v.child_report as string|null,
    ownerId:v.owner_id as string,ownerPath:v.owner_path,ownerReport:v.owner_report as string|null};
 }
+type ProjectDelivery={revision:number;state:"active"|"conflict";side:"main"|"website";mainId:string;mainPath:string;websiteId:string;websitePath:string};
+function projectDeliveries(raw:unknown,id:string):ProjectDelivery[]{
+ if(raw===undefined)return [];
+ if(!Array.isArray(raw))throw malformed();
+ const seen=new Set<string>();let active=false;
+ return raw.map(e=>{
+  if(!obj(e)||!exact(e,["revision","state","side","main_id","main_path","website_id","website_path","user_confirmed","delivery_verified"])||
+     !count(e.revision)||!e.revision||seen.has(e.revision+":"+e.side)||!digest(e.main_id)||!digest(e.website_id)||e.main_id===e.website_id||
+     typeof e.main_path!=="string"||!e.main_path||typeof e.website_path!=="string"||!e.website_path||
+     e.user_confirmed!==true||e.delivery_verified!==false||(e.state!=="active"&&e.state!=="conflict")||
+     (e.side!=="main"&&e.side!=="website")||(e.state==="active"&&((e.side==="main"?e.main_id:e.website_id)!==id||active)))throw malformed();
+  seen.add(e.revision+":"+e.side);if(e.state==="active")active=true;
+  return {revision:e.revision,state:e.state,side:e.side,mainId:e.main_id as string,mainPath:e.main_path,websiteId:e.website_id as string,websitePath:e.website_path};
+ });
+}
 type ModelLink={revision:number;state:"active"|"conflict";id:string;path:string};
 function modelLinks(raw:unknown,side:"consumer"|"resource",id:string):ModelLink[]{
  if(raw===undefined)return [];
@@ -324,7 +339,7 @@ function modelLinks(raw:unknown,side:"consumer"|"resource",id:string):ModelLink[
  });
 }
 type ReferenceInfo={model:boolean;consumer:boolean;consumers:ModelLink[];models:ModelLink[]};
-type DisplayRow={id:string;refs?:ReferenceInfo;exclusiveChildEligible?:boolean;exclusiveOwnerEligible?:boolean;exclusiveComponent?:ComponentEdge;exclusiveComponents?:ComponentEdge[];condaTool?:boolean;launchChoices?:LaunchChoice[];manualLaunchAvailable?:boolean;manualLaunchEntry?:{path:string;cwd:string};observation?:Observation;manualRecordedAt?:string;manualAdded?:boolean;manualFile?:boolean;automaticMatches?:DisplayRow[];manualIgnored?:boolean;automaticEffective?:ManualCategory;additionalCollection?:{category:ManualCategory;path:string;report:string;observation?:Observation};manualCategory?:ManualCategory;categoryEditable?:boolean;name:string;path:string;drive:string|null;family:string;members:number;category:Category;historical:boolean;projectLanguage?:string;projectEntry?:string;projectBasis?:string;installedBasis?:string;mainEntry?:string;componentReason?:string;componentSource?:string;archiveBasis?:string;aliasPaths?:string[];modelFormat?:string;modelQuantization?:string;crossScopeConflict?:boolean;crossScopeObservations?:{path:string;root:string;aliases:string[];report:string}[];modelVersions?:DisplayRow[];modelGroup?:{architecture:string;sizeLabel:string;baseRepo:string;shape:string;tensorCount:number};detailEvidence?:DetailEvidence};
+type DisplayRow={id:string;refs?:ReferenceInfo;projectDeliveryEligible?:boolean;projectDeliveries?:ProjectDelivery[];exclusiveChildEligible?:boolean;exclusiveOwnerEligible?:boolean;exclusiveComponent?:ComponentEdge;exclusiveComponents?:ComponentEdge[];condaTool?:boolean;launchChoices?:LaunchChoice[];manualLaunchAvailable?:boolean;manualLaunchEntry?:{path:string;cwd:string};observation?:Observation;manualRecordedAt?:string;manualAdded?:boolean;manualFile?:boolean;automaticMatches?:DisplayRow[];manualIgnored?:boolean;automaticEffective?:ManualCategory;additionalCollection?:{category:ManualCategory;path:string;report:string;observation?:Observation};manualCategory?:ManualCategory;categoryEditable?:boolean;name:string;path:string;drive:string|null;family:string;members:number;category:Category;historical:boolean;projectLanguage?:string;projectEntry?:string;projectBasis?:string;installedBasis?:string;mainEntry?:string;componentReason?:string;componentSource?:string;archiveBasis?:string;aliasPaths?:string[];modelFormat?:string;modelQuantization?:string;crossScopeConflict?:boolean;crossScopeObservations?:{path:string;root:string;aliases:string[];report:string}[];modelVersions?:DisplayRow[];modelGroup?:{architecture:string;sizeLabel:string;baseRepo:string;shape:string;tensorCount:number};detailEvidence?:DetailEvidence};
 function sameVolumeIdentity(v:unknown,root:Record<string,unknown>):boolean{
  return obj(v)&&v.volume_id===root.volume_id&&typeof v.file_id==="string"&&!!v.file_id;
 }
@@ -464,12 +479,15 @@ function displayRows(value:Json):LibraryListing{
  const ids=new Set<string>(),rows:DisplayRow[]=[];
  const observations=new Map<string,Observation>();
  const references=new Map<string,ReferenceInfo>();
+ const deliveries=new Map<string,Pick<DisplayRow,"projectDeliveryEligible"|"projectDeliveries">>();
  const exclusive=new Map<string,Pick<DisplayRow,"exclusiveChildEligible"|"exclusiveOwnerEligible"|"exclusiveComponent"|"exclusiveComponents">>();
  const launchChoices=new Map<string,Pick<DisplayRow,"manualLaunchAvailable"|"manualLaunchEntry"|"launchChoices">>();
  const otherScopes=new Map<string,Pick<DisplayRow,"crossScopeConflict"|"crossScopeObservations">>();
  const manual=new Map<string,{manualIgnored?:boolean;automaticEffective?:ManualCategory;manualCategory?:ManualCategory;categoryEditable?:boolean;additionalCollection?:DisplayRow["additionalCollection"]}>();
  for(const i of value.items){
    if(obj(i)&&typeof i.provisional_id==="string"){
+    if(i.project_delivery_eligible!==undefined&&i.project_delivery_eligible!==true)throw malformed();
+    deliveries.set(i.provisional_id,{projectDeliveryEligible:i.project_delivery_eligible===true,projectDeliveries:projectDeliveries(i.project_deliveries,i.provisional_id)});
     references.set(i.provisional_id,{model:i.model_reference_eligible===true,consumer:i.model_consumer_eligible===true,
      consumers:modelLinks(i.model_consumers,"consumer",i.provisional_id),models:modelLinks(i.referenced_models,"resource",i.provisional_id)});
     if(i.exclusive_child_eligible!==undefined||i.exclusive_owner_eligible!==undefined||i.exclusive_component!==undefined||i.exclusive_components!==undefined){
@@ -631,10 +649,15 @@ function displayRows(value:Json):LibraryListing{
     const detailEvidence=row.detailEvidence?.kind==="project"?{...row.detailEvidence,sources:row.detailEvidence.sources.map(source=>({...source,historical:source.historical||staleObservation}))}:row.detailEvidence;
      const scopes=otherScopes.get(row.id);
      const supplemental=scopes?{...scopes,aliasPaths:[...new Set([...(row.aliasPaths??[]),...(scopes.crossScopeObservations??[]).flatMap(ref=>[ref.path,...ref.aliases])])]}:{};
-     return {...row,...manual.get(row.id),...launchChoices.get(row.id),...exclusive.get(row.id),refs:references.get(row.id),...supplemental,observation,historical,detailEvidence};
+     return {...row,...manual.get(row.id),...launchChoices.get(row.id),...exclusive.get(row.id),...deliveries.get(row.id),refs:references.get(row.id),...supplemental,observation,historical,detailEvidence};
   });
  const groupRows:DisplayRow[]=[],grouped=new Set<string>();
  const physicalById=new Map(physical.map(row=>[row.id,row]));
+ for(const row of physical)for(const edge of row.projectDeliveries??[]){
+  if(edge.state!=="active")continue;
+  const peer=physicalById.get(edge.side==="main"?edge.websiteId:edge.mainId);
+  if(!peer?.projectDeliveries?.some(e=>e.state==="active"&&e.side!==edge.side&&e.revision===edge.revision&&e.mainId===edge.mainId&&e.websiteId===edge.websiteId&&e.mainPath===edge.mainPath&&e.websitePath===edge.websitePath))throw malformed();
+ }
  if(value.model_variant_groups!==undefined){
   if(!Array.isArray(value.model_variant_groups))throw malformed();
   for(const g of value.model_variant_groups){
@@ -985,6 +1008,51 @@ function ModelReferences({row,rows,revision,onSaved}:{row:DisplayRow;rows:Displa
   {notice&&<p role="alert">{notice}</p>}
  </section>;
 }
+function DeliveryRelationEditor({row,rows,revision,onSaved}:{row:DisplayRow;rows:DisplayRow[];revision:number;onSaved:()=>void}){
+ const [selection,setSelection]=useState<string|number|null>(null),[busy,setBusy]=useState(false),[notice,setNotice]=useState("");
+ const saving=useRef(false);
+ const choices=rows.filter(r=>r.id!==row.id&&r.projectDeliveryEligible&&!r.manualIgnored&&(r.manualCategory??r.automaticEffective??r.category)==="project");
+ const selected=typeof selection==="string"?choices.find(r=>r.id===selection):undefined;
+ async function save(target?:number){
+  if(saving.current||target===undefined&&!selected)return;
+  saving.current=true;setBusy(true);setNotice("");
+  try{
+   const result=target===undefined?
+    await rpc("scope.simple_assign_project_delivery",{main_id:row.id,website_id:selected!.id,expected_revision:revision,confirm:true}):
+    await rpc("scope.simple_revoke_project_delivery",{relation_revision:target,expected_revision:revision,confirm:true});
+   if(!obj(result)||!count(result.global_revision)||result.global_revision<=revision||
+      (target===undefined?(result.saved!==true||result.relation_revision!==result.global_revision):(result.revoked!==true||result.relation_revision!==target)))throw malformed();
+   setSelection(null);onSaved();
+  }catch(e){setNotice(message(e));}finally{saving.current=false;setBusy(false);}
+ }
+ const links=row.projectDeliveries??[];
+ if(!links.length&&(!row.projectDeliveryEligible||row.manualIgnored||(row.manualCategory??row.automaticEffective??row.category)!=="project"))return null;
+ return <section aria-label="项目交付物"><h3>项目交付物</h3>
+  {links.map(link=><section key={link.revision+":"+link.side} className="card" aria-label={link.state==="active"?"一个项目，两个交付物":"旧交付关系待核"}>
+   <p>{link.state==="active"?"一个项目，两个交付物（人工确认，未经运行验证）。网站不重复计入项目主项。":"身份、类别或其他关系发生变化；保留原关系记录，不隐藏当前独立项目。"}</p>
+   <h4>软件交付位置（主项目）</h4><p className="original-path">{link.mainPath}</p>
+   {link.state==="active"&&<OpenCandidateLocation candidateId={link.mainId}/>}
+   <h4>网站交付位置</h4><p className="original-path">{link.websitePath}</p>
+   {link.state==="active"&&<OpenCandidateLocation candidateId={link.websiteId}/>}
+   {selection===link.revision?<><p>撤回后网站恢复原来的独立项目展示，原类别、入口和历史保留，不会修改文件。</p>
+    <button type="button" disabled={busy} onClick={()=>void save(link.revision)}>确认撤回交付关系</button>
+    <button type="button" disabled={busy} onClick={()=>setSelection(null)}>取消撤回</button></>:
+    <button type="button" disabled={busy} onClick={()=>setSelection(link.revision)}>撤回项目交付关系</button>}
+  </section>)}
+  {!links.length&&(typeof selection==="string"?<div className="actions">
+   <p>将当前项目作为主项目和软件交付位置，选择另一个已登记的开发项目作为网站交付物，不会移动、删除或启动任何文件。</p>
+   <label>选择网站交付项目<select aria-label="选择网站交付项目" value={selection} disabled={busy} onChange={e=>setSelection(e.target.value)}>
+     <option value="">选择已有开发项目</option>{choices.map(r=><option key={r.id} value={r.id}>{r.name} · {r.path}</option>)}
+   </select></label>
+   {!choices.length&&<p>没有其他可关联的已登记项目。</p>}
+   {selected&&<><p className="original-path">软件交付位置：{row.path}</p><p className="original-path">网站交付位置：{selected.path}</p><p>确认后这两个项目显示为一个主项目（2 → 1），两个物理位置均保留。</p></>}
+   <button type="button" disabled={busy||!selected} onClick={()=>void save()}>确认关联网站交付物</button>
+   <button type="button" disabled={busy} onClick={()=>{setSelection(null);setNotice("");}}>取消关联</button>
+  </div>:<button type="button" disabled={busy} onClick={()=>{setNotice("");setSelection("");}}>关联网站交付物</button>)}
+  {notice&&<p role="alert">{notice}</p>}
+ </section>;
+}
+
 function RevokeExclusiveRelation({edge,revision,onSaved}:{edge:ComponentEdge;revision:number;onSaved:()=>void}){
  const [confirming,setConfirming]=useState(false),[busy,setBusy]=useState(false),[notice,setNotice]=useState("");
  const active=useRef(false);
@@ -1238,9 +1306,13 @@ export function UnclassifiedLibrary({ready,visible,category="unclassified",onCat
  const label=ignoredView?"已忽略":project?"开发项目":independent?"独立软件":installed?"已安装软件（自动）":component?"配套组件（辅助）":archive?"安装包及归档":model?"AI 模型":resource?"资料与资源":bundle?"整合包":"未分类";
  const effective=(row:DisplayRow):Category=>row.exclusiveComponent?.state==="active"?"component":row.manualCategory??row.automaticEffective??row.category;
  const hiddenCount=rows.filter(row=>row.manualIgnored===true).length;
- const totals=rows.reduce((counts,row)=>{if(row.manualIgnored===true)return counts; const key=effective(row);counts[key]=(counts[key]??0)+1;return counts;},{} as Partial<Record<Category,number>>);
+ const websiteDelivery=(row:DisplayRow)=>row.projectDeliveries?.find(e=>e.state==="active"&&e.side==="website");
+ const activeWebsites=rows.filter(row=>!row.manualIgnored&&websiteDelivery(row)).length;
+ const mainWebsite=(row:DisplayRow)=>row.projectDeliveries?.find(e=>e.state==="active"&&e.side==="main");
+ const deliveryPeer=(row:DisplayRow)=>{const e=mainWebsite(row);return e?rows.find(r=>r.id===e.websiteId):undefined;};
+ const totals=rows.reduce((counts,row)=>{if(row.manualIgnored===true||websiteDelivery(row))return counts; const key=effective(row);counts[key]=(counts[key]??0)+1;return counts;},{} as Partial<Record<Category,number>>);
  const attachedCount=rows.filter(row=>row.manualIgnored!==true&&row.exclusiveComponent?.state==="active").length;
- const tally=rows.length?("已保存 "+(rows.length-hiddenCount-attachedCount)+" 组可见主项及其他候选，另有 "+attachedCount+" 组专属配套（不重复计主项），分类统计： "+(["project","independent","installed","component","archive","model","resource","bundle","unclassified"] as const)
+ const tally=rows.length?("已保存 "+(rows.length-hiddenCount-attachedCount-activeWebsites)+" 组可见主项及其他候选，另有 "+attachedCount+" 组专属配套（不重复计主项）"+(activeWebsites?"，另有 "+activeWebsites+" 个网站交付物（已计入主项目）":"")+"，分类统计： "+(["project","independent","installed","component","archive","model","resource","bundle","unclassified"] as const)
     .map(key=>(key==="project"?manualLabels.project:categoryLabel(key))+" "+(totals[key]??0)+" "+(key==="model"?"个主项":key==="archive"?"个":"组")).join("，")+"；已忽略 "+hiddenCount+" 组"):status;
  const rowLabel=(row:DisplayRow)=>row.exclusiveComponent?.state==="active"?"配套组件（人工归属）":row.manualAdded?manualLabels[row.manualCategory??"unclassified"]+"（人工添加）":row.manualCategory?manualLabels[row.manualCategory]+"（人工）":
     row.condaTool?"独立软件 · Conda 工具":row.category==="independent"?(row.historical?"独立软件 · 已保存安装线索":"独立软件 · 已安装"):categoryLabel(effective(row));
@@ -1256,15 +1328,15 @@ export function UnclassifiedLibrary({ready,visible,category="unclassified",onCat
     (r.mainEntry?" · 主入口："+r.mainEntry+"（未执行）":"")+
     (r.category==="component"?" · "+r.componentReason+" · 规则来源："+r.componentSource:"");
  };
- const rowBasis=(r:DisplayRow)=>(r.exclusiveComponent?.state==="active"?"人工专属配套 · "+r.exclusiveComponent.ownerPath+" · ":r.exclusiveComponent?.state==="conflict"?"旧专属归属待核 · ":"")+(r.crossScopeConflict?"跨范围证据/人工记录需核对 · ":"")+(r.modelVersions?recognitionBasis(r):r.manualAdded?recognitionBasis(r):observationShort(r.observation)+" · "+recognitionBasis(r));
+ const rowBasis=(r:DisplayRow)=>(mainWebsite(r)?"一个项目 · 软件及网站交付物 · ":r.projectDeliveries?.some(e=>e.state==="conflict")?"旧项目交付关系待核 · ":"")+(r.exclusiveComponent?.state==="active"?"人工专属配套 · "+r.exclusiveComponent.ownerPath+" · ":r.exclusiveComponent?.state==="conflict"?"旧专属归属待核 · ":"")+(r.crossScopeConflict?"跨范围证据/人工记录需核对 · ":"")+(r.modelVersions?recognitionBasis(r):r.manualAdded?recognitionBasis(r):observationShort(r.observation)+" · "+recognitionBasis(r));
  const searchBasis=ignoredView||archive||installed||component||category==="unclassified";
  const query=search.trim().toLowerCase();
  const pathQuery=query.replaceAll("\\","/");
  const registered=(r:DisplayRow)=>r.category==="installed"||(r.category==="independent"&&!r.condaTool);
- const shown=rows.filter(r=>(ignoredView?r.manualIgnored===true:r.manualIgnored!==true&&(installed?(r.exclusiveComponent?.state!=="active"&&(registered(r)||r.automaticMatches?.some(registered))):component?(r.exclusiveComponent?.state==="active"||r.category==="component"||r.automaticMatches?.some(a=>a.category==="component")):effective(r)===category))&&
-    (!drive||r.drive===drive||r.exclusiveComponents?.some(e=>e.state==="active"&&savedDrive(e.childPath)===drive))&&(!query||
-    [r.path,...(r.aliasPaths??[]),...(r.exclusiveComponents??[]).filter(e=>e.state==="active").map(e=>e.childPath)].some(path=>path.toLowerCase().replaceAll("\\","/").includes(pathQuery))||
-    [r.name,r.modelFormat,r.modelQuantization,r.family,r.mainEntry,r.installedBasis,r.projectLanguage,r.projectEntry,r.projectBasis,...(r.modelVersions??[]).flatMap(m=>[m.name,m.modelQuantization]),...(r.automaticMatches??[]).map(a=>a.name),...(r.exclusiveComponents??[]).filter(e=>e.state==="active").map(e=>rows.find(x=>x.id===e.childId)?.name)].some(text=>text?.toLowerCase().includes(query))||
+ const shown=rows.filter(r=>(ignoredView?r.manualIgnored===true:r.manualIgnored!==true&&!websiteDelivery(r)&&(installed?(r.exclusiveComponent?.state!=="active"&&(registered(r)||r.automaticMatches?.some(registered))):component?(r.exclusiveComponent?.state==="active"||r.category==="component"||r.automaticMatches?.some(a=>a.category==="component")):effective(r)===category))&&
+    (!drive||r.drive===drive||r.exclusiveComponents?.some(e=>e.state==="active"&&savedDrive(e.childPath)===drive)||(mainWebsite(r)&&savedDrive(mainWebsite(r)!.websitePath)===drive))&&(!query||
+    [r.path,...(r.aliasPaths??[]),...(mainWebsite(r)?[mainWebsite(r)!.websitePath,...(deliveryPeer(r)?.aliasPaths??[])]:[]),...(r.exclusiveComponents??[]).filter(e=>e.state==="active").map(e=>e.childPath)].some(path=>path.toLowerCase().replaceAll("\\","/").includes(pathQuery))||
+    [r.name,deliveryPeer(r)?.name,r.modelFormat,r.modelQuantization,r.family,r.mainEntry,r.installedBasis,r.projectLanguage,r.projectEntry,r.projectBasis,...(r.modelVersions??[]).flatMap(m=>[m.name,m.modelQuantization]),...(r.automaticMatches??[]).map(a=>a.name),...(r.exclusiveComponents??[]).filter(e=>e.state==="active").map(e=>rows.find(x=>x.id===e.childId)?.name)].some(text=>text?.toLowerCase().includes(query))||
     searchBasis&&rowBasis(r).toLowerCase().includes(query)));
  const current=ready&&visible&&navigation?.category===category?navigation:null;
  const target=shown.find(row=>row.id===current?.id);
@@ -1288,8 +1360,9 @@ export function UnclassifiedLibrary({ready,visible,category="unclassified",onCat
  },[locate,loading,category,rows]);
  function locateItem(id:string,cat?:Category){
   const row=rows.find(r=>r.id===id||r.modelVersions?.some(m=>m.id===id));
-  const target=cat??(row?.manualIgnored?"ignored":row?effective(row):"unclassified");
-  setDrive("");setSearches(prior=>({...prior,[target]:""}));setLocate({id,category:target});
+  const delivery=row&&websiteDelivery(row);
+  const target=delivery?"project":cat??(row?.manualIgnored?"ignored":row?effective(row):"unclassified");
+  setDrive("");setSearches(prior=>({...prior,[target]:""}));setLocate({id:delivery?.mainId??id,category:target});
   if(target!==category)onCategoryChange?.(target);
   setRefresh(x=>x+1);
  }
@@ -1368,6 +1441,7 @@ export function UnclassifiedLibrary({ready,visible,category="unclassified",onCat
    }}/>
    </fieldset>
    <fieldset disabled={entryRefreshing} style={{border:0,padding:0,margin:0,minWidth:0}}>
+    <DeliveryRelationEditor key={"delivery-"+detail.id+revision} row={detail} rows={rows} revision={revision} onSaved={()=>refreshEntryEligibility()}/>
     <ComponentRelationEditor key={"component-"+detail.id} row={detail} rows={rows} revision={revision} onSaved={()=>refreshEntryEligibility()}/>
     <ComponentChildren row={detail} revision={revision} onSaved={()=>refreshEntryEligibility()}/>
    </fieldset>
