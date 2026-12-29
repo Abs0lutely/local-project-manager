@@ -1,4 +1,4 @@
-// Adapted from Magic UI, MIT, copyright (c) Magic UI. See LICENSE.md.
+// Adapted from Magic UI, MIT, copyright (c) Magic UI. See licenses/npm/magicui/LICENSE.md.
 // magicuidesign/magicui@d5042d92418bbddde0cb4e89fa968b1927f10b84
 // apps/www/registry/magicui/ripple-button.tsx · blob 9a323a2238b9529930423766b3661a20e3c6655f
 // Use a centered wave, no DOM measurement, only one wave at a time.

@@ -1,6 +1,6 @@
 # 新增 npm 依赖许可
 
-Magic UI 单组件的 MIT 许可另见 [LICENSE.md](../ui/src/vendor/magicui/LICENSE.md)。
+Magic UI 单组件的 MIT 许可另见 [LICENSE.md](./magicui/LICENSE.md)。
 
 ## @dnd-kit/accessibility 3.1.1 (MIT)
 
