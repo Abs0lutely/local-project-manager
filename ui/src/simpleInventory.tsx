@@ -1,3 +1,4 @@
+import {usePanelEntrance} from "./panelMotion";
 import React,{useEffect,useLayoutEffect,useRef,useState} from "react";
 import {rpc,Json,RpcError} from "./rpc";
 import {invoke} from "@tauri-apps/api/core";
@@ -1258,6 +1259,8 @@ export function UnclassifiedLibrary({ready,visible,category="unclassified",onCat
  const target=shown.find(row=>row.id===current?.id);
  const detail=current?.inDetail?rows.find(row=>row.id===current.id):undefined;
  const detailId=detail?.id;
+ const intro=useRef<HTMLDivElement>(null);
+ usePanelEntrance(intro,detailId);
  const selectionVisible=shown.some(row=>row.id===selectedId);
  useEffect(()=>{setNavigation(null);setSelectedId(null);},[ready,visible,category]);
  useEffect(()=>{
@@ -1308,9 +1311,11 @@ export function UnclassifiedLibrary({ready,visible,category="unclassified",onCat
   </nav>
   <UndoRecentAction ready={ready&&visible&&!loading&&!entryRefreshing} onUndone={()=>{setNavigation(null);setSelectedId(null);setRefresh(x=>x+1)}}/>
   {detail?<section className="card candidate-detail" aria-label="候选详情">
+   <div ref={intro} className="detail-intro">
    <h2 ref={detailHeading} tabIndex={-1}>{detail.name}</h2>
    {entryRefreshing&&<p role="status">正在更新此对象的入口资格，请稍候。</p>}
    <p className="original-path">{detail.path}</p>
+   </div>
    {detail.modelVersions&&detail.modelGroup?<section aria-label="模型量化版本">
     <p>作为一个模型主项显示；保留各文件的独立记录。模型身份根据 GGUF 声明及张量结构核对，不表示权重相同。</p>
     <dl><dt>架构</dt><dd>{detail.modelGroup.architecture}</dd><dt>规模</dt><dd>{detail.modelGroup.sizeLabel}</dd>
