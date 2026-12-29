@@ -20,7 +20,7 @@ fn current(c:&Connection)->R<i64>{
  let version=c.pragma_query_value(None,"user_version",|r|r.get::<_,i64>(0)).map_err(db)?;
  match version {
     2..=10=>{},
-    11..=23=>catalog_schema::verify(c,version)?,
+    11..=24=>catalog_schema::verify(c,version)?,
     _=>return Err("ERR_DB_INCOMPATIBLE".into())
  }
  c.query_row("SELECT global_revision FROM catalog_meta WHERE id=1",[],|r|r.get(0)).map_err(db)

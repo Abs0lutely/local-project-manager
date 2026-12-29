@@ -4,7 +4,7 @@
 use super::{Connection, R};
 use std::{collections::BTreeMap, sync::OnceLock};
 
-const MIGRATIONS: [&str; 23] = [
+const MIGRATIONS: [&str; 24] = [
     include_str!("../../../migrations/001.sql"),
     include_str!("../../../migrations/002.sql"),
     include_str!("../../../migrations/003.sql"),
@@ -28,6 +28,7 @@ const MIGRATIONS: [&str; 23] = [
     include_str!("../../../migrations/021.sql"),
     include_str!("../../../migrations/022.sql"),
     include_str!("../../../migrations/023.sql"),
+    include_str!("../../../migrations/024.sql"),
 ];
 
 const FORMAL_REVIEW_TABLES: &[&str] = &[
@@ -45,7 +46,7 @@ struct Reference {
 
 fn history(c: &Connection) -> rusqlite::Result<Vec<(i64, String, bool)>> {
     let mut statement = c.prepare(
-        "SELECT version,name,applied_at FROM main.schema_migrations ORDER BY version LIMIT 24",
+        "SELECT version,name,applied_at FROM main.schema_migrations ORDER BY version LIMIT 25",
     )?;
     let rows = statement.query_map([], |row| {
         Ok((row.get(0)?, row.get(1)?, !row.get::<_, String>(2)?.trim().is_empty()))
@@ -75,7 +76,7 @@ fn reference() -> rusqlite::Result<Reference> {
 pub(super) fn verify(c: &Connection, version: i64) -> R<()> {
     static REFERENCE: OnceLock<Option<Reference>> = OnceLock::new();
     let incompatible = || "ERR_DB_INCOMPATIBLE".to_owned();
-    if !(11..=23).contains(&version) {
+    if !(11..=24).contains(&version) {
         return Err(incompatible());
     }
     let reference = REFERENCE.get_or_init(|| reference().ok()).as_ref().ok_or_else(incompatible)?;
@@ -84,7 +85,7 @@ pub(super) fn verify(c: &Connection, version: i64) -> R<()> {
         return Err(incompatible());
     }
     let actual = tables(c).map_err(|_| incompatible())?;
-    // Migrations 011–023 add sidecar tables, not formal-review columns.
+    // Migrations 011–024 add sidecar tables, not formal-review columns.
     // Each new migration names a table; v14 also adds the decisions table.
     let required = FORMAL_REVIEW_TABLES.iter().copied()
         .chain(expected_history[10..].iter().map(|(_, name, _)| name.as_str()))

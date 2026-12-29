@@ -12,6 +12,7 @@ import struct
 import subprocess
 import sys
 import tarfile
+import tempfile
 import tomllib
 import zipfile
 import zlib
@@ -22,7 +23,6 @@ TARGET = "x86_64-pc-windows-msvc"
 FEATURES = "lpm-desktop/desktop,tauri/custom-protocol"
 GUI, CLI = "lpm-desktop.exe", "lpm.exe"
 MARKER = b"PandianNormalPortableV1\n"
-SCHEMA = 23
 SDK_VERSION = "1.0.3800.47"
 SDK_SHA256 = "56c9f26bdd07916a2d1949fb58a5c7e434dfa1173577dca879206050c4e718db"
 SDK_URL = f"https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/{SDK_VERSION}/microsoft.web.webview2.{SDK_VERSION}.nupkg"
@@ -79,20 +79,39 @@ def git_blob_id(data):
     return hashlib.sha1(f"blob {len(data)}\0".encode() + data).hexdigest()
 
 
+def runtime_schema():
+    """Bind the portable identity to the committed Rust runtime, not a second version constant."""
+    runtime = gitblob("crates/lpm-core/src/migration.rs")
+    matches = re.findall(rb"(?m)^[ \t]*pub\(super\)[ \t]+const[ \t]+CURRENT[ \t]*:[ \t]*i64[ \t]*=[ \t]*([1-9][0-9]*)[ \t]*;[ \t]*(?://[^\r\n]*)?\r?$", runtime)
+    require(len(matches) == 1, "missing or ambiguous runtime CURRENT schema")
+    schema = int(matches[0])
+    migration = gitblob(f"migrations/{schema:03}.sql")
+    versions = re.findall(rb"(?im)^[ \t]*PRAGMA[ \t]+user_version[ \t]*=[ \t]*([0-9]+)[ \t]*;[ \t]*(?:--[^\r\n]*)?\r?$", migration)
+    require(versions == matches, "runtime CURRENT differs from migration user_version")
+    return schema
+
+
+def verify_cli_schema(cli, source, scratch, env=None):
+    """Probe the compiled binary, using a disposable empty catalog outside the source tree."""
+    with tempfile.TemporaryDirectory(prefix="portable-schema-", dir=scratch) as data:
+        result = json.loads(command([cli, "--json", "--data-dir", data, "init"], capture=True, env=env))
+        require(result.get("ok") is True and result["data"]["schema_version"] == source["schema"],
+                "compiled CLI schema differs from portable identity")
+
+
 def identity():
     require(not git("status", "--porcelain", "--untracked-files=all"), "source checkout is not clean")
     version = tomllib.loads(gitblob("Cargo.toml").decode())["workspace"]["package"]["version"]
     tauri = json.loads(gitblob("crates/lpm-desktop/tauri.conf.json"))
     require(version == tauri["version"] == json.loads(gitblob("ui/package.json"))["version"],
             "workspace, desktop and UI versions differ")
-    migration = gitblob(f"migrations/{SCHEMA:03}.sql")
-    require(re.search(rb"PRAGMA\s+user_version\s*=\s*23\b", migration, re.I), "schema version changed")
+    schema = runtime_schema()
     require(b'PandianNormalPortableV1\\n' in gitblob("crates/lpm-desktop/src/normal_entry.rs"),
             "ordinary portable marker contract changed")
     return {"commit": gitstr("rev-parse", "HEAD"), "tree": gitstr("rev-parse", "HEAD^{tree}"),
             "parents": gitstr("show", "-s", "--format=%P", "HEAD").split(),
             "workspace_version": version, "tauri_config_version": tauri["version"],
-            "schema": SCHEMA, "target": TARGET,
+            "schema": schema, "target": TARGET,
             "cargo_lock_sha256": sha(gitblob("Cargo.lock")),
             "npm_lock_sha256": sha(gitblob("ui/package-lock.json"))}
 
@@ -376,6 +395,7 @@ def build(args):
     binary = target_dir / TARGET / "release"
     require(command([binary / CLI, "--version"], capture=True, env=env).decode().strip()
             == f"lpm {source['workspace_version']}", "CLI version differs from workspace")
+    verify_cli_schema(binary / CLI, source, target_dir, env)
     binary_info = {}
     path_hits = {}
     roots = {"source": ROOT, "cargo_cache": cargo_home, "target": target_dir, "profile": Path(os.environ.get("USERPROFILE", ROOT))}
@@ -446,7 +466,7 @@ def pack(args):
     build_dir = args.build.resolve()
     source, payload, manifest = safe_payload(build_dir)
     output = fresh(args.output)
-    name = f"Pandian-preview-{source['workspace_version']}-{source['commit'][:12]}-schema{SCHEMA}-win-x64-portable.zip"
+    name = f"Pandian-preview-{source['workspace_version']}-{source['commit'][:12]}-schema{source['schema']}-win-x64-portable.zip"
     archive = output / name
     payload[MANIFEST] = manifest
     with zipfile.ZipFile(archive, "x", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as z:

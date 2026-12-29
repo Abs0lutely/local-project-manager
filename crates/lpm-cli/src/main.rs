@@ -170,8 +170,8 @@ fn parse(args: &[String])->Result<(&'static str,Value),String>{
         Some("upgrade") if args==["upgrade","--confirm"] => Ok(("catalog.upgrade",json!({"confirm":true}))),
         Some("upgrade") if args.len()==1 => Ok(("catalog.upgrade",json!({}))),
         Some("health") if args.len()==1 => Ok(("system.health",json!({}))),
-        Some("asset") if args.len()==3&&matches!(args[1].as_str(),"split-choices"|"merge-choices"|"component-choices"|"shared-dependency-choices"|"relation-preview"|"adjust-relation")=>{
- let method=match args[1].as_str(){"split-choices"=>"assets.split_choices","merge-choices"=>"assets.merge_choices","component-choices"=>"assets.component_choices","shared-dependency-choices"=>"assets.shared_dependency_choices","relation-preview"=>"assets.relation_preview",_=>"assets.adjust_relation"};Ok((method,serde_json::from_str(&args[2]).map_err(|_|"关系请求须为JSON")?))},
+        Some("asset") if args.len()==3&&matches!(args[1].as_str(),"parent-choices"|"split-choices"|"merge-choices"|"component-choices"|"shared-dependency-choices"|"relation-preview"|"adjust-relation")=>{
+ let method=match args[1].as_str(){"parent-choices"=>"assets.parent_choices","split-choices"=>"assets.split_choices","merge-choices"=>"assets.merge_choices","component-choices"=>"assets.component_choices","shared-dependency-choices"=>"assets.shared_dependency_choices","relation-preview"=>"assets.relation_preview",_=>"assets.adjust_relation"};Ok((method,serde_json::from_str(&args[2]).map_err(|_|"关系请求须为JSON")?))},
  Some("asset") if args.len()==3&&matches!(args[1].as_str(),"manual-preview"|"create-manual")=>{
           Ok((if args[1]=="manual-preview"{"assets.manual_preview"}else{"assets.create_manual"},serde_json::from_str(&args[2]).map_err(|_|"人工登记参数须为JSON")?))
         },

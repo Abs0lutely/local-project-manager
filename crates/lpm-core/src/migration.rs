@@ -3,7 +3,10 @@ use super::*;
 use rusqlite::{backup::{Backup,StepResult},ErrorCode};
 use std::{io::Write,path::PathBuf,time::Instant};
 
-pub(super) const CURRENT:i64=23;
+#[cfg(test)]
+#[path = "assign_parent_upgrade.rs"]
+mod assign_parent_upgrade;
+pub(super) const CURRENT:i64=24;
 pub(super) const DDL2:&str=include_str!("../../../migrations/002.sql");
 pub(super) const DDL3:&str=include_str!("../../../migrations/003.sql");
 pub(super) const DDL4:&str=include_str!("../../../migrations/004.sql");
@@ -25,6 +28,7 @@ pub(super) const DDL19:&str=include_str!("../../../migrations/019.sql");
 pub(super) const DDL20:&str=include_str!("../../../migrations/020.sql");
 pub(super) const DDL21:&str=include_str!("../../../migrations/021.sql");
 pub(super) const DDL22:&str=include_str!("../../../migrations/022.sql");
+pub(super) const DDL24:&str=include_str!("../../../migrations/024.sql");
 pub(super) const DDL23:&str=include_str!("../../../migrations/023.sql");
 
 fn db_error(e:rusqlite::Error)->CoreError{
@@ -48,7 +52,7 @@ pub(super) fn validate_header(c:&Connection)->R<i64>{
     let mut q=c.prepare("SELECT version,name,applied_at FROM schema_migrations ORDER BY version").map_err(db_error)?;
     let rows=q.query_map([],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?)))
         .map_err(db_error)?.collect::<rusqlite::Result<Vec<_>>>().map_err(db_error)?;
-    let expected=vec![(1,"initial"),(2,"active_asset_search_index"),(3,"physical_resource_identity"),(4,"archive_package_health"),(5,"deployment_size_observations"),(6,"entry_runtime_intent"),(7,"user_output_backup_token"),(8,"asset_merge_token"),(9,"deployment_split_token"),(10,"provisional_shallow_library"),(11,"provisional_shallow_file_candidates"),(12,"provisional_category_decisions"),(13,"provisional_visibility_decisions"),(14,"provisional_manual_items"),(15,"provisional_undo_events"),(16,"provisional_manual_entrypoints"),(17,"provisional_active_launch_entries"),(18,"provisional_launch_cwd_events"),(19,"provisional_exclusive_component_events"),(20,"provisional_shared_resource_events"),(21,"provisional_project_delivery_events"),(22,"provisional_same_software_merge_events"),(23,"provisional_independent_pin_events")].into_iter().take(v as usize).collect::<Vec<_>>();
+    let expected=vec![(1,"initial"),(2,"active_asset_search_index"),(3,"physical_resource_identity"),(4,"archive_package_health"),(5,"deployment_size_observations"),(6,"entry_runtime_intent"),(7,"user_output_backup_token"),(8,"asset_merge_token"),(9,"deployment_split_token"),(10,"provisional_shallow_library"),(11,"provisional_shallow_file_candidates"),(12,"provisional_category_decisions"),(13,"provisional_visibility_decisions"),(14,"provisional_manual_items"),(15,"provisional_undo_events"),(16,"provisional_manual_entrypoints"),(17,"provisional_active_launch_entries"),(18,"provisional_launch_cwd_events"),(19,"provisional_exclusive_component_events"),(20,"provisional_shared_resource_events"),(21,"provisional_project_delivery_events"),(22,"provisional_same_software_merge_events"),(23,"provisional_independent_pin_events"),(24,"assign_parent_tokens")].into_iter().take(v as usize).collect::<Vec<_>>();
     if rows.len()!=expected.len() || rows.iter().zip(expected).any(|(a,b)|a.0!=b.0||a.1!=b.1||a.2.trim().is_empty()){
         return Err(schema_error("迁移版本日志与库版本不一致；不会补写。"));
     }
@@ -119,6 +123,12 @@ pub(super) fn validate_header(c:&Connection)->R<i64>{
             let found:Option<String>=c.query_row("SELECT sql FROM sqlite_schema WHERE name=?",[name],|r|r.get(0)).optional().map_err(db_error)?;
             if !known_ddl(found.as_deref(),&expected.3){return Err(schema_error("人工忽略决定结构缺失或不符；不会修补受损库。"))}
         }
+    }
+    if v>=24 {
+        let expected=expected_schema(24)?.into_iter().find(|r|r.1=="assign_parent_tokens")
+            .ok_or_else(||schema_error("缺少合集确认令牌定义"))?;
+        let actual:Option<String>=c.query_row("SELECT sql FROM sqlite_schema WHERE type='table' AND name='assign_parent_tokens'",[],|r|r.get(0)).optional().map_err(db_error)?;
+        if !known_ddl(actual.as_deref(),&expected.3){return Err(schema_error("合集确认令牌结构不符，不修补数据库。"));}
     }
     if v>=23 {
         let comparison=expected_schema(23)?;
@@ -259,6 +269,7 @@ fn expected_schema_with_picker(v:i64,picker:bool)->R<Schema>{
     if v>=21{c.execute_batch(DDL21).map_err(db_error)?}
     if v>=22{c.execute_batch(DDL22).map_err(db_error)?}
     if v>=23{c.execute_batch(DDL23).map_err(db_error)?}
+    if v>=24{c.execute_batch(DDL24).map_err(db_error)?}
     if picker{pandian_m1_scopes::install_schema(&mut c).map_err(|_|schema_error("扫描范围辅助表定义无法核验"))?;}
     schema(&c)
 }
@@ -435,7 +446,8 @@ fn migrate_bound_impl(dir:&Path,bound:Option<&StartupMigrationPlan>,after_ddl:im
         if v<20{tx.execute_batch(DDL20).map_err(db_error)?;}
         if v<21{tx.execute_batch(DDL21).map_err(db_error)?;}
         if v<22{tx.execute_batch(DDL22).map_err(db_error)?;}
-        tx.execute_batch(DDL23).map_err(db_error)?;
+        if v<23{tx.execute_batch(DDL23).map_err(db_error)?;}
+        tx.execute_batch(DDL24).map_err(db_error)?;
         after_ddl(&tx)?;
         if tx.execute("UPDATE catalog_meta SET global_revision=global_revision+1,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=1 AND global_revision=?",[old_revision]).map_err(db_error)?!=1{
             return Err(schema_error("迁移修订号异常。"))

@@ -79,6 +79,7 @@ type Params = {
   "assets.component_choices": {scan_id:string;relative_path:string};
   "assets.shared_dependency_choices": {asset_id?:string;query?:string;page:number};
   "assets.merge_choices":JsonObject;
+  "assets.parent_choices":JsonObject;
   "assets.split_choices":JsonObject;
   "assets.relation_preview": JsonObject;
   "assets.adjust_relation": JsonObject;
