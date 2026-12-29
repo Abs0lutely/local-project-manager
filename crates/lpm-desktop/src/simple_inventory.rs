@@ -34,6 +34,8 @@ pub fn is_simple_request(raw: &Value) -> bool {
                 | "scope.simple_cancel_cwd"
                 | "scope.simple_reset_cwd"
                 | "scope.simple_change_category"
+                | "scope.simple_assign_component"
+                | "scope.simple_revoke_component"
                 | "scope.simple_set_ignored"
                 | "scope.simple_add_manual"
                 | "scope.simple_cancel_manual_add"
@@ -87,6 +89,21 @@ fn category_change(params: &Value) -> Option<(&str, &str, i64)> {
     let category = params.get("category")?.as_str().filter(|category| QualificationCatalog::valid_manual_category(category))?;
     let revision = params.get("expected_revision")?.as_i64().filter(|revision| *revision > 0)?;
     Some((id, category, revision))
+}
+
+fn component_assign(p:&Value)->Option<(&str,&str,i64)>{
+    let o=p.as_object().filter(|o|o.len()==4)?;
+    if o.get("confirm")?.as_bool()!=Some(true){return None}
+    let child=valid_candidate_id(o.get("candidate_id")?)?;
+    let owner=valid_candidate_id(o.get("owner_id")?)?;
+    if child==owner{return None}
+    Some((child,owner,o.get("expected_revision")?.as_i64().filter(|v|*v>0)?))
+}
+fn component_revoke(p:&Value)->Option<(i64,i64)>{
+    let o=p.as_object().filter(|o|o.len()==3)?;
+    if o.get("confirm")?.as_bool()!=Some(true){return None}
+    let target=o.get("relation_revision")?.as_i64().filter(|v|*v>0)?;
+    Some((target,o.get("expected_revision")?.as_i64().filter(|v|*v>=target)?))
 }
 
 fn visibility_change(params:&Value)->Option<(&str,bool,i64)>{
@@ -458,6 +475,8 @@ impl SimpleInventory {
             "scope.simple_confirm_cwd" if explicit && cwd_params(&req.params,true).is_some()=>req.method.as_str(),
             "scope.simple_reset_cwd" if explicit && cwd_params(&req.params,false).is_some()=>req.method.as_str(),
             "scope.simple_change_category" if explicit && category_change(&req.params).is_some() => req.method.as_str(),
+            "scope.simple_assign_component" if explicit && component_assign(&req.params).is_some()=>req.method.as_str(),
+            "scope.simple_revoke_component" if explicit && component_revoke(&req.params).is_some()=>req.method.as_str(),
             "scope.simple_set_ignored" if explicit && visibility_change(&req.params).is_some() => req.method.as_str(),
             "scope.simple_add_manual" if explicit && manual_add_params(&req.params).is_some()=>req.method.as_str(),
             "scope.simple_undo_recent" if explicit && undo_params(&req.params).is_some()=>req.method.as_str(),
@@ -478,6 +497,8 @@ impl SimpleInventory {
             | "scope.simple_cancel_cwd"
             | "scope.simple_reset_cwd"
             | "scope.simple_change_category"
+            | "scope.simple_assign_component"
+            | "scope.simple_revoke_component"
             | "scope.simple_set_ignored"
             | "scope.simple_add_manual"
             | "scope.simple_cancel_manual_add"
@@ -599,6 +620,19 @@ impl SimpleInventory {
                 Ok(value)=>json!({"jsonrpc":"2.0","id":req.id,"result":value}),
                 Err(e)=>fault(req.id,rpc_code(e.code),e.code,&e.message),
             };
+        }
+        if matches!(method,"scope.simple_assign_component"|"scope.simple_revoke_component"){
+            if self.has_active_scan_batch(){return fault(req.id,-32000,"ERR_BUSY","请等待本轮盘点结束。")}
+            let result=bound.as_ref().expect("bound").normal_cwd_catalog().and_then(|catalog|{
+                if method=="scope.simple_assign_component"{
+                    let (child,owner,revision)=component_assign(&req.params).expect("validated");
+                    catalog.assign_exclusive_component(child,owner,revision)
+                }else{
+                    let (target,revision)=component_revoke(&req.params).expect("validated");
+                    catalog.revoke_exclusive_component(target,revision)
+                }
+            });
+            return match result{Ok(value)=>json!({"jsonrpc":"2.0","id":req.id,"result":value}),Err(e)=>fault(req.id,rpc_code(e.code),e.code,&e.message)};
         }
         if let Some((candidate, category, revision)) = category_change(&req.params).filter(|_| method == "scope.simple_change_category") {
             return match bound.as_ref().expect("bound above").change_normal_category(candidate, category, revision) {
@@ -973,4 +1007,21 @@ fn native_selected_folder_token_cancel_and_single_dispatch_use_existing_batch_gu
     assert!(call("scope.simple_import_directory",json!({"scan_id":id})).get("error").is_some());
     assert_eq!(call("scope.simple_finish",json!({"scan_id":id}))["result"]["finished"],true);
     assert_eq!(call("scope.simple_list",json!({}))["result"]["items"].as_array().unwrap().iter().filter(|r|r["category"]=="model").count(),1);
+}
+
+#[cfg(test)]
+#[test]
+fn exclusive_component_rpc_rejects_unconfirmed_self_arbitrary_paths_and_stale_shapes(){
+    let t=tempfile::tempdir().unwrap();let absent=t.path().join("absent");
+    let host=SimpleInventory::new_normal(absent.clone(),true);let a="a".repeat(64);let b="b".repeat(64);
+    for (method,p) in [
+        ("scope.simple_assign_component",json!({"candidate_id":a,"owner_id":b,"expected_revision":2,"confirm":false})),
+        ("scope.simple_assign_component",json!({"candidate_id":a,"owner_id":a,"expected_revision":2,"confirm":true})),
+        ("scope.simple_assign_component",json!({"candidate_id":a,"owner_id":b,"expected_revision":2,"confirm":true,"path":"G:/arbitrary"})),
+        ("scope.simple_revoke_component",json!({"relation_revision":3,"expected_revision":2,"confirm":true})),
+        ("scope.simple_revoke_component",json!({"relation_revision":2,"expected_revision":2,"confirm":false})),
+    ]{
+        let req=json!({"jsonrpc":"2.0","id":1,"method":method,"params":p});
+        assert!(is_simple_request(&req));assert_eq!(host.dispatch(req)["error"]["code"],-32602);assert!(!absent.exists());
+    }
 }

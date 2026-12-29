@@ -394,6 +394,7 @@ mod node_project_roles;
 mod open_location;
 mod manual_category;
 mod manual_visibility;
+mod exclusive_components;
 mod manual_items;
 mod manual_undo;
 mod refresh_observation;
@@ -505,6 +506,7 @@ fn list_snapshot(tx: &rusqlite::Transaction<'_>, normal_roles: bool) -> R<Value>
         let groups=model_variant_groups::project(&items);
         let mapping=cross_scope::project(tx,&mut items,&reports)?;
         model_groups=model_variant_groups::remap(groups,&items,&mapping);
+        exclusive_components::project(tx,&mut items,&reports)?;
     }
     let mut result=json!({"items":items,"reports":reports,"global_revision":revision});
     if !model_groups.is_empty(){result["model_variant_groups"]=json!(model_groups);}

@@ -19,7 +19,7 @@ pub(super) fn manual_key(row:&Value)->Option<Value>{
     Some(object_key(v,&instance,file,row["manual_is_file"].as_bool()?))
 }
 fn manual_path(row:&Value)->Option<String>{normalize(row["manual_path"].as_str()?).ok()}
-fn candidate_key(tx:&Transaction<'_>,row:&Value,reports:&[Value],cache:&mut BTreeMap<String,Value>)->R<Option<Value>>{
+pub(super) fn candidate_key(tx:&Transaction<'_>,row:&Value,reports:&[Value],cache:&mut BTreeMap<String,Value>)->R<Option<Value>>{
     if row["source_family"]=="manual_items"{return Ok(manual_key(row))}
     let Some(key)=row["last_report_digest"].as_str()else{return Ok(None)};
     let Some(report)=reports.iter().find(|r|r["report_digest"]==key)else{return Ok(None)};

@@ -249,7 +249,7 @@ const manualLabels={independent:"独立软件",project:"开发项目",archive:"�
 type ManualCategory=keyof typeof manualLabels;
 type Category=ManualCategory|"installed"|"component"|"ignored";
 const isManualCategory=(value:unknown):value is ManualCategory=>typeof value==="string"&&Object.hasOwn(manualLabels,value);
-const categoryLabel=(category:Category)=>category==="ignored"?"已忽略":category==="installed"?"已安装软件（自动）":category==="component"?"配套组件（自动）":category==="project"?"开发项目（自动）":manualLabels[category];
+const categoryLabel=(category:Category)=>category==="ignored"?"已忽略":category==="installed"?"已安装软件（自动）":category==="component"?"配套组件":category==="project"?"开发项目（自动）":manualLabels[category];
 type SourceClue={language:string;path:string;historical:boolean;packageName?:string};
 type ProjectCheck={category:"project"|"unclassified";historical:boolean;source?:SourceClue;projectLanguage?:string;projectEntry?:string;projectBasis?:string};
 type DetailEvidence=
@@ -296,7 +296,17 @@ function readLaunchChoices(raw:unknown):LaunchChoice[]{
   return {id,source:item.source,path:item.path,cwd:item.cwd,customCwd:item.custom_cwd as string|undefined};
  });
 }
-type DisplayRow={id:string;condaTool?:boolean;launchChoices?:LaunchChoice[];manualLaunchAvailable?:boolean;manualLaunchEntry?:{path:string;cwd:string};observation?:Observation;manualRecordedAt?:string;manualAdded?:boolean;manualFile?:boolean;automaticMatches?:DisplayRow[];manualIgnored?:boolean;automaticEffective?:ManualCategory;additionalCollection?:{category:ManualCategory;path:string;report:string;observation?:Observation};manualCategory?:ManualCategory;categoryEditable?:boolean;name:string;path:string;drive:string|null;family:string;members:number;category:Category;historical:boolean;projectLanguage?:string;projectEntry?:string;projectBasis?:string;installedBasis?:string;mainEntry?:string;componentReason?:string;componentSource?:string;archiveBasis?:string;aliasPaths?:string[];modelFormat?:string;modelQuantization?:string;crossScopeConflict?:boolean;crossScopeObservations?:{path:string;root:string;aliases:string[];report:string}[];modelVersions?:DisplayRow[];modelGroup?:{architecture:string;sizeLabel:string;baseRepo:string;shape:string;tensorCount:number};detailEvidence?:DetailEvidence};
+type ComponentEdge={revision:number;state:"active"|"conflict";childId:string;childPath:string;childReport:string|null;ownerId:string;ownerPath:string;ownerReport:string|null};
+function componentEdge(v:unknown):ComponentEdge{
+ if(!obj(v)||!exact(v,["revision","state","child_id","child_path","child_report","owner_id","owner_path","owner_report","basis","execution_verified"])||
+    !count(v.revision)||v.revision===0||(v.state!=="active"&&v.state!=="conflict")||
+    !digest(v.child_id)||!digest(v.owner_id)||v.child_id===v.owner_id||typeof v.child_path!=="string"||!v.child_path||
+    typeof v.owner_path!=="string"||!v.owner_path||(v.child_report!==null&&!digest(v.child_report))||
+    (v.owner_report!==null&&!digest(v.owner_report))||v.basis!=="user_confirmed_exclusive_component"||v.execution_verified!==false)throw malformed();
+ return {revision:v.revision,state:v.state,childId:v.child_id as string,childPath:v.child_path,childReport:v.child_report as string|null,
+   ownerId:v.owner_id as string,ownerPath:v.owner_path,ownerReport:v.owner_report as string|null};
+}
+type DisplayRow={id:string;exclusiveChildEligible?:boolean;exclusiveOwnerEligible?:boolean;exclusiveComponent?:ComponentEdge;exclusiveComponents?:ComponentEdge[];condaTool?:boolean;launchChoices?:LaunchChoice[];manualLaunchAvailable?:boolean;manualLaunchEntry?:{path:string;cwd:string};observation?:Observation;manualRecordedAt?:string;manualAdded?:boolean;manualFile?:boolean;automaticMatches?:DisplayRow[];manualIgnored?:boolean;automaticEffective?:ManualCategory;additionalCollection?:{category:ManualCategory;path:string;report:string;observation?:Observation};manualCategory?:ManualCategory;categoryEditable?:boolean;name:string;path:string;drive:string|null;family:string;members:number;category:Category;historical:boolean;projectLanguage?:string;projectEntry?:string;projectBasis?:string;installedBasis?:string;mainEntry?:string;componentReason?:string;componentSource?:string;archiveBasis?:string;aliasPaths?:string[];modelFormat?:string;modelQuantization?:string;crossScopeConflict?:boolean;crossScopeObservations?:{path:string;root:string;aliases:string[];report:string}[];modelVersions?:DisplayRow[];modelGroup?:{architecture:string;sizeLabel:string;baseRepo:string;shape:string;tensorCount:number};detailEvidence?:DetailEvidence};
 function sameVolumeIdentity(v:unknown,root:Record<string,unknown>):boolean{
  return obj(v)&&v.volume_id===root.volume_id&&typeof v.file_id==="string"&&!!v.file_id;
 }
@@ -435,11 +445,20 @@ function displayRows(value:Json):LibraryListing{
  }
  const ids=new Set<string>(),rows:DisplayRow[]=[];
  const observations=new Map<string,Observation>();
+ const exclusive=new Map<string,Pick<DisplayRow,"exclusiveChildEligible"|"exclusiveOwnerEligible"|"exclusiveComponent"|"exclusiveComponents">>();
  const launchChoices=new Map<string,Pick<DisplayRow,"manualLaunchAvailable"|"manualLaunchEntry"|"launchChoices">>();
  const otherScopes=new Map<string,Pick<DisplayRow,"crossScopeConflict"|"crossScopeObservations">>();
  const manual=new Map<string,{manualIgnored?:boolean;automaticEffective?:ManualCategory;manualCategory?:ManualCategory;categoryEditable?:boolean;additionalCollection?:DisplayRow["additionalCollection"]}>();
  for(const i of value.items){
    if(obj(i)&&typeof i.provisional_id==="string"){
+    if(i.exclusive_child_eligible!==undefined||i.exclusive_owner_eligible!==undefined||i.exclusive_component!==undefined||i.exclusive_components!==undefined){
+     if((i.exclusive_child_eligible!==undefined&&i.exclusive_child_eligible!==true)||(i.exclusive_owner_eligible!==undefined&&i.exclusive_owner_eligible!==true)||
+        (i.exclusive_components!==undefined&&!Array.isArray(i.exclusive_components)))throw malformed();
+     const attached=i.exclusive_component===undefined?undefined:componentEdge(i.exclusive_component);
+     const children=Array.isArray(i.exclusive_components)?i.exclusive_components.map(componentEdge):undefined;
+     if(attached?.state==="active"&&attached.childId!==i.provisional_id||children?.some(e=>e.state==="active"&&e.ownerId!==i.provisional_id))throw malformed();
+     exclusive.set(i.provisional_id,{exclusiveChildEligible:i.exclusive_child_eligible===true,exclusiveOwnerEligible:i.exclusive_owner_eligible===true,exclusiveComponent:attached,exclusiveComponents:children});
+    }
     if(i.other_scope_observations!==undefined){
      if(!Array.isArray(i.other_scope_observations)||i.cross_scope_conflict!==undefined&&i.cross_scope_conflict!==true)throw malformed();
      const refs=i.other_scope_observations.map(v=>{
@@ -591,7 +610,7 @@ function displayRows(value:Json):LibraryListing{
     const detailEvidence=row.detailEvidence?.kind==="project"?{...row.detailEvidence,sources:row.detailEvidence.sources.map(source=>({...source,historical:source.historical||staleObservation}))}:row.detailEvidence;
      const scopes=otherScopes.get(row.id);
      const supplemental=scopes?{...scopes,aliasPaths:[...new Set([...(row.aliasPaths??[]),...(scopes.crossScopeObservations??[]).flatMap(ref=>[ref.path,...ref.aliases])])]}:{};
-     return {...row,...manual.get(row.id),...launchChoices.get(row.id),...supplemental,observation,historical,detailEvidence};
+     return {...row,...manual.get(row.id),...launchChoices.get(row.id),...exclusive.get(row.id),...supplemental,observation,historical,detailEvidence};
   });
  const groupRows:DisplayRow[]=[],grouped=new Set<string>();
  const physicalById=new Map(physical.map(row=>[row.id,row]));
@@ -635,7 +654,7 @@ function CandidateFacts({row,label,basis}:{row:DisplayRow;label:string;basis:str
  const facts:[string,string][]=[
   ["类别",label],["盘符",row.drive?row.drive+":":"未知"],["位置",row.path],
   ["版本",registration?registration.version+(row.historical?"（保存的安装登记声明）":"（安装登记声明）"):"未知"],["大小",size],
-  ["用途","未知"],["归属","未知"],["核对状态",status],
+  ["用途","未知"],["归属",row.exclusiveComponent?.state==="active"?"人工确认专属配套 · "+row.exclusiveComponent.ownerPath:row.exclusiveComponent?"旧归属待核（仍保留历史，未隐藏对象）":"未知"],["核对状态",status],
   ];
  if(!row.manualAdded)facts.push(["首次观察",observationTime(row.observation?.firstAt)],["本记录最后观察",observationTime(row.observation?.lastAt)],["本盘最近保存",observationTime(row.observation?.rootAt)]);
  if(row.manualAdded){
@@ -899,6 +918,65 @@ function ChangeCandidateCategory({row,revision,onSaved}:{row:DisplayRow;revision
  </div>;
 }
 
+function RevokeExclusiveRelation({edge,revision,onSaved}:{edge:ComponentEdge;revision:number;onSaved:()=>void}){
+ const [confirming,setConfirming]=useState(false),[busy,setBusy]=useState(false),[notice,setNotice]=useState("");
+ const active=useRef(false);
+ async function revoke(){
+  if(active.current)return;active.current=true;setBusy(true);setNotice("");
+  try{
+   const r=await rpc("scope.simple_revoke_component",{relation_revision:edge.revision,expected_revision:revision,confirm:true});
+   if(!obj(r)||r.revoked!==true||r.relation_revision!==edge.revision||!count(r.global_revision)||r.global_revision<=revision)throw malformed();
+   setConfirming(false);onSaved();
+  }catch(e){setNotice(message(e));}finally{setBusy(false);active.current=false;}
+ }
+ return <div className="actions">{confirming?<><p>仅撤回这条专属关系，恢复原人工或自动类别的独立展示；不影响文件、类别、入口和其他历史。</p>
+   <button type="button" disabled={busy} onClick={()=>void revoke()}>确认撤回关系</button><button type="button" disabled={busy} onClick={()=>setConfirming(false)}>取消撤回</button></>:
+   <button type="button" disabled={busy} onClick={()=>setConfirming(true)}>撤回专属配套关系</button>}
+  {notice&&<p role="status">{notice}</p>}</div>;
+}
+function ComponentRelationEditor({row,rows,revision,onSaved}:{row:DisplayRow;rows:DisplayRow[];revision:number;onSaved:()=>void}){
+ const [open,setOpen]=useState(false),[owner,setOwner]=useState(""),[busy,setBusy]=useState(false),[notice,setNotice]=useState("");
+ const active=useRef(false);
+ const owners=rows.filter(r=>r.id!==row.id&&r.exclusiveOwnerEligible&&!r.manualIgnored&&!r.modelVersions);
+ const selected=owners.find(r=>r.id===owner);
+ async function save(){
+  if(!selected||active.current)return;active.current=true;setBusy(true);setNotice("");
+  try{
+   const r=await rpc("scope.simple_assign_component",{candidate_id:row.id,owner_id:selected.id,expected_revision:revision,confirm:true});
+   if(!obj(r)||r.saved!==true||!count(r.relation_revision)||r.relation_revision!==r.global_revision||!count(r.global_revision)||r.global_revision<=revision)throw malformed();
+   setOpen(false);setOwner("");onSaved();
+  }catch(e){setNotice(message(e));}finally{setBusy(false);active.current=false;}
+ }
+ if(row.exclusiveComponent){const e=row.exclusiveComponent;return <section aria-label="人工专属配套归属"><h3>专属配套归属</h3>
+  <p>{e.state==="active"?"只服务下列主资源（人工确认，不代表已验证运行）：":"原专属归属与当前身份或人工决定不一致，保留旧关系且不隐藏对象。"}</p><p className="original-path">{e.ownerPath}</p>
+  <RevokeExclusiveRelation edge={e} revision={revision} onSaved={onSaved}/></section>;}
+ if(!row.exclusiveChildEligible||row.manualIgnored)return null;
+ return <section aria-label="人工专属配套归属">
+  {!open?<button type="button" disabled={busy} onClick={()=>{setOwner("");setOpen(true);setNotice("");}}>归为配套组件</button>:
+   <div className="actions"><p>只服务一个主资源。选择现有条目，不需输入路径。保存后此对象仅从主资源详情及配套组件辅助入口查找，原类别和识别证据保留。</p>
+   <label>选择主资源<select aria-label="选择主资源" value={owner} disabled={busy} onChange={e=>setOwner(e.target.value)}>
+    <option value="">选择已有主资源</option>
+    {owners.map(r=><option key={r.id} value={r.id}>{r.name} · {r.path}</option>)}
+   </select></label>
+   {selected&&<p>将 {row.name} 归到 {selected.name}：{selected.path}</p>}
+   <button type="button" disabled={!selected||busy} onClick={()=>void save()}>确认专属归属</button><button type="button" disabled={busy} onClick={()=>{setOpen(false);setOwner("");setNotice("");}}>取消归属</button>
+   {!owners.length&&<p>没有可选择的已核对主资源。请先在项目库补充主资源。</p>}</div>}
+  {notice&&<p role="status">{notice}</p>}
+ </section>;
+}
+function ComponentChildren({row,revision,onSaved}:{row:DisplayRow;revision:number;onSaved:()=>void}){
+ if(!row.exclusiveComponents?.length)return null;
+ return <section aria-label="专属配套组件"><h3>专属配套组件</h3><p>这里的人工专属组件不重复计入独立主项。</p>
+  {row.exclusiveComponents.map(e=><section className="card" key={e.revision} aria-label={e.childPath.split(/[\\/]/).at(-1)||"配套组件"}>
+   <h4>{e.childPath.split(/[\\/]/).at(-1)||"配套组件"}</h4><p className="original-path">{e.childPath}</p>
+   <p>{e.state==="active"?"人工确认专属配套，未验证运行。":"归属待核：当前身份或人工决定变更，未隐藏原条目。"}</p>
+   {e.childReport&&<p>原识别观察：{e.childReport}</p>}
+   {e.state==="active"&&<OpenCandidateLocation candidateId={e.childId}/>}
+   <RevokeExclusiveRelation edge={e} revision={revision} onSaved={onSaved}/>
+  </section>)}
+ </section>;
+}
+
 function CandidateVisibility({row,revision,onSaved}:{row:DisplayRow;revision:number;onSaved:(ignored:boolean,revision:number)=>void}){
  const [confirming,setConfirming]=useState(false),[busy,setBusy]=useState(false),[notice,setNotice]=useState("");
  const active=useRef(false),ignored=row.manualIgnored===true;
@@ -1090,13 +1168,14 @@ export function UnclassifiedLibrary({ready,visible,category="unclassified",onCat
  },[ready,visible,refresh]);
  const project=category==="project",installed=category==="installed",component=category==="component",archive=category==="archive",model=category==="model",resource=category==="resource",bundle=category==="bundle",independent=category==="independent";
  const ignoredView=category==="ignored";
- const label=ignoredView?"已忽略":project?"开发项目":independent?"独立软件":installed?"已安装软件（自动）":component?"配套组件（自动）":archive?"安装包及归档":model?"AI 模型":resource?"资料与资源":bundle?"整合包":"未分类";
- const effective=(row:DisplayRow)=>row.manualCategory??row.automaticEffective??row.category;
+ const label=ignoredView?"已忽略":project?"开发项目":independent?"独立软件":installed?"已安装软件（自动）":component?"配套组件（辅助）":archive?"安装包及归档":model?"AI 模型":resource?"资料与资源":bundle?"整合包":"未分类";
+ const effective=(row:DisplayRow):Category=>row.exclusiveComponent?.state==="active"?"component":row.manualCategory??row.automaticEffective??row.category;
  const hiddenCount=rows.filter(row=>row.manualIgnored===true).length;
  const totals=rows.reduce((counts,row)=>{if(row.manualIgnored===true)return counts; const key=effective(row);counts[key]=(counts[key]??0)+1;return counts;},{} as Partial<Record<Category,number>>);
- const tally=rows.length?("已保存 "+(rows.length-hiddenCount)+" 组可见候选，其中 "+(["project","independent","installed","component","archive","model","resource","bundle","unclassified"] as const)
+ const attachedCount=rows.filter(row=>row.manualIgnored!==true&&row.exclusiveComponent?.state==="active").length;
+ const tally=rows.length?("已保存 "+(rows.length-hiddenCount-attachedCount)+" 组可见主项及其他候选，另有 "+attachedCount+" 组专属配套（不重复计主项），分类统计： "+(["project","independent","installed","component","archive","model","resource","bundle","unclassified"] as const)
     .map(key=>(key==="project"?manualLabels.project:categoryLabel(key))+" "+(totals[key]??0)+" "+(key==="model"?"个主项":key==="archive"?"个":"组")).join("，")+"；已忽略 "+hiddenCount+" 组"):status;
- const rowLabel=(row:DisplayRow)=>row.manualAdded?manualLabels[row.manualCategory??"unclassified"]+"（人工添加）":row.manualCategory?manualLabels[row.manualCategory]+"（人工）":
+ const rowLabel=(row:DisplayRow)=>row.exclusiveComponent?.state==="active"?"配套组件（人工归属）":row.manualAdded?manualLabels[row.manualCategory??"unclassified"]+"（人工添加）":row.manualCategory?manualLabels[row.manualCategory]+"（人工）":
     row.condaTool?"独立软件 · Conda 工具":row.category==="independent"?(row.historical?"独立软件 · 已保存安装线索":"独立软件 · 已安装"):categoryLabel(effective(row));
  const recognitionBasis=(r:DisplayRow)=>{
   if(r.manualAdded)return "人工添加（未自动核实）"+((r.automaticMatches?.length??0)>0?" · 已保留后来自动识别证据":"");
@@ -1110,14 +1189,15 @@ export function UnclassifiedLibrary({ready,visible,category="unclassified",onCat
     (r.mainEntry?" · 主入口："+r.mainEntry+"（未执行）":"")+
     (r.category==="component"?" · "+r.componentReason+" · 规则来源："+r.componentSource:"");
  };
- const rowBasis=(r:DisplayRow)=>(r.crossScopeConflict?"跨范围证据/人工记录需核对 · ":"")+(r.modelVersions?recognitionBasis(r):r.manualAdded?recognitionBasis(r):observationShort(r.observation)+" · "+recognitionBasis(r));
+ const rowBasis=(r:DisplayRow)=>(r.exclusiveComponent?.state==="active"?"人工专属配套 · "+r.exclusiveComponent.ownerPath+" · ":r.exclusiveComponent?.state==="conflict"?"旧专属归属待核 · ":"")+(r.crossScopeConflict?"跨范围证据/人工记录需核对 · ":"")+(r.modelVersions?recognitionBasis(r):r.manualAdded?recognitionBasis(r):observationShort(r.observation)+" · "+recognitionBasis(r));
  const searchBasis=ignoredView||archive||installed||component||category==="unclassified";
  const query=search.trim().toLowerCase();
  const pathQuery=query.replaceAll("\\","/");
  const registered=(r:DisplayRow)=>r.category==="installed"||(r.category==="independent"&&!r.condaTool);
- const shown=rows.filter(r=>(ignoredView?r.manualIgnored===true:r.manualIgnored!==true&&(installed?(registered(r)||r.automaticMatches?.some(registered)):component?(r.category==="component"||r.automaticMatches?.some(a=>a.category==="component")):effective(r)===category))&&(!drive||r.drive===drive)&&(!query||
-    [r.path,...(r.aliasPaths??[])].some(path=>path.toLowerCase().replaceAll("\\","/").includes(pathQuery))||
-    [r.name,r.modelFormat,r.modelQuantization,r.family,r.mainEntry,r.installedBasis,r.projectLanguage,r.projectEntry,r.projectBasis,...(r.modelVersions??[]).flatMap(m=>[m.name,m.modelQuantization]),...(r.automaticMatches??[]).map(a=>a.name)].some(text=>text?.toLowerCase().includes(query))||
+ const shown=rows.filter(r=>(ignoredView?r.manualIgnored===true:r.manualIgnored!==true&&(installed?(r.exclusiveComponent?.state!=="active"&&(registered(r)||r.automaticMatches?.some(registered))):component?(r.exclusiveComponent?.state==="active"||r.category==="component"||r.automaticMatches?.some(a=>a.category==="component")):effective(r)===category))&&
+    (!drive||r.drive===drive||r.exclusiveComponents?.some(e=>e.state==="active"&&savedDrive(e.childPath)===drive))&&(!query||
+    [r.path,...(r.aliasPaths??[]),...(r.exclusiveComponents??[]).filter(e=>e.state==="active").map(e=>e.childPath)].some(path=>path.toLowerCase().replaceAll("\\","/").includes(pathQuery))||
+    [r.name,r.modelFormat,r.modelQuantization,r.family,r.mainEntry,r.installedBasis,r.projectLanguage,r.projectEntry,r.projectBasis,...(r.modelVersions??[]).flatMap(m=>[m.name,m.modelQuantization]),...(r.automaticMatches??[]).map(a=>a.name),...(r.exclusiveComponents??[]).filter(e=>e.state==="active").map(e=>rows.find(x=>x.id===e.childId)?.name)].some(text=>text?.toLowerCase().includes(query))||
     searchBasis&&rowBasis(r).toLowerCase().includes(query)));
  const current=ready&&visible&&navigation?.category===category?navigation:null;
  const target=shown.find(row=>row.id===current?.id);
@@ -1214,9 +1294,13 @@ export function UnclassifiedLibrary({ready,visible,category="unclassified",onCat
     refreshEntryEligibility();
    }}/>
    </fieldset>
+   <fieldset disabled={entryRefreshing} style={{border:0,padding:0,margin:0,minWidth:0}}>
+    <ComponentRelationEditor key={"component-"+detail.id} row={detail} rows={rows} revision={revision} onSaved={()=>refreshEntryEligibility()}/>
+    <ComponentChildren row={detail} revision={revision} onSaved={()=>refreshEntryEligibility()}/>
+   </fieldset>
    <CandidateFacts row={detail} label={rowLabel(detail)} basis={rowBasis(detail)}/>
    </>}
-  </section>:<section className="card simple-library" aria-label={label+"项目库"}><header><div><details><summary>类别说明</summary><p>{ignoredView?"已忽略对象仅从普通项目库隐藏；原类别、识别证据及文件仍保留。可查看详情并恢复显示。":project?"包含自动核对及人工归入的开发项目。自动识别可依据 Python、Rust Cargo、Node 清单及源码文件元数据；人工分类不代表结构、归属、运行或活跃状态已验证。":independent?"包含自动核对及人工归入的独立软件。自动核对可依据安装登记与主入口，或 Conda 同根工具结构；人工分类不代表入口或运行已验证。":installed?"目录与安装注册位置已核对，含已核主入口的独立软件；同一候选不重复计数，配套组件另列。没有匹配不代表未安装。":component?"依据已核对的安装登记与明确的产品角色规则归入配套组件。未确认它专属于哪个软件，也不代表可独立启动。":archive?"包含自动核对及人工归入的安装包及归档。自动核对可依据 ZIP/MSI 容器结构；人工分类不代表格式、载荷或可安装性已验证。":model?"包含自动核对及人工归入的 AI 模型。自动核对可依据 GGUF 或 Safetensors 结构；人工分类不代表格式、权重、用途或运行已验证。":resource?"包含自动核对及人工归入的资料与资源。自动核对可依据 Obsidian 配置与笔记结构；人工分类不代表结构已验证，不读取笔记正文。":bundle?"包含自动核对及人工归入的整合包。自动核对可依据启动引用、运行组件、应用及资源结构；人工分类不代表结构、运行或权重已验证。":"包含尚缺可靠类别证据或人工归入未分类的对象，不把名称线索或人工决定冒充已验证资产。"}</p></details></div><button type="button" disabled={!ready||loading} onClick={()=>setRefresh(x=>x+1)}>刷新{label}</button></header>
+  </section>:<section className="card simple-library" aria-label={label+"项目库"}><header><div><details><summary>类别说明</summary><p>{ignoredView?"已忽略对象仅从普通项目库隐藏；原类别、识别证据及文件仍保留。可查看详情并恢复显示。":project?"包含自动核对及人工归入的开发项目。自动识别可依据 Python、Rust Cargo、Node 清单及源码文件元数据；人工分类不代表结构、归属、运行或活跃状态已验证。":independent?"包含自动核对及人工归入的独立软件。自动核对可依据安装登记与主入口，或 Conda 同根工具结构；人工分类不代表入口或运行已验证。":installed?"目录与安装注册位置已核对，含已核主入口的独立软件；同一候选不重复计数，配套组件另列。没有匹配不代表未安装。":component?"显示自动角色配套，以及你明确指定的专属组件；后者可在主资源详情查看，不重复计为主项。自动角色不自动推断专属关系。":archive?"包含自动核对及人工归入的安装包及归档。自动核对可依据 ZIP/MSI 容器结构；人工分类不代表格式、载荷或可安装性已验证。":model?"包含自动核对及人工归入的 AI 模型。自动核对可依据 GGUF 或 Safetensors 结构；人工分类不代表格式、权重、用途或运行已验证。":resource?"包含自动核对及人工归入的资料与资源。自动核对可依据 Obsidian 配置与笔记结构；人工分类不代表结构已验证，不读取笔记正文。":bundle?"包含自动核对及人工归入的整合包。自动核对可依据启动引用、运行组件、应用及资源结构；人工分类不代表结构、运行或权重已验证。":"包含尚缺可靠类别证据或人工归入未分类的对象，不把名称线索或人工决定冒充已验证资产。"}</p></details></div><button type="button" disabled={!ready||loading} onClick={()=>setRefresh(x=>x+1)}>刷新{label}</button></header>
   <AddMissingItem ready={ready&&!loading} onLocate={id=>locateItem(id)} onAdded={(id,cat)=>locateItem(id,cat)}/>
   {!!rows.length&&<details><summary>{label} · 当前显示 {shown.length} 项</summary><p>{tally}</p></details>}
   <p role="status">{ready?status:"先在首页开始盘点，创建本地项目库。"}</p>

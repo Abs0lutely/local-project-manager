@@ -14,7 +14,7 @@ import RulePacks from "./rulePacks";
 import {ProjectFileBackupHistory} from "./userBackup";
 import "./glass.css";
 import {preferences} from "./appearance";
-const CURRENT_CATALOG_SCHEMA=18;
+const CURRENT_CATALOG_SCHEMA=19;
 function text(x:unknown){return typeof x==="string"?x:"";}
 function obj(v:Json):Record<string,Json>{return v!==null&&typeof v==="object"&&!Array.isArray(v)?v:{};}
 function rows(v:Json):Json[]{if(Array.isArray(v))return v;const o=obj(v);for(const k of ["items","assets","rows"]){if(Array.isArray(o[k]))return o[k] as Json[];}return [];}
@@ -173,7 +173,7 @@ function App(){
     <option value="unclassified">未分类</option>
    </optgroup>
    <optgroup label="其他视图">
-    <option value="installed">已安装软件（自动）</option><option value="component">配套组件（自动）</option>
+    <option value="installed">已安装软件（自动）</option><option value="component">配套组件（辅助）</option>
     <option value="ignored">已忽略</option><option value="registered">已确认资产</option>
    </optgroup>
   </select>

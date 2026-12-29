@@ -115,6 +115,7 @@ impl QualificationCatalog {
         let listing=list_snapshot(&tx,true)?;
         migration::verify_path(&self.data,&self.guard)?;
         let row=unique(&listing["items"],"provisional_id",id).map_err(|_|unavailable())?;
+        if row["exclusive_component"]["state"]=="active"{return Err(unavailable())}
         let choices=row["launch_choices"].as_array().filter(|list|!list.is_empty()).ok_or_else(unavailable)?;
         let selected=match selection {
             Some((entry,revision))=>{

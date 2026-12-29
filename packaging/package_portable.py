@@ -22,7 +22,7 @@ TARGET = "x86_64-pc-windows-msvc"
 FEATURES = "lpm-desktop/desktop,tauri/custom-protocol"
 GUI, CLI = "lpm-desktop.exe", "lpm.exe"
 MARKER = b"PandianNormalPortableV1\n"
-SCHEMA = 18
+SCHEMA = 19
 SDK_VERSION = "1.0.3800.47"
 SDK_SHA256 = "56c9f26bdd07916a2d1949fb58a5c7e434dfa1173577dca879206050c4e718db"
 SDK_URL = f"https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/{SDK_VERSION}/microsoft.web.webview2.{SDK_VERSION}.nupkg"
@@ -86,7 +86,7 @@ def identity():
     require(version == tauri["version"] == json.loads(gitblob("ui/package.json"))["version"],
             "workspace, desktop and UI versions differ")
     migration = gitblob(f"migrations/{SCHEMA:03}.sql")
-    require(re.search(rb"PRAGMA\s+user_version\s*=\s*18\b", migration, re.I), "schema version changed")
+    require(re.search(rb"PRAGMA\s+user_version\s*=\s*19\b", migration, re.I), "schema version changed")
     require(b'PandianNormalPortableV1\\n' in gitblob("crates/lpm-desktop/src/normal_entry.rs"),
             "ordinary portable marker contract changed")
     return {"commit": gitstr("rev-parse", "HEAD"), "tree": gitstr("rev-parse", "HEAD^{tree}"),

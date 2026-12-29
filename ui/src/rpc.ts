@@ -19,6 +19,8 @@ type Params = {
  "scope.simple_cancel_cwd":{selection_token:string};
  "scope.simple_reset_cwd":{candidate_id:string;entry_id:string;expected_revision:number;confirm:true};
  "scope.simple_change_category":{candidate_id:string;category:string;expected_revision:number};
+ "scope.simple_assign_component":{candidate_id:string;owner_id:string;expected_revision:number;confirm:true};
+ "scope.simple_revoke_component":{relation_revision:number;expected_revision:number;confirm:true};
  "scope.simple_set_ignored":{candidate_id:string;ignored:boolean;expected_revision:number};
  "scope.simple_add_manual":{selection_token:string;display_name:string;category:string;expected_revision:number;confirm:true};
  "scope.simple_cancel_manual_add":{selection_token:string};

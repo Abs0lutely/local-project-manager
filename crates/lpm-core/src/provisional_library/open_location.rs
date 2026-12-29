@@ -229,7 +229,11 @@ pub(super) fn resolve(row: &Value, summary: &Value, report: &Value, id: &str) ->
             }
             (
                 relative,
-                group_proof(report, family, relative, root_identity)?,
+                group_proof(report, family, relative, root_identity).or_else(|e|{
+                    if row["exclusive_component"]["state"]=="active"&&super::manual_category::physical_key(row,report).is_some(){
+                        report["manual_category_directory_identities"]["directories"].get(relative).filter(|v|v.is_object()).ok_or(e)
+                    }else{Err(e)}
+                })?,
                 report["automatic_installed_classification"]["root_volume_instance"]
                     .as_str()
                     .or_else(|| report["archive_files"]["volume_instance"].as_str()),

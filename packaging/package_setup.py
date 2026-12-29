@@ -145,6 +145,7 @@ def upgrade_include(raw, approved_sha, source, manifest):
 def setup(args):
     p.require(os.name == "nt", "native Windows NSIS compile required")
     source, payload, portable_manifest = p.safe_payload(args.build.resolve())
+    p.require(source["schema"] == 18, "schema 19 development snapshots are portable-only; a separately qualified installer migration is required")
     p.require(p.gitblob("crates/lpm-desktop/src/normal_entry.rs").find(b"PandianNormalInstalledV1\\n") >= 0,
               "installed marker contract changed")
     output = p.fresh(args.output)

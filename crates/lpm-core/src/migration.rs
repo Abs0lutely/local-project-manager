@@ -3,7 +3,7 @@ use super::*;
 use rusqlite::{backup::{Backup,StepResult},ErrorCode};
 use std::{io::Write,path::PathBuf,time::Instant};
 
-pub(super) const CURRENT:i64=18;
+pub(super) const CURRENT:i64=19;
 pub(super) const DDL2:&str=include_str!("../../../migrations/002.sql");
 pub(super) const DDL3:&str=include_str!("../../../migrations/003.sql");
 pub(super) const DDL4:&str=include_str!("../../../migrations/004.sql");
@@ -21,6 +21,7 @@ pub(super) const DDL15:&str=include_str!("../../../migrations/015.sql");
 pub(super) const DDL16:&str=include_str!("../../../migrations/016.sql");
 pub(super) const DDL17:&str=include_str!("../../../migrations/017.sql");
 pub(super) const DDL18:&str=include_str!("../../../migrations/018.sql");
+pub(super) const DDL19:&str=include_str!("../../../migrations/019.sql");
 
 fn db_error(e:rusqlite::Error)->CoreError{
     match e.sqlite_error_code(){
@@ -43,7 +44,7 @@ pub(super) fn validate_header(c:&Connection)->R<i64>{
     let mut q=c.prepare("SELECT version,name,applied_at FROM schema_migrations ORDER BY version").map_err(db_error)?;
     let rows=q.query_map([],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?)))
         .map_err(db_error)?.collect::<rusqlite::Result<Vec<_>>>().map_err(db_error)?;
-    let expected=vec![(1,"initial"),(2,"active_asset_search_index"),(3,"physical_resource_identity"),(4,"archive_package_health"),(5,"deployment_size_observations"),(6,"entry_runtime_intent"),(7,"user_output_backup_token"),(8,"asset_merge_token"),(9,"deployment_split_token"),(10,"provisional_shallow_library"),(11,"provisional_shallow_file_candidates"),(12,"provisional_category_decisions"),(13,"provisional_visibility_decisions"),(14,"provisional_manual_items"),(15,"provisional_undo_events"),(16,"provisional_manual_entrypoints"),(17,"provisional_active_launch_entries"),(18,"provisional_launch_cwd_events")].into_iter().take(v as usize).collect::<Vec<_>>();
+    let expected=vec![(1,"initial"),(2,"active_asset_search_index"),(3,"physical_resource_identity"),(4,"archive_package_health"),(5,"deployment_size_observations"),(6,"entry_runtime_intent"),(7,"user_output_backup_token"),(8,"asset_merge_token"),(9,"deployment_split_token"),(10,"provisional_shallow_library"),(11,"provisional_shallow_file_candidates"),(12,"provisional_category_decisions"),(13,"provisional_visibility_decisions"),(14,"provisional_manual_items"),(15,"provisional_undo_events"),(16,"provisional_manual_entrypoints"),(17,"provisional_active_launch_entries"),(18,"provisional_launch_cwd_events"),(19,"provisional_exclusive_component_events")].into_iter().take(v as usize).collect::<Vec<_>>();
     if rows.len()!=expected.len() || rows.iter().zip(expected).any(|(a,b)|a.0!=b.0||a.1!=b.1||a.2.trim().is_empty()){
         return Err(schema_error("迁移版本日志与库版本不一致；不会补写。"));
     }
@@ -113,6 +114,14 @@ pub(super) fn validate_header(c:&Connection)->R<i64>{
             let expected=comparison.iter().find(|r|r.1==name).ok_or_else(||schema_error("缺少人工忽略决定定义"))?;
             let found:Option<String>=c.query_row("SELECT sql FROM sqlite_schema WHERE name=?",[name],|r|r.get(0)).optional().map_err(db_error)?;
             if !known_ddl(found.as_deref(),&expected.3){return Err(schema_error("人工忽略决定结构缺失或不符；不会修补受损库。"))}
+        }
+    }
+    if v>=19 {
+        let comparison=expected_schema(19)?;
+        for name in ["provisional_exclusive_component_events","idx_provisional_exclusive_component_child"] {
+            let expected=comparison.iter().find(|row|row.1==name).ok_or_else(||schema_error("缺少人工专属配套关系定义"))?;
+            let found:Option<String>=c.query_row("SELECT sql FROM sqlite_schema WHERE name=?",[name],|row|row.get(0)).optional().map_err(db_error)?;
+            if !known_ddl(found.as_deref(),&expected.3){return Err(schema_error("人工专属配套关系结构不符，不修补数据库。"));}
         }
     }
     if v>=18 {
@@ -209,6 +218,7 @@ fn expected_schema_with_picker(v:i64,picker:bool)->R<Schema>{
     if v>=16{c.execute_batch(DDL16).map_err(db_error)?}
     if v>=17{c.execute_batch(DDL17).map_err(db_error)?}
     if v>=18{c.execute_batch(DDL18).map_err(db_error)?}
+    if v>=19{c.execute_batch(DDL19).map_err(db_error)?}
     if picker{pandian_m1_scopes::install_schema(&mut c).map_err(|_|schema_error("扫描范围辅助表定义无法核验"))?;}
     schema(&c)
 }
@@ -380,7 +390,8 @@ fn migrate_bound_impl(dir:&Path,bound:Option<&StartupMigrationPlan>,after_ddl:im
         if v<15{tx.execute_batch(DDL15).map_err(db_error)?;}
         if v<16{tx.execute_batch(DDL16).map_err(db_error)?;}
         if v<17{tx.execute_batch(DDL17).map_err(db_error)?;}
-        tx.execute_batch(DDL18).map_err(db_error)?;
+        if v<18{tx.execute_batch(DDL18).map_err(db_error)?;}
+        tx.execute_batch(DDL19).map_err(db_error)?;
         after_ddl(&tx)?;
         if tx.execute("UPDATE catalog_meta SET global_revision=global_revision+1,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=1 AND global_revision=?",[old_revision]).map_err(db_error)?!=1{
             return Err(schema_error("迁移修订号异常。"))
@@ -850,5 +861,45 @@ mod launch_cwd_upgrade_tests {
             assert_eq!(legacy_data(&backup),original_data);
             assert_eq!(revision(&backup).unwrap(),14);
         }
+    }
+}
+
+#[cfg(test)]
+mod exclusive_component_upgrade_tests {
+    use super::*;
+    fn rows(c:&Connection)->Vec<(String,Vec<Vec<rusqlite::types::Value>>)>{
+        let mut names=c.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").unwrap();
+        let tables=names.query_map([],|r|r.get::<_,String>(0)).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap();
+        tables.into_iter().map(|name|{
+            let mut q=c.prepare(&format!("SELECT * FROM \"{}\"",name.replace('"',"\"\""))).unwrap();
+            let n=q.column_count();let rows=q.query_map([],|r|(0..n).map(|i|r.get(i)).collect::<rusqlite::Result<Vec<_>>>()).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap();
+            (name,rows)
+        }).collect()
+    }
+    #[test]
+    #[ignore="requires caller-created independent real v18 copy, never a user original"]
+    fn exclusive_v18_real_copy_post_ddl_rollback_preserves_all_old_rows(){
+        let dir=PathBuf::from(std::env::var_os("PANDIAN_SCHEMA18_ROLLBACK_COPY").expect("explicit independent copy"));
+        let src=raw_connection(&dir,false).unwrap();
+        assert_eq!(validate_header(&src).unwrap(),18);verify_integrity(&src).unwrap();
+        let expected_schema=schema(&src).unwrap();let before=rows(&src);let previous=revision(&src).unwrap();drop(src);
+        assert_eq!(before.len(),63);
+        let fault=migrate_impl(&dir,|tx|{
+            assert_eq!(validate_header(tx).unwrap(),19);
+            let now=rows(tx);assert!(now.iter().any(|(table,rows)|table=="provisional_exclusive_component_events"&&rows.is_empty()));
+            for (name,old_rows) in &before{
+                if name!="schema_migrations" {assert!(now.contains(&(name.clone(),old_rows.clone())),"old table changed inside DDL: {name}");}
+            }
+            Err(err("ERR_DB_INCOMPATIBLE","controlled post-DDL v19 rollback qualification"))
+        }).unwrap_err();
+        assert!(fault.message.contains("controlled post-DDL v19 rollback qualification"));
+        let live=raw_connection(&dir,false).unwrap();assert_eq!(validate_header(&live).unwrap(),18);
+        assert_eq!(revision(&live).unwrap(),previous);assert_eq!(schema(&live).unwrap(),expected_schema);assert_eq!(rows(&live),before);
+        verify_integrity(&live).unwrap();
+        let backups:Vec<_>=std::fs::read_dir(dir.join("backups")).unwrap().map(|e|e.unwrap().path()).collect();assert_eq!(backups.len(),1);
+        assert!(backups[0].join("verified-backup.json").is_file());
+        let backup=Connection::open_with_flags(backups[0].join(DB),rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        assert_eq!(validate_header(&backup).unwrap(),18);assert_eq!(rows(&backup),before);assert_eq!(schema(&backup).unwrap(),expected_schema);
+        eprintln!("real isolated v18 revision {previous}; actual DDL reached 19; controlled fault rolled back all {} tables; verified backup retained at {:?}",before.len(),backups[0]);
     }
 }
