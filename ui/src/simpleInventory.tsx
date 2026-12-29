@@ -306,7 +306,22 @@ function componentEdge(v:unknown):ComponentEdge{
  return {revision:v.revision,state:v.state,childId:v.child_id as string,childPath:v.child_path,childReport:v.child_report as string|null,
    ownerId:v.owner_id as string,ownerPath:v.owner_path,ownerReport:v.owner_report as string|null};
 }
-type DisplayRow={id:string;exclusiveChildEligible?:boolean;exclusiveOwnerEligible?:boolean;exclusiveComponent?:ComponentEdge;exclusiveComponents?:ComponentEdge[];condaTool?:boolean;launchChoices?:LaunchChoice[];manualLaunchAvailable?:boolean;manualLaunchEntry?:{path:string;cwd:string};observation?:Observation;manualRecordedAt?:string;manualAdded?:boolean;manualFile?:boolean;automaticMatches?:DisplayRow[];manualIgnored?:boolean;automaticEffective?:ManualCategory;additionalCollection?:{category:ManualCategory;path:string;report:string;observation?:Observation};manualCategory?:ManualCategory;categoryEditable?:boolean;name:string;path:string;drive:string|null;family:string;members:number;category:Category;historical:boolean;projectLanguage?:string;projectEntry?:string;projectBasis?:string;installedBasis?:string;mainEntry?:string;componentReason?:string;componentSource?:string;archiveBasis?:string;aliasPaths?:string[];modelFormat?:string;modelQuantization?:string;crossScopeConflict?:boolean;crossScopeObservations?:{path:string;root:string;aliases:string[];report:string}[];modelVersions?:DisplayRow[];modelGroup?:{architecture:string;sizeLabel:string;baseRepo:string;shape:string;tensorCount:number};detailEvidence?:DetailEvidence};
+type ModelLink={revision:number;state:"active"|"conflict";id:string;path:string};
+function modelLinks(raw:unknown,side:"consumer"|"resource",id:string):ModelLink[]{
+ if(raw===undefined)return [];
+ if(!Array.isArray(raw))throw malformed();
+ return raw.map(e=>{
+  const other=side==="consumer"?"resource":"consumer";
+  if(!obj(e)||!count(e.revision)||!e.revision||!digest(e.resource_id)||!digest(e.consumer_id)||e.resource_id===e.consumer_id||
+    e.runtime_verified!==false||e.user_confirmed!==true||(e.state!=="active"&&e.state!=="conflict")||
+    (e.state==="active"&&e[other+"_id"]!==id))throw malformed();
+  const path=e[side+"_path"];
+  if(typeof path!=="string"||!path)throw malformed();
+  return {revision:e.revision,state:e.state,id:e[side+"_id"] as string,path};
+ });
+}
+type ReferenceInfo={model:boolean;consumer:boolean;consumers:ModelLink[];models:ModelLink[]};
+type DisplayRow={id:string;refs?:ReferenceInfo;exclusiveChildEligible?:boolean;exclusiveOwnerEligible?:boolean;exclusiveComponent?:ComponentEdge;exclusiveComponents?:ComponentEdge[];condaTool?:boolean;launchChoices?:LaunchChoice[];manualLaunchAvailable?:boolean;manualLaunchEntry?:{path:string;cwd:string};observation?:Observation;manualRecordedAt?:string;manualAdded?:boolean;manualFile?:boolean;automaticMatches?:DisplayRow[];manualIgnored?:boolean;automaticEffective?:ManualCategory;additionalCollection?:{category:ManualCategory;path:string;report:string;observation?:Observation};manualCategory?:ManualCategory;categoryEditable?:boolean;name:string;path:string;drive:string|null;family:string;members:number;category:Category;historical:boolean;projectLanguage?:string;projectEntry?:string;projectBasis?:string;installedBasis?:string;mainEntry?:string;componentReason?:string;componentSource?:string;archiveBasis?:string;aliasPaths?:string[];modelFormat?:string;modelQuantization?:string;crossScopeConflict?:boolean;crossScopeObservations?:{path:string;root:string;aliases:string[];report:string}[];modelVersions?:DisplayRow[];modelGroup?:{architecture:string;sizeLabel:string;baseRepo:string;shape:string;tensorCount:number};detailEvidence?:DetailEvidence};
 function sameVolumeIdentity(v:unknown,root:Record<string,unknown>):boolean{
  return obj(v)&&v.volume_id===root.volume_id&&typeof v.file_id==="string"&&!!v.file_id;
 }
@@ -445,12 +460,15 @@ function displayRows(value:Json):LibraryListing{
  }
  const ids=new Set<string>(),rows:DisplayRow[]=[];
  const observations=new Map<string,Observation>();
+ const references=new Map<string,ReferenceInfo>();
  const exclusive=new Map<string,Pick<DisplayRow,"exclusiveChildEligible"|"exclusiveOwnerEligible"|"exclusiveComponent"|"exclusiveComponents">>();
  const launchChoices=new Map<string,Pick<DisplayRow,"manualLaunchAvailable"|"manualLaunchEntry"|"launchChoices">>();
  const otherScopes=new Map<string,Pick<DisplayRow,"crossScopeConflict"|"crossScopeObservations">>();
  const manual=new Map<string,{manualIgnored?:boolean;automaticEffective?:ManualCategory;manualCategory?:ManualCategory;categoryEditable?:boolean;additionalCollection?:DisplayRow["additionalCollection"]}>();
  for(const i of value.items){
    if(obj(i)&&typeof i.provisional_id==="string"){
+    references.set(i.provisional_id,{model:i.model_reference_eligible===true,consumer:i.model_consumer_eligible===true,
+     consumers:modelLinks(i.model_consumers,"consumer",i.provisional_id),models:modelLinks(i.referenced_models,"resource",i.provisional_id)});
     if(i.exclusive_child_eligible!==undefined||i.exclusive_owner_eligible!==undefined||i.exclusive_component!==undefined||i.exclusive_components!==undefined){
      if((i.exclusive_child_eligible!==undefined&&i.exclusive_child_eligible!==true)||(i.exclusive_owner_eligible!==undefined&&i.exclusive_owner_eligible!==true)||
         (i.exclusive_components!==undefined&&!Array.isArray(i.exclusive_components)))throw malformed();
@@ -610,7 +628,7 @@ function displayRows(value:Json):LibraryListing{
     const detailEvidence=row.detailEvidence?.kind==="project"?{...row.detailEvidence,sources:row.detailEvidence.sources.map(source=>({...source,historical:source.historical||staleObservation}))}:row.detailEvidence;
      const scopes=otherScopes.get(row.id);
      const supplemental=scopes?{...scopes,aliasPaths:[...new Set([...(row.aliasPaths??[]),...(scopes.crossScopeObservations??[]).flatMap(ref=>[ref.path,...ref.aliases])])]}:{};
-     return {...row,...manual.get(row.id),...launchChoices.get(row.id),...exclusive.get(row.id),...supplemental,observation,historical,detailEvidence};
+     return {...row,...manual.get(row.id),...launchChoices.get(row.id),...exclusive.get(row.id),refs:references.get(row.id),...supplemental,observation,historical,detailEvidence};
   });
  const groupRows:DisplayRow[]=[],grouped=new Set<string>();
  const physicalById=new Map(physical.map(row=>[row.id,row]));
@@ -918,6 +936,43 @@ function ChangeCandidateCategory({row,revision,onSaved}:{row:DisplayRow;revision
  </div>;
 }
 
+function ModelReferences({row,rows,revision,onSaved}:{row:DisplayRow;rows:DisplayRow[];revision:number;onSaved:()=>void}){
+ const [selection,setSelection]=useState<string|number|null>(null),[busy,setBusy]=useState(false),[notice,setNotice]=useState("");
+ const refs=row.refs;
+ if(!refs||(!refs.model&&!refs.models.length&&!refs.consumers.length))return null;
+ const choices=rows.filter(r=>r.refs?.consumer&&!refs.consumers.some(e=>e.id===r.id));
+ const selected=choices.find(r=>r.id===selection);
+ const total=refs.consumers.filter(e=>e.state==="active").length;
+ async function save(target?:number){
+  if(busy||(!target&&!selected))return;
+  setBusy(true);setNotice("");
+  try{
+   const r=target?await rpc("scope.simple_revoke_resource",{relation_revision:target,expected_revision:revision,confirm:true})
+    :await rpc("scope.simple_assign_resource",{resource_id:row.id,consumer_id:selected!.id,expected_revision:revision,confirm:true});
+   if(!obj(r)||!count(r.global_revision)||r.global_revision!==revision+1||(target?r.revoked!==true:r.saved!==true))throw malformed();
+   setSelection(null);onSaved();
+  }catch(e){setNotice(message(e));}finally{setBusy(false);}
+ }
+ function link(e:ModelLink){
+  const peer=rows.find(r=>r.id===e.id)??rows.flatMap(r=>r.modelVersions??[]).find(m=>m.id===e.id);
+  const shared=(peer?.refs?.consumers.filter(link=>link.state==="active").length??0)>=2;
+  return <div key={e.revision}><p className="original-path">{e.state==="active"?(shared?"共享模型 · ":"")+(peer?.name??""):"身份或类别变化，原引用待核"}　{e.path}</p>
+   {selection===e.revision?<><button disabled={busy} onClick={()=>void save(e.revision)}>确认只撤回这条引用</button>
+   <button disabled={busy} onClick={()=>setSelection(null)}>取消</button></>:<button disabled={busy} onClick={()=>setSelection(e.revision)}>撤回引用</button>}</div>;
+ }
+ return <section aria-label="模型引用"><h3>模型引用</h3><p>由你确认，未验证实际运行。仅记录关系，不会移动文件或重复计数。</p>
+  {(refs.model||refs.consumers.length>0)&&<p>{total>=2?"共享模型":total?"已关联":"独立模型"} · {total} 个程序引用</p>}
+  {refs.consumers.map(link)}{refs.models.length>0&&<><h4>使用的模型文件</h4>{refs.models.map(link)}</>}
+  {refs.model&&(typeof selection==="string"?<div><label>选择使用此文件的已有程序
+   <select disabled={busy} value={selection} onChange={e=>setSelection(e.target.value)}><option value="">请选择程序</option>
+    {choices.map(c=><option key={c.id} value={c.id}>{c.name} · {c.path}</option>)}</select></label>
+    {!choices.length&&<p>当前没有可新增的程序。请先在项目库登记独立软件、项目或整合包。</p>}
+    {selected&&<p className="original-path">确认 {selected.name}（{selected.path}）使用 {row.path}？</p>}
+    <button disabled={busy||!selected} onClick={()=>void save()}>确认关联</button><button disabled={busy} onClick={()=>setSelection(null)}>取消</button></div>:
+    <button disabled={busy} onClick={()=>{setNotice("");setSelection("");}}>关联使用此模型的程序</button>)}
+  {notice&&<p role="alert">{notice}</p>}
+ </section>;
+}
 function RevokeExclusiveRelation({edge,revision,onSaved}:{edge:ComponentEdge;revision:number;onSaved:()=>void}){
  const [confirming,setConfirming]=useState(false),[busy,setBusy]=useState(false),[notice,setNotice]=useState("");
  const active=useRef(false);
@@ -1266,6 +1321,7 @@ export function UnclassifiedLibrary({ready,visible,category="unclassified",onCat
      {(member.aliasPaths??[]).filter(path=>path!==member.path).map(path=><p key={path}>其他文件路径：{path}</p>)}
      <fieldset disabled={entryRefreshing} style={{border:0,padding:0,margin:0,minWidth:0}}>
       <OpenCandidateLocation candidateId={member.id}/>
+   <ModelReferences key={member.id+revision} row={member} rows={rows} revision={revision} onSaved={()=>refreshEntryEligibility()}/>
       <ChangeCandidateCategory row={member} revision={revision} onSaved={()=>refreshEntryEligibility()}/>
       <CandidateVisibility row={member} revision={revision} onSaved={()=>refreshEntryEligibility()}/>
      </fieldset>
@@ -1274,6 +1330,7 @@ export function UnclassifiedLibrary({ready,visible,category="unclassified",onCat
    </section>:<>
    <fieldset disabled={entryRefreshing} style={{border:0,padding:0,margin:0,minWidth:0}}>
    <OpenCandidateLocation key={"location-"+detail.id} candidateId={detail.id}/>
+   <ModelReferences key={detail.id+revision} row={detail} rows={rows} revision={revision} onSaved={()=>refreshEntryEligibility()}/>
    {!detail.manualIgnored&&detail.manualLaunchAvailable&&(effective(detail)==="independent"||effective(detail)==="project"||effective(detail)==="bundle"||(effective(detail)==="installed"&&!detail.manualCategory))&&
     <ChooseLaunchEntry key={"choose-entry-"+detail.id} row={detail} onSaved={(entries,next)=>setListing(current=>next<current.revision?current:{...current,revision:next,
       rows:current.rows.map(row=>row.id===detail.id?{...row,launchChoices:entries}:row)})}/>}

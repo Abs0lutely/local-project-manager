@@ -12,7 +12,7 @@ pub mod personal_merge;
 use rusqlite::{Connection,params,OptionalExtension,TransactionBehavior};
 use serde_json::{json,Value as V};use sha2::{Digest,Sha256};
 pub type R<T>=Result<T,String>;
-/// Exact supported schema range for the formal discovery publication and
+/// Version-only compatibility range for the formal discovery publication and
 /// read projection. Migrations 11–19 add ordinary provisional-library
 /// tables/indexes (and backfill its launch table); they do not change the
 /// discovery tables/columns/indexes used by either bridge. Core still checks
@@ -23,6 +23,27 @@ pub fn supports_discovery_schema(version:i64)->bool{(2..=19).contains(&version)}
 fn discovery_schema_compatibility_is_bounded_to_known_versions(){
     for version in 2..=19{assert!(supports_discovery_schema(version));}
     for version in [-1,0,1,20,99]{assert!(!supports_discovery_schema(version));}
+}
+/// A bare version 20 is insufficient. Both read and publication require
+/// the named migration and the corresponding relationship table and index.
+pub fn supports_discovery_catalog(c:&Connection,version:i64)->bool{
+    if version!=20{return supports_discovery_schema(version)}
+    c.query_row("SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=20 AND name='provisional_shared_resource_events')
+        AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='provisional_shared_resource_events')
+        AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type='index' AND name='idx_provisional_shared_resource_pair' AND tbl_name='provisional_shared_resource_events')",
+        [],|r|r.get::<_,bool>(0)).unwrap_or(false)
+}
+#[cfg(test)]
+#[test]
+fn shared_resource_schema_requires_migration(){
+    let c=Connection::open_in_memory().unwrap();
+    assert!(!supports_discovery_catalog(&c,20));
+    c.execute_batch("CREATE TABLE schema_migrations(version INTEGER,name TEXT,applied_at TEXT)").unwrap();
+    c.execute_batch(include_str!("../../../../migrations/020.sql")).unwrap();
+    assert!(supports_discovery_catalog(&c,20));
+    assert!(!supports_discovery_catalog(&c,21));
+    c.execute_batch("DROP INDEX idx_provisional_shared_resource_pair").unwrap();
+    assert!(!supports_discovery_catalog(&c,20));
 }
 fn bad<T>(_:T)->String{"invalid staging state or persistence failure".into()}
 fn err(s:&str)->String{s.to_owned()}
@@ -246,7 +267,7 @@ fn publish_tx(t:&rusqlite::Transaction,a:Scope<'_>,session:&str,scan_status:&str
  if !word(a.root_id)||!word(a.volume_id)||a.depth>32||!abs(a.canonical_root)||!["low","balanced","turbo"].contains(&a.resource_tier)||a.rule_hash.len()!=64||!a.rule_hash.bytes().all(|b|b.is_ascii_hexdigit())||!word(session)||!["completed","failed","offline","limited","canceled"].contains(&scan_status){return Err(err("invalid scope"))}
  let mut raw=recognition["candidates"].as_array().ok_or_else(||err("missing typed output"))?.clone();if coverage.len()>200000||raw.len()>100000{return Err(err("staging budget exceeded"))}
  let foreign:i64=t.pragma_query_value(None,"foreign_keys",|r|r.get(0)).map_err(bad)?;let version:i64=t.pragma_query_value(None,"user_version",|r|r.get(0)).map_err(bad)?;
- if foreign!=1||!supports_discovery_schema(version){return Err(err("an initialized v2 through v19 catalog with foreign keys enabled is required"))}
+ if foreign!=1||!supports_discovery_catalog(t,version){return Err(err("an initialized v2 through v20 catalog with foreign keys enabled is required"))}
  let rev:i64=t.query_row("SELECT global_revision FROM catalog_meta WHERE id=1",[],|r|r.get(0)).map_err(bad)?;if rev!=revision{return Err(err("ERR_STALE_REVISION"))}
  recheck_rules(t,&recognition["rule_snapshot_v85"],a.rule_hash)?;
  let prior:Option<(String,Option<String>,Option<String>)>=t.query_row("SELECT path,volume_id,last_baseline_scan_id FROM scan_roots WHERE id=?",[a.root_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(bad)?;

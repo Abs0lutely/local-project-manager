@@ -3,7 +3,7 @@ use super::*;
 use rusqlite::{backup::{Backup,StepResult},ErrorCode};
 use std::{io::Write,path::PathBuf,time::Instant};
 
-pub(super) const CURRENT:i64=19;
+pub(super) const CURRENT:i64=20;
 pub(super) const DDL2:&str=include_str!("../../../migrations/002.sql");
 pub(super) const DDL3:&str=include_str!("../../../migrations/003.sql");
 pub(super) const DDL4:&str=include_str!("../../../migrations/004.sql");
@@ -22,6 +22,7 @@ pub(super) const DDL16:&str=include_str!("../../../migrations/016.sql");
 pub(super) const DDL17:&str=include_str!("../../../migrations/017.sql");
 pub(super) const DDL18:&str=include_str!("../../../migrations/018.sql");
 pub(super) const DDL19:&str=include_str!("../../../migrations/019.sql");
+pub(super) const DDL20:&str=include_str!("../../../migrations/020.sql");
 
 fn db_error(e:rusqlite::Error)->CoreError{
     match e.sqlite_error_code(){
@@ -44,7 +45,7 @@ pub(super) fn validate_header(c:&Connection)->R<i64>{
     let mut q=c.prepare("SELECT version,name,applied_at FROM schema_migrations ORDER BY version").map_err(db_error)?;
     let rows=q.query_map([],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?)))
         .map_err(db_error)?.collect::<rusqlite::Result<Vec<_>>>().map_err(db_error)?;
-    let expected=vec![(1,"initial"),(2,"active_asset_search_index"),(3,"physical_resource_identity"),(4,"archive_package_health"),(5,"deployment_size_observations"),(6,"entry_runtime_intent"),(7,"user_output_backup_token"),(8,"asset_merge_token"),(9,"deployment_split_token"),(10,"provisional_shallow_library"),(11,"provisional_shallow_file_candidates"),(12,"provisional_category_decisions"),(13,"provisional_visibility_decisions"),(14,"provisional_manual_items"),(15,"provisional_undo_events"),(16,"provisional_manual_entrypoints"),(17,"provisional_active_launch_entries"),(18,"provisional_launch_cwd_events"),(19,"provisional_exclusive_component_events")].into_iter().take(v as usize).collect::<Vec<_>>();
+    let expected=vec![(1,"initial"),(2,"active_asset_search_index"),(3,"physical_resource_identity"),(4,"archive_package_health"),(5,"deployment_size_observations"),(6,"entry_runtime_intent"),(7,"user_output_backup_token"),(8,"asset_merge_token"),(9,"deployment_split_token"),(10,"provisional_shallow_library"),(11,"provisional_shallow_file_candidates"),(12,"provisional_category_decisions"),(13,"provisional_visibility_decisions"),(14,"provisional_manual_items"),(15,"provisional_undo_events"),(16,"provisional_manual_entrypoints"),(17,"provisional_active_launch_entries"),(18,"provisional_launch_cwd_events"),(19,"provisional_exclusive_component_events"),(20,"provisional_shared_resource_events")].into_iter().take(v as usize).collect::<Vec<_>>();
     if rows.len()!=expected.len() || rows.iter().zip(expected).any(|(a,b)|a.0!=b.0||a.1!=b.1||a.2.trim().is_empty()){
         return Err(schema_error("迁移版本日志与库版本不一致；不会补写。"));
     }
@@ -114,6 +115,14 @@ pub(super) fn validate_header(c:&Connection)->R<i64>{
             let expected=comparison.iter().find(|r|r.1==name).ok_or_else(||schema_error("缺少人工忽略决定定义"))?;
             let found:Option<String>=c.query_row("SELECT sql FROM sqlite_schema WHERE name=?",[name],|r|r.get(0)).optional().map_err(db_error)?;
             if !known_ddl(found.as_deref(),&expected.3){return Err(schema_error("人工忽略决定结构缺失或不符；不会修补受损库。"))}
+        }
+    }
+    if v>=20 {
+        let comparison=expected_schema(20)?;
+        for name in ["provisional_shared_resource_events","idx_provisional_shared_resource_pair"] {
+            let expected=comparison.iter().find(|row|row.1==name).ok_or_else(||schema_error("缺少人工模型引用关系定义"))?;
+            let found:Option<String>=c.query_row("SELECT sql FROM sqlite_schema WHERE name=?",[name],|row|row.get(0)).optional().map_err(db_error)?;
+            if !known_ddl(found.as_deref(),&expected.3){return Err(schema_error("人工模型引用关系结构不符，不修补数据库。"));}
         }
     }
     if v>=19 {
@@ -219,6 +228,7 @@ fn expected_schema_with_picker(v:i64,picker:bool)->R<Schema>{
     if v>=17{c.execute_batch(DDL17).map_err(db_error)?}
     if v>=18{c.execute_batch(DDL18).map_err(db_error)?}
     if v>=19{c.execute_batch(DDL19).map_err(db_error)?}
+    if v>=20{c.execute_batch(DDL20).map_err(db_error)?}
     if picker{pandian_m1_scopes::install_schema(&mut c).map_err(|_|schema_error("扫描范围辅助表定义无法核验"))?;}
     schema(&c)
 }
@@ -391,7 +401,8 @@ fn migrate_bound_impl(dir:&Path,bound:Option<&StartupMigrationPlan>,after_ddl:im
         if v<16{tx.execute_batch(DDL16).map_err(db_error)?;}
         if v<17{tx.execute_batch(DDL17).map_err(db_error)?;}
         if v<18{tx.execute_batch(DDL18).map_err(db_error)?;}
-        tx.execute_batch(DDL19).map_err(db_error)?;
+        if v<19{tx.execute_batch(DDL19).map_err(db_error)?;}
+        tx.execute_batch(DDL20).map_err(db_error)?;
         after_ddl(&tx)?;
         if tx.execute("UPDATE catalog_meta SET global_revision=global_revision+1,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=1 AND global_revision=?",[old_revision]).map_err(db_error)?!=1{
             return Err(schema_error("迁移修订号异常。"))
@@ -901,5 +912,48 @@ mod exclusive_component_upgrade_tests {
         let backup=Connection::open_with_flags(backups[0].join(DB),rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
         assert_eq!(validate_header(&backup).unwrap(),18);assert_eq!(rows(&backup),before);assert_eq!(schema(&backup).unwrap(),expected_schema);
         eprintln!("real isolated v18 revision {previous}; actual DDL reached 19; controlled fault rolled back all {} tables; verified backup retained at {:?}",before.len(),backups[0]);
+    }
+}
+
+#[cfg(test)]
+mod shared_resource_migration {
+    use super::*;
+    #[test]
+    fn shared_resource_v19_proposal_rollback_backup_confirm(){
+        let d=tempfile::tempdir().unwrap();
+        let c=Connection::open(d.path().join(DB)).unwrap();
+        for ddl in [DDL,DDL2,DDL3,DDL4,DDL5,DDL6,DDL7,DDL8,DDL9,DDL10,DDL11,DDL12,DDL13,DDL14,DDL15,DDL16,DDL17,DDL18,DDL19] {
+            c.execute_batch(ddl).unwrap();
+        }
+        c.execute("INSERT INTO user_overrides VALUES('old-manual','canonical_path','C:/Fixture','never_merge','{}','t')",[]).unwrap();
+        let before=schema(&c).unwrap();drop(c);
+        let plan=startup_migration_plan(d.path()).unwrap().unwrap();
+        assert_eq!((plan.from,plan.to,plan.revision),(19,20,1));
+        assert!(!d.path().join("backups").exists());
+        let fault=migrate_bound_impl(d.path(),Some(&plan),|tx|{
+            assert_eq!(validate_header(tx).unwrap(),20);
+            Err(err("ERR_DB_INCOMPATIBLE","controlled v20 post-DDL rollback"))
+        }).unwrap_err();
+        assert!(fault.message.contains("controlled v20 post-DDL rollback"));
+        let old=raw_connection(d.path(),false).unwrap();
+        assert_eq!(schema(&old).unwrap(),before);
+        assert_eq!((validate_header(&old).unwrap(),revision(&old).unwrap()),(19,1));
+        drop(old);
+        let result=apply_startup_migration(d.path(),&plan).unwrap();
+        assert_eq!(result["global_revision"],2);
+        let backups:Vec<_>=std::fs::read_dir(d.path().join("backups")).unwrap().collect();
+        assert_eq!(backups.len(),2);
+        for entry in backups {
+            let path=entry.unwrap().path();
+            assert!(path.join("verified-backup.json").is_file());
+            let old=Connection::open_with_flags(path.join(DB),rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+            assert_eq!(schema(&old).unwrap(),before);verify_integrity(&old).unwrap();
+            assert_eq!(validate_header(&old).unwrap(),19);
+            assert_eq!(old.query_row("SELECT count(*) FROM user_overrides",[],|r|r.get::<_,i64>(0)).unwrap(),1);
+        }
+        let new=raw_connection(d.path(),false).unwrap();
+        assert_eq!(validate_header(&new).unwrap(),20);
+        assert_eq!(new.query_row("SELECT count(*) FROM user_overrides",[],|r|r.get::<_,i64>(0)).unwrap(),1);
+        verify_integrity(&new).unwrap();
     }
 }
