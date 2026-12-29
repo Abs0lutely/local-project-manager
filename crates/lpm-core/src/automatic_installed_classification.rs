@@ -24,6 +24,13 @@ pub(crate) struct PinnedInstallations<'a, L> {
     withheld: Option<&'static str>,
 }
 
+// Installation positions must be strict descendants of the selected scope.
+// A selected folder is not assumed to be a drive root or a string prefix.
+fn descendant_relative<'a>(root:&str,path:&'a str)->Option<&'a str>{
+    let tail=path.strip_prefix(root)?;
+    let tail=if root.ends_with('\\'){tail}else{tail.strip_prefix('\\')?};
+    (!tail.is_empty()).then_some(tail)
+}
 pub(crate) fn pin<'a, L>(
     snapshot: &'a InstallationSnapshot,
     root: &Directory,
@@ -56,10 +63,7 @@ pub(crate) fn pin_stoppable<'a, L>(
             *this.counts.entry("invalid_position").or_default() += 1;
             continue;
         };
-        if !path.starts_with(&root.path) {
-            continue;
-        }
-        let tail = &path[root.path.len()..];
+        let Some(tail)=descendant_relative(&root.path,&path)else{continue};
         if path.contains('%') || tail.is_empty() || tail.split('\\').count() > 3 {
             *this.counts.entry("outside_position_policy").or_default() += 1;
             continue;
@@ -70,7 +74,7 @@ pub(crate) fn pin_stoppable<'a, L>(
     // Each exact spelling still consumes a lease and must resolve independently.
     let mut groups = BTreeMap::<String, Vec<_>>::new();
     for (path, registrations) in positions {
-        let folded_relative = path[root.path.len()..].replace('\\', "/").to_lowercase();
+        let folded_relative = descendant_relative(&root.path,&path).expect("bounded position").replace('\\', "/").to_lowercase();
         groups
             .entry(folded_relative)
             .or_default()
@@ -131,7 +135,7 @@ pub(crate) fn pin_stoppable<'a, L>(
             *this.counts.entry("position_identity_mismatch").or_default() += 1;
             continue;
         };
-        if chain.first() != Some(root)
+        if !chain.iter().any(|ancestor|ancestor==root)
             || directory.identity.volume_id != root.identity.volume_id
             || root.identity.volume_instance.is_none()
             || directory.identity.volume_instance != root.identity.volume_instance
@@ -142,7 +146,7 @@ pub(crate) fn pin_stoppable<'a, L>(
             *this.counts.entry("position_identity_mismatch").or_default() += 1;
             continue;
         }
-        let Some(relative) = directory.path.strip_prefix(&root.path) else {
+        let Some(relative) = descendant_relative(&root.path,&directory.path) else {
             continue;
         };
         this.targets
@@ -325,3 +329,12 @@ mod tests;
 
 #[cfg(test)]
 mod traditional_tests;
+
+#[cfg(test)]
+#[test]
+fn ordinary_selected_directory_position_is_component_bounded(){
+    assert_eq!(descendant_relative(r"G:\",r"G:\Tools\App"),Some(r"Tools\App"));
+    assert_eq!(descendant_relative(r"G:\Tools",r"G:\Tools\App"),Some("App"));
+    assert_eq!(descendant_relative(r"G:\Tools",r"G:\Toolshed\App"),None);
+    assert_eq!(descendant_relative(r"G:\Tools",r"G:\Tools"),None);
+}

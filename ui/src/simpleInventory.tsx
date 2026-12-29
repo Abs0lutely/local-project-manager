@@ -3,7 +3,7 @@ import {rpc,Json,RpcError} from "./rpc";
 import {invoke} from "@tauri-apps/api/core";
 import {listen} from "@tauri-apps/api/event";
 import {createPortal} from "react-dom";
-import {scanPlan,scanOutcome,gapDescription,unconfirmedDescription,type Target,type SkippedDrive} from "./simpleScanOutcome";
+import {scanPlan,scanOutcome,directoryOutcome,gapDescription,unconfirmedDescription,type Target,type SkippedDrive} from "./simpleScanOutcome";
 
 const obj=(v:unknown):v is Record<string,unknown>=>v!==null&&typeof v==="object"&&!Array.isArray(v);
 const count=(v:unknown):v is number=>typeof v==="number"&&Number.isSafeInteger(v)&&v>=0;
@@ -34,14 +34,15 @@ function confirmed(value:Json,target:Target):Row{
  const archiveUnverified=Object.hasOwn(value,"archive_unverified")?value.archive_unverified:0;
  if(!exact(s,["report_digest","root_identity","root_path","scope_complete","candidates_observed","inserted","revisited","category","global_revision","formal_assets_registered"])
    ||!digest(s.report_digest)||!obj(s.root_identity)||s.root_identity.volume_id!==target.volume_id||!identity(s.root_identity,s.root_identity)
-   ||s.root_path!==target.path||s.scope_complete!==(value.gaps===0)||s.category!=="unclassified"||s.formal_assets_registered!==0
+   ||s.root_path!==target.path||(target.file_id!==undefined&&s.root_identity.file_id!==target.file_id)||s.scope_complete!==(value.gaps===0)||s.category!=="unclassified"||s.formal_assets_registered!==0
    ||!count(s.global_revision)||s.global_revision===0||!count(s.inserted)||!count(s.revisited)||!count(s.candidates_observed)
    ||s.inserted+s.revisited!==s.candidates_observed||!count(automatic)||!count(installed)||!count(independent)||independent>installed||!count(conda)||!count(archive)||!count(archiveUnverified)||!count(model)||!count(modelUnverified)||!count(resource)||!count(resourceUnverified)||!count(bundle)||!count(bundleUnverified)||automatic+installed+conda+archive+model+resource+bundle>s.candidates_observed)throw malformed();
  return {path:target.path,state:gapDescription(value.gaps,value.gap_reasons),saved:true,added:s.inserted,revisited:s.revisited,automatic,installed,independent,conda,archive,archiveUnverified,model,modelUnverified,resource,resourceUnverified,bundle,bundleUnverified,registryPartial:coverage.registry_partial,positionLimited:coverage.position_limited,gaps:value.gaps};
 }
 export function SimpleHome({ready,canStart,status,checking,prepare,recheck,onBusy,onComplete,openLibrary}:{
- ready:boolean;canStart:boolean;status:string;checking:boolean;prepare:()=>Promise<void>;recheck:()=>void;onBusy:(v:boolean)=>void;onComplete:(summary:string,automatic:number,installed:number)=>void;openLibrary:()=>void
+ ready:boolean;canStart:boolean;status:string;checking:boolean;prepare:()=>Promise<void>;recheck:()=>void;onBusy:(v:boolean)=>void;onComplete:(summary:string,automatic:number,installed:number,preferred?:Category)=>void;openLibrary:()=>void
 }){
+ const selectedMode=useRef(false);
  const running=useRef(false),stopWanted=useRef(false),finishing=useRef(false),scanId=useRef<string|null>(null),stopSignal=useRef<Promise<boolean>|null>(null);
  const [busy,setBusy]=useState(false),[stopping,setStopping]=useState(false),[ending,setEnding]=useState(false),[progress,setProgress]=useState(""),[results,setResults]=useState<Row[]>([]),[skipped,setSkipped]=useState<SkippedDrive[]>([]);
  const closeIntent=useRef<"prompt"|"exit"|"closing"|null>(null),lastBatchSafe=useRef(true),unfinishedScan=useRef<string|null>(null);
@@ -107,39 +108,59 @@ export function SimpleHome({ready,canStart,status,checking,prepare,recheck,onBus
  function requestStop(){
   if(!running.current||stopWanted.current||finishing.current)return;
   stopWanted.current=true;setStopping(true);
-  setProgress("正在停止盘点… 等待本盘读取或保存结束，不再启动其他盘，已保存记录保留。");
+  setProgress(selectedMode.current?"正在停止目录盘点… 等待读取或保存结束，已保存记录保留。":"正在停止盘点… 等待本盘读取或保存结束，不再启动其他盘，已保存记录保留。");
   if(scanId.current)void signalStop(scanId.current);
  }
- async function start(){
+ async function start(directory=false){
   if(!canStart||!closeReady||running.current||closeIntent.current||unfinishedScan.current)return;
-  running.current=true;stopWanted.current=false;finishing.current=false;scanId.current=null;stopSignal.current=null;
-  setBusy(true);setStopping(false);setEnding(false);onBusy(true);setResults([]);setSkipped([]);setProgress("正在准备本地项目库…");
-  let completed:{summary:string;automatic:number;installed:number}|null=null;
+  running.current=true;selectedMode.current=directory;stopWanted.current=false;finishing.current=false;scanId.current=null;stopSignal.current=null;
+  setBusy(true);setStopping(false);setEnding(false);onBusy(true);setResults([]);setSkipped([]);setProgress(directory?"请选择要盘点的本机目录…":"正在准备本地项目库…");
+  let completed:{summary:string;automatic:number;installed:number;preferred?:Category}|null=null;
   let closeSafe=true;lastBatchSafe.current=true;
   try{
+   let selection: {token:string;target:Target}|null=null;
+   if(directory){
+    const picked=await invoke<Json>("choose_simple_scan_directory");
+    if(!obj(picked))throw malformed();
+    if(picked.canceled===true){setProgress("已取消目录选择，没有扫描或写入项目库。");return;}
+    if(picked.canceled!==false||picked.scope!=="directory"||picked.depth!==3||
+       typeof picked.selection_token!=="string"||!/^[0-9a-f]{16}$/.test(picked.selection_token)||
+       typeof picked.path!=="string"||!/^[A-Z]:[\\/]/.test(picked.path)||!obj(picked.root_identity)||
+       typeof picked.root_identity.volume_id!=="string"||!/^win-[0-9a-f]{8}$/.test(picked.root_identity.volume_id)||
+       typeof picked.root_identity.file_id!=="string"||!picked.root_identity.file_id)throw malformed();
+    selection={token:picked.selection_token,target:{letter:picked.path[0],path:picked.path,
+      volume_id:picked.root_identity.volume_id,file_id:picked.root_identity.file_id}};
+    if(stopWanted.current){setProgress("目录盘点已停止；没有开始读取或写入。");return;}
+   }
    await prepare();
-   if(stopWanted.current){setProgress("盘点已停止：还没有开始读取任何盘，原有记录保留。");return;}
-   setProgress("正在读取可用固定盘…");
-   const begin=await rpc("scope.simple_begin",{});
+   if(stopWanted.current){setProgress(directory?"目录盘点已停止：尚未读取所选目录。":"盘点已停止：还没有开始读取任何盘，原有记录保留。");return;}
+   setProgress(directory?"正在核对所选目录…":"正在读取可用固定盘…");
+   const begin=selection?await rpc("scope.simple_begin_directory",{selection_token:selection.token}):await rpc("scope.simple_begin",{});
    if(!obj(begin)||typeof begin.scan_id!=="string"||!/^[0-9a-f]{16}$/.test(begin.scan_id))throw malformed();
    const id=begin.scan_id;scanId.current=id;
-   const plan=scanPlan(begin),list=plan.targets;setSkipped(plan.skipped);
+   if(selection&&(begin.scope!=="directory"||begin.depth!==3||begin.path!==selection.target.path||
+      !obj(begin.root_identity)||begin.root_identity.volume_id!==selection.target.volume_id||
+      begin.root_identity.file_id!==selection.target.file_id))throw malformed();
+   const plan=selection?{targets:[selection.target],skipped:[],historyNotes:[],historyUnknown:false}:scanPlan(begin);
+   const list=plan.targets;setSkipped(plan.skipped);
    if(stopWanted.current)await signalStop(id);
    const done:Row[]=[];let inserted=0,revisited=0,automatic=0,installed=0;
    for(const target of list){
     if(stopWanted.current)break;
-    setProgress(`正在盘点 ${target.path}（已处理 ${done.length}/${list.length}，已保存 ${inserted+revisited} 组）…`);
+    if(directory)setProgress("正在盘点所选目录 "+target.path+"（相对深度 3）…");
+    else setProgress(`正在盘点 ${target.path}（已处理 ${done.length}/${list.length}，已保存 ${inserted+revisited} 组）…`);
     let row:Row;let dispatched=false;
     try{
      if(!target.volume_id)throw new Error("卷身份无法核对。");
      dispatched=true;
-     row=confirmed(await rpc("scope.simple_import",{letter:target.letter,volume_id:target.volume_id,scan_id:id}),target);
+     row=confirmed(selection?await rpc("scope.simple_import_directory",{scan_id:id}):
+        await rpc("scope.simple_import",{letter:target.letter,volume_id:target.volume_id,scan_id:id}),target);
      inserted+=row.added;revisited+=row.revisited;automatic+=row.automatic;installed+=row.installed;
     }catch(e){
      const kind=!target.volume_id?"identity_unknown":e instanceof RpcError?e.kind:"";
      const canceled=dispatched&&kind==="ERR_SCAN_CANCELED";
      if(dispatched&&!canceled)closeSafe=false;
-     row={path:target.path,state:canceled?"本盘已取消，未提交本盘新观察":!dispatched?"卷身份无法核对，未开始读取":unconfirmedDescription(kind)+"，未收到保存成功确认，请稍后重试。",saved:false,canceled,dispatched,added:0,revisited:0,automatic:0,installed:0,independent:0,conda:0,archive:0,archiveUnverified:0,model:0,modelUnverified:0,resource:0,resourceUnverified:0,bundle:0,bundleUnverified:0,registryPartial:false,positionLimited:false,gaps:null};
+     row={path:target.path,state:canceled?(directory?"已取消所选目录，未提交新观察":"本盘已取消，未提交本盘新观察"):!dispatched?"卷身份无法核对，未开始读取":unconfirmedDescription(kind)+"，未收到保存成功确认，请稍后重试。",saved:false,canceled,dispatched,added:0,revisited:0,automatic:0,installed:0,independent:0,conda:0,archive:0,archiveUnverified:0,model:0,modelUnverified:0,resource:0,resourceUnverified:0,bundle:0,bundleUnverified:0,registryPartial:false,positionLimited:false,gaps:null};
      // The core can report cancellation independently; don't dispatch a later
      // disk once cancellation is confirmed by the worker.
      if(canceled){stopWanted.current=true;setStopping(true);}
@@ -154,9 +175,15 @@ export function SimpleHome({ready,canStart,status,checking,prepare,recheck,onBus
    const coverageNote=saved?((registryPartial?" 部分安装登记无法读取；已核实的条目仍已保存。":"")+(positionLimited?" 部分安装位置未能核对。":"")+" 安装登记只匹配本次范围；没有匹配不代表未安装。"):"";
    const total=(key:"automatic"|"installed"|"independent"|"conda"|"archive"|"archiveUnverified"|"model"|"modelUnverified"|"resource"|"resourceUnverified"|"bundle"|"bundleUnverified")=>done.reduce((sum,row)=>sum+(row.saved?row[key]:0),0);
    const classTotals=saved?` 本次确认保存结果的自动分类：开发项目 ${total("automatic")} 组、安装登记匹配 ${total("installed")} 组（其中已核独立软件 ${total("independent")} 组，另有配套组件）${total("conda")?"、独立 Conda 工具 "+total("conda")+" 组":""}、已核安装包及归档 ${total("archive")} 个（${total("archiveUnverified")} 个待核或身份未确认）、AI 模型文件 ${total("model")} 个（${total("modelUnverified")} 个待核或身份未确认）、Obsidian 资料集合 ${total("resource")} 组（${total("resourceUnverified")} 组待核或身份未确认）、AI 整合包 ${total("bundle")} 组（${total("bundleUnverified")} 组待核或身份未确认）。有可靠身份的待核文件可在未分类查看。`:"";
-   const summary=scanOutcome(plan,done,inserted,revisited,stopWanted.current,stopConfirmed)+classTotals+coverageNote;
+   const outcome=selection?directoryOutcome(selection.target.path,done[0],inserted,revisited,stopWanted.current,stopConfirmed):
+      scanOutcome(plan,done,inserted,revisited,stopWanted.current,stopConfirmed);
+   const summary=outcome+classTotals+coverageNote;
    setProgress(summary);
-   if(saved)completed={summary,automatic,installed};
+   if(saved){
+    const preferred:Category|undefined=selection&&automatic===0&&installed===0?
+      (total("model")?"model":total("conda")?"independent":total("bundle")?"bundle":total("resource")?"resource":total("archive")?"archive":"unclassified"):undefined;
+    completed={summary,automatic,installed,preferred};
+   }
   }catch(e){closeSafe=false;setProgress(message(e));}
   finally{
    finishing.current=true;setEnding(true);
@@ -172,17 +199,20 @@ export function SimpleHome({ready,canStart,status,checking,prepare,recheck,onBus
    }
    scanId.current=null;stopSignal.current=null;running.current=false;stopWanted.current=false;finishing.current=false;
    lastBatchSafe.current=closeSafe&&finishOk;
-   setBusy(false);setStopping(false);setEnding(false);onBusy(false);
+   setBusy(false);setStopping(false);setEnding(false);onBusy(false);selectedMode.current=false;
    if(closeIntent.current==="exit"){
     if(lastBatchSafe.current)await closeWhenIdle();
     else showCloseFailure("停止、保存或批次收尾尚未确认。已等待当前调用结束，窗口没有自动退出；原有记录请在项目库核对后再关闭。");
-   }else if(finishOk&&completed)onComplete(completed.summary,completed.automatic,completed.installed);
+   }else if(finishOk&&completed)onComplete(completed.summary,completed.automatic,completed.installed,completed.preferred);
   }
  }
  return <><section className="card simple-home" aria-busy={busy} aria-labelledby="simple-home-heading">
   <h2 id="simple-home-heading">盘点我的软件与项目</h2>
   {!busy&&<p>扫描全部可用固定盘，将候选保存到本地项目库。不会执行、移动或删除文件。</p>}
-  <details hidden={busy}><summary>盘点范围与识别方式</summary><p>一键盘点所有可用固定盘，先浅查前三层目录名称，再有限核对项目依赖和源码结构。候选自动保存到项目库；符合证据要求的开发项目、已安装软件、已核主入口独立软件、已识别的配套组件、安装包及归档、AI 模型、整合包和资料集合自动分类，其余列入「未分类」，不会执行、移动或删除文件。</p></details>
+  <details hidden={busy}><summary>盘点范围与识别方式</summary><p>一键盘点所有可用固定盘，先浅查前三层目录名称，再有限核对项目依赖和源码结构。候选自动保存到项目库；符合证据要求的开发项目、已安装软件、已核主入口独立软件、已识别的配套组件、安装包及归档、AI 模型、整合包和资料集合自动分类，其余列入「未分类」，不会执行、移动或删除文件。</p>
+    <p>也可只盘点一个目录：从所选目录相对浅查前三层，自动分类保存到普通项目库，不扫描其他盘符。</p>
+    <button type="button" disabled={busy||!canStart||!closeReady||closeDialog!==null||!!unfinishedScan.current} onClick={()=>void start(true)}>选择目录盘点</button>
+  </details>
   {!ready&&<p role="status">{status}</p>}
   {!closeReady&&<p role="status">{closeListenerFailed?"窗口关闭保护未能启用，请重新打开盘点。":"正在准备窗口关闭保护；未就绪时不会开始盘点。"}</p>}
   <div className="actions"><button type="button" className="primary simple-start" disabled={busy||!canStart||!closeReady||closeDialog!==null||!!unfinishedScan.current} onClick={()=>void start()}>{busy?"正在盘点…":"开始盘点"}</button>
@@ -190,7 +220,7 @@ export function SimpleHome({ready,canStart,status,checking,prepare,recheck,onBus
    {ready&&<button disabled={busy} onClick={openLibrary}>打开项目库</button>}
    {!canStart&&!busy&&<button disabled={checking} onClick={recheck}>重新核对</button>}</div>
   {progress&&<p role="status" aria-live="polite">{progress}</p>}
-  {(!!skipped.length||!!results.length)&&<details><summary>查看各盘结果</summary>
+  {(!!skipped.length||!!results.length)&&<details><summary>{results.some(r=>r.path.length>3)?"查看所选目录结果":"查看各盘结果"}</summary>
   {!!skipped.length&&<ul className="simple-results" aria-label="本次未参加的盘符">{skipped.map(r=><li key={r.path}><strong>{r.path}</strong>　未参加：{r.reason}</li>)}</ul>}
   {!!results.length&&<ul className="simple-results">{results.map(r=><li key={r.path}><strong>{r.path}</strong>　{r.state}{r.saved?` · 已保存，新增 ${r.added} 组，更新 ${r.revisited} 组，自动开发项目 ${r.automatic} 组，安装登记匹配 ${r.installed} 组（含配套组件；其中已核独立软件 ${r.independent} 组）${r.conda?"，独立 Conda 工具 "+r.conda+" 组":""}，归档 ${r.archive} 个（待核或身份未确认 ${r.archiveUnverified} 个），AI 模型 ${r.model} 个（待核或身份未确认 ${r.modelUnverified} 个），资料集合 ${r.resource} 组（待核或身份未确认 ${r.resourceUnverified} 组），整合包 ${r.bundle} 组（待核或身份未确认 ${r.bundleUnverified} 组）`:""}</li>)}</ul>}
   </details>}
@@ -266,7 +296,7 @@ function readLaunchChoices(raw:unknown):LaunchChoice[]{
   return {id,source:item.source,path:item.path,cwd:item.cwd,customCwd:item.custom_cwd as string|undefined};
  });
 }
-type DisplayRow={id:string;condaTool?:boolean;launchChoices?:LaunchChoice[];manualLaunchAvailable?:boolean;manualLaunchEntry?:{path:string;cwd:string};observation?:Observation;manualRecordedAt?:string;manualAdded?:boolean;manualFile?:boolean;automaticMatches?:DisplayRow[];manualIgnored?:boolean;automaticEffective?:ManualCategory;additionalCollection?:{category:ManualCategory;path:string;report:string;observation?:Observation};manualCategory?:ManualCategory;categoryEditable?:boolean;name:string;path:string;drive:string|null;family:string;members:number;category:Category;historical:boolean;projectLanguage?:string;projectEntry?:string;projectBasis?:string;installedBasis?:string;mainEntry?:string;componentReason?:string;componentSource?:string;archiveBasis?:string;aliasPaths?:string[];modelFormat?:string;modelQuantization?:string;modelVersions?:DisplayRow[];modelGroup?:{architecture:string;sizeLabel:string;baseRepo:string;shape:string;tensorCount:number};detailEvidence?:DetailEvidence};
+type DisplayRow={id:string;condaTool?:boolean;launchChoices?:LaunchChoice[];manualLaunchAvailable?:boolean;manualLaunchEntry?:{path:string;cwd:string};observation?:Observation;manualRecordedAt?:string;manualAdded?:boolean;manualFile?:boolean;automaticMatches?:DisplayRow[];manualIgnored?:boolean;automaticEffective?:ManualCategory;additionalCollection?:{category:ManualCategory;path:string;report:string;observation?:Observation};manualCategory?:ManualCategory;categoryEditable?:boolean;name:string;path:string;drive:string|null;family:string;members:number;category:Category;historical:boolean;projectLanguage?:string;projectEntry?:string;projectBasis?:string;installedBasis?:string;mainEntry?:string;componentReason?:string;componentSource?:string;archiveBasis?:string;aliasPaths?:string[];modelFormat?:string;modelQuantization?:string;crossScopeConflict?:boolean;crossScopeObservations?:{path:string;root:string;aliases:string[];report:string}[];modelVersions?:DisplayRow[];modelGroup?:{architecture:string;sizeLabel:string;baseRepo:string;shape:string;tensorCount:number};detailEvidence?:DetailEvidence};
 function sameVolumeIdentity(v:unknown,root:Record<string,unknown>):boolean{
  return obj(v)&&v.volume_id===root.volume_id&&typeof v.file_id==="string"&&!!v.file_id;
 }
@@ -406,10 +436,20 @@ function displayRows(value:Json):LibraryListing{
  const ids=new Set<string>(),rows:DisplayRow[]=[];
  const observations=new Map<string,Observation>();
  const launchChoices=new Map<string,Pick<DisplayRow,"manualLaunchAvailable"|"manualLaunchEntry"|"launchChoices">>();
+ const otherScopes=new Map<string,Pick<DisplayRow,"crossScopeConflict"|"crossScopeObservations">>();
  const manual=new Map<string,{manualIgnored?:boolean;automaticEffective?:ManualCategory;manualCategory?:ManualCategory;categoryEditable?:boolean;additionalCollection?:DisplayRow["additionalCollection"]}>();
  for(const i of value.items){
-  if(obj(i)&&typeof i.provisional_id==="string"){
-   const entry=i.manual_launch_entry;
+   if(obj(i)&&typeof i.provisional_id==="string"){
+    if(i.other_scope_observations!==undefined){
+     if(!Array.isArray(i.other_scope_observations)||i.cross_scope_conflict!==undefined&&i.cross_scope_conflict!==true)throw malformed();
+     const refs=i.other_scope_observations.map(v=>{
+      if(!obj(v)||!digest(v.candidate_id)||typeof v.path!=="string"||typeof v.root_path!=="string"||
+         !digest(v.report_digest)||!Array.isArray(v.aliases)||!v.aliases.every(a=>typeof a==="string"))throw malformed();
+      return {path:v.path,root:v.root_path,aliases:v.aliases as string[],report:v.report_digest};
+     });
+     otherScopes.set(i.provisional_id,{crossScopeConflict:i.cross_scope_conflict===true,crossScopeObservations:refs});
+    }
+    const entry=i.manual_launch_entry;
    if(i.manual_launch_available===true||i.launch_choices!==undefined){
     if(entry!==undefined&&(!obj(entry)||typeof entry.path!=="string"||typeof entry.cwd!=="string"))throw malformed();
     launchChoices.set(i.provisional_id,{manualLaunchAvailable:i.manual_launch_available===true,
@@ -549,7 +589,9 @@ function displayRows(value:Json):LibraryListing{
     const staleObservation=!row.manualAdded&&observation?.state!=="observed";
     const historical=row.historical||staleObservation;
     const detailEvidence=row.detailEvidence?.kind==="project"?{...row.detailEvidence,sources:row.detailEvidence.sources.map(source=>({...source,historical:source.historical||staleObservation}))}:row.detailEvidence;
-    return {...row,...manual.get(row.id),...launchChoices.get(row.id),observation,historical,detailEvidence};
+     const scopes=otherScopes.get(row.id);
+     const supplemental=scopes?{...scopes,aliasPaths:[...new Set([...(row.aliasPaths??[]),...(scopes.crossScopeObservations??[]).flatMap(ref=>[ref.path,...ref.aliases])])]}:{};
+     return {...row,...manual.get(row.id),...launchChoices.get(row.id),...supplemental,observation,historical,detailEvidence};
   });
  const groupRows:DisplayRow[]=[],grouped=new Set<string>();
  const physicalById=new Map(physical.map(row=>[row.id,row]));
@@ -606,7 +648,12 @@ function CandidateFacts({row,label,basis}:{row:DisplayRow;label:string;basis:str
     ["后来识别证据 "+(index+1),lead+(auto.mainEntry?" · 入口线索 "+auto.mainEntry+"（未执行）":"")+(auto.componentReason?" · "+auto.componentReason:"")]);
   }
  }
- if(row.manualIgnored)facts.push(["显示状态","已忽略（仅从普通项目库隐藏，可恢复；文件和识别证据未删除）"]);
+  if(row.crossScopeConflict)facts.push(["跨范围核对","同一物理对象的范围证据或人工记录有冲突，暂分别保留，请核对。"]);
+  for(const [index,ref] of (row.crossScopeObservations??[]).entries()){
+   facts.push(["其他范围观察 "+(index+1),ref.path],["观察范围 "+(index+1),ref.root]);
+   for(const [n,alias] of ref.aliases.entries())if(alias!==ref.path)facts.push(["其他文件路径 "+(index+1)+"."+n,alias]);
+  }
+  if(row.manualIgnored)facts.push(["显示状态","已忽略（仅从普通项目库隐藏，可恢复；文件和识别证据未删除）"]);
  if(row.manualCategory){
   if(!row.manualAdded)facts.push(["原自动分类",categoryLabel(row.category)]);
   facts.push(["人工分类说明","仅由用户指定类别，不代表其结构、归属或运行已验证。"]);
@@ -1063,7 +1110,7 @@ export function UnclassifiedLibrary({ready,visible,category="unclassified",onCat
     (r.mainEntry?" · 主入口："+r.mainEntry+"（未执行）":"")+
     (r.category==="component"?" · "+r.componentReason+" · 规则来源："+r.componentSource:"");
  };
- const rowBasis=(r:DisplayRow)=>r.modelVersions?recognitionBasis(r):r.manualAdded?recognitionBasis(r):observationShort(r.observation)+" · "+recognitionBasis(r);
+ const rowBasis=(r:DisplayRow)=>(r.crossScopeConflict?"跨范围证据/人工记录需核对 · ":"")+(r.modelVersions?recognitionBasis(r):r.manualAdded?recognitionBasis(r):observationShort(r.observation)+" · "+recognitionBasis(r));
  const searchBasis=ignoredView||archive||installed||component||category==="unclassified";
  const query=search.trim().toLowerCase();
  const pathQuery=query.replaceAll("\\","/");

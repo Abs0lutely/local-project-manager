@@ -111,7 +111,7 @@ async fn rpc(context:State<'_,DesktopContext>,request:Value)->Result<Value,Strin
     }
     // The close gate tracks real worker lifetime even before a scan ID exists
     // and while a result/commit is in flight.
-    let scan_worker=if matches!(request.get("method").and_then(Value::as_str),Some("scope.simple_begin"|"scope.simple_import"|"scope.simple_stop"|"scope.simple_finish"|"catalog.initialize")){
+    let scan_worker=if matches!(request.get("method").and_then(Value::as_str),Some("scope.simple_begin"|"scope.simple_import"|"scope.simple_begin_directory"|"scope.simple_import_directory"|"scope.simple_stop"|"scope.simple_finish"|"catalog.initialize")){
         match context.ordinary_close.worker(){
             Ok(worker)=>Some(worker),
             Err(message)=>{let id=request.get("id").cloned().unwrap_or(Value::Null);
@@ -189,6 +189,27 @@ async fn choose_backup_parent(app:tauri::AppHandle)->Result<Value,String>{
     }).await.map_err(|_|"目录选择任务异常终止")?;
  }
  #[cfg(not(windows))]{let _=app;Err("原生目录选择仅限Windows资格实现".into())}
+}
+
+#[tauri::command]
+async fn choose_simple_scan_directory(app:tauri::AppHandle)->Result<Value,String>{
+    #[cfg(windows)]{
+        let ctx=app.state::<DesktopContext>();
+        if !ctx.normal||!matches!(ctx.claim(),Ok(Claim::Active|Claim::Missing)){return Err("请使用普通盘点主窗口。".into())}
+        let inventory=ctx.simple_inventory.clone();
+        let owner=app.get_webview_window("main").ok_or("主窗口不可用")?.hwnd().map_err(|_|"主窗口不可用")?.0 as usize;
+        static BUSY:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
+        let worker=ctx.ordinary_close.worker().map_err(str::to_owned)?;
+        if BUSY.swap(true,std::sync::atomic::Ordering::AcqRel){return Err("目录选择窗口已经打开".into())}
+        return tokio::task::spawn_blocking(move||{
+            struct Busy;impl Drop for Busy{fn drop(&mut self){BUSY.store(false,std::sync::atomic::Ordering::Release);}}
+            let _busy=Busy;let _worker=worker;
+            inventory.discard_folder_selection()?;
+            let Some(path)=lpm_os_win::folder_picker::pick_ordinary_scan_folder(owner).map_err(str::to_owned)? else{return Ok(json!({"canceled":true}))};
+            inventory.preview_folder_selected(path.to_str().ok_or("目录无法表示")?)
+        }).await.map_err(|_|"目录选择任务异常终止")?;
+    }
+    #[cfg(not(windows))]{let _=app;Err("当前平台不支持普通本机目录盘点。".into())}
 }
 
 #[tauri::command]
@@ -468,7 +489,7 @@ fn main() {
                 }
             }
         })
-        .invoke_handler(tauri::generate_handler![rpc,navigation_status,choose_scan_root,choose_backup_parent,choose_manual_item,choose_manual_entry,choose_launch_directory,ordinary_close_ready,ordinary_close_continue,ordinary_close_window,ordinary_close_recover_window])
+        .invoke_handler(tauri::generate_handler![rpc,navigation_status,choose_scan_root,choose_simple_scan_directory,choose_backup_parent,choose_manual_item,choose_manual_entry,choose_launch_directory,ordinary_close_ready,ordinary_close_continue,ordinary_close_window,ordinary_close_recover_window])
         .run(tauri::generate_context!());
     if let Err(err)=result {
         #[cfg(windows)]

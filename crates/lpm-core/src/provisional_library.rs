@@ -485,6 +485,7 @@ fn list_snapshot(tx: &rusqlite::Transaction<'_>, normal_roles: bool) -> R<Value>
         [],
         |r| r.get(0),
     )?;
+    let mut model_groups=Vec::new();
     if normal_roles {
         component_roles::project(&mut items, &roles);
         rust_project_roles::project(&mut items,&rust_basis);
@@ -501,12 +502,12 @@ fn list_snapshot(tx: &rusqlite::Transaction<'_>, normal_roles: bool) -> R<Value>
         manual_items::project(tx,&mut items,&reports)?;
         refresh_basis.project(&mut items);
         manual_entry::project(tx,&mut items,&json!(reports))?;
+        let groups=model_variant_groups::project(&items);
+        let mapping=cross_scope::project(tx,&mut items,&reports)?;
+        model_groups=model_variant_groups::remap(groups,&items,&mapping);
     }
     let mut result=json!({"items":items,"reports":reports,"global_revision":revision});
-    if normal_roles {
-        let groups=model_variant_groups::project(result["items"].as_array().expect("library items"));
-        if !groups.is_empty(){result["model_variant_groups"]=json!(groups);}
-    }
+    if !model_groups.is_empty(){result["model_variant_groups"]=json!(model_groups);}
     Ok(result)
 }
 
@@ -686,3 +687,5 @@ mod installed_tests;
 mod traditional_installation_tests;
 
 mod model_variant_groups;
+
+mod cross_scope;

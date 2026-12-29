@@ -141,7 +141,7 @@ function App(){
   if(!canInitialize||busy||!window.confirm("仅创建本地索引，不复制你的文件。创建我的项目库？"))return;
   try{await prepareCatalog();}catch(e){setStatus(reason(e));}
  }
- function complete(summary:string,automatic:number,installed:number){setBatchSummary(summary);setLibraryMode(automatic>0?"project":installed>0?"installed":"unclassified");setTab("library");}
+ function complete(summary:string,automatic:number,installed:number,preferred?:typeof libraryMode){setBatchSummary(summary);setLibraryMode(preferred??(automatic>0?"project":installed>0?"installed":"unclassified"));setTab("library");}
  function select(id:string){if(busy)return;setFocusedId(id);setLibraryMode("registered");navigate("library");}
  return <main className={"app-frame"+(fold?" rail-fold":"")}>
  <aside className="app-rail">

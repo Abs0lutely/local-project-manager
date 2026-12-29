@@ -43,6 +43,32 @@ pub(super) fn project(items: &[Value]) -> Vec<Value> {
     }).collect()
 }
 
+/// Preserve a genuinely witnessed common-scope group after physical rows
+/// from overlapping observations were folded. Never infer a group solely
+/// from records in disjoint roots or count one physical row twice.
+pub(super) fn remap(mut groups:Vec<Value>,items:&[Value],mapping:&BTreeMap<String,String>)->Vec<Value>{
+    if mapping.is_empty()&&!items.iter().any(|r|r["cross_scope_conflict"]==true){return groups;}
+    let by_id:BTreeMap<_,_>=items.iter().filter_map(|r|Some((r["provisional_id"].as_str()?,r))).collect();
+    groups.sort_by(|a,b|b["members"].as_array().map(Vec::len).cmp(&a["members"].as_array().map(Vec::len))
+        .then_with(||a["group_id"].as_str().cmp(&b["group_id"].as_str())));
+    let mut used=BTreeSet::new();let mut result=Vec::new();
+    for mut group in groups{
+        let Some(members)=group["members"].as_array_mut()else{continue};
+        let mut ids=BTreeSet::new();
+        let valid=members.iter_mut().all(|m|{
+            let Some(id)=m["candidate_id"].as_str()else{return false};
+            let representative=mapping.get(id).map(String::as_str).unwrap_or(id).to_owned();
+            let Some(row)=by_id.get(representative.as_str())else{return false};
+            if row["manual_ignored"]==true||row.get("manual_category").is_some()||row["cross_scope_conflict"]==true||
+                row["file_evidence"]["proof"]["gguf_identity"]["quantization"]!=m["quantization"]||used.contains(&representative)||
+                !ids.insert(representative.clone()){return false;}
+            m["candidate_id"]=json!(representative);true
+        });
+        if valid{used.extend(ids);result.push(group);}
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -191,6 +191,59 @@ impl VolumeProjectSession {
     }
 }
 
+/// A native picker-authorized local fixed-drive directory. The renderer
+/// receives only a session token; the full ordinary directory chain is
+/// captured here and independently rechecked immediately before and after
+/// the selected-root observation, while the actual lease is held.
+#[derive(Clone)]
+pub struct SelectedOrdinaryFolder { chain:Vec<Directory> }
+impl SelectedOrdinaryFolder {
+    #[cfg(windows)]
+    pub fn choose(path:&str)->Result<Self,CoreError>{
+        let path=scopes::normalize(path).map_err(|_|err("ERR_VALIDATION","请选择本机普通目录。"))?;
+        let letter=path.chars().next().ok_or_else(changed)?;
+        if Windows.drive_kind(letter)!=DriveKind::Fixed{return Err(err("ERR_IO_PERMISSION","请选择可用的本机固定盘目录。"));}
+        let lease=scopes::lease(&path).map_err(|_|err("ERR_IO_PERMISSION","目录或其身份无法核对；没有开始盘点。"))?;
+        let root=lease.directories.last().ok_or_else(changed)?;
+        if !root.path.eq_ignore_ascii_case(&path)||root.identity.volume_instance.is_none()||root.identity.file_id.is_empty(){return Err(changed());}
+        lease.recheck_volume().map_err(|_|changed())?;
+        Ok(Self{chain:lease.directories.clone()})
+    }
+    #[cfg(not(windows))]
+    pub fn choose(_:&str)->Result<Self,CoreError>{Err(err("ERR_IO_PERMISSION","当前平台不支持本机固定盘目录盘点。"))}
+    pub fn receipt(&self)->Value{
+        let root=self.chain.last().expect("validated selection");
+        json!({"path":root.path,"root_identity":observed_identity(root),"depth":3,"scope":"directory"})
+    }
+    #[cfg(windows)]
+    pub fn import_stoppable(&self,catalog:&QualificationCatalog,stop:&ScanCancellation)->Result<Value,CoreError>{
+        check_scan(Some(stop))?;catalog.ensure_current()?;
+        let root=self.chain.last().ok_or_else(changed)?;
+        let letter=root.path.chars().next().ok_or_else(changed)?;
+        if Windows.drive_kind(letter)!=DriveKind::Fixed{return Err(changed());}
+        let lease=scopes::lease(&root.path).map_err(|_|changed())?;
+        if lease.directories!=self.chain{return Err(changed());}
+        lease.recheck_volume().map_err(|_|changed())?;
+        check_scan(Some(stop))?;
+        let installations=lpm_os_win::read_installation_registry().unwrap_or_default();
+        let report=scan_observation(root,Some(&installations),Some(stop))?;
+        check_scan(Some(stop))?;
+        lease.recheck_volume().map_err(|_|changed())?;
+        if Windows.drive_kind(letter)!=DriveKind::Fixed||Windows.chain(&root.path).ok().as_ref()!=Some(&self.chain){
+            return Err(changed());
+        }
+        let observed=report.as_json();
+        if observed["root_path"]!=root.path||observed["inventory"]["root_identity"]!=observed_identity(root)||
+           observed["projects"]["root_identity"]!=observed_identity(root){return Err(changed());}
+        let saved=catalog.save_stoppable(&report,stop)?;
+        Ok(json!({"report":report.into_json(),"saved":saved}))
+    }
+    #[cfg(not(windows))]
+    pub fn import_stoppable(&self,_:&QualificationCatalog,_:&ScanCancellation)->Result<Value,CoreError>{
+        Err(err("ERR_IO_PERMISSION","当前平台不支持本机固定盘目录盘点。"))
+    }
+}
+
 #[cfg(windows)]
 fn scan_native(root: &Directory) -> Result<TrustedShallowReport, CoreError> {
     scan_native_with(root, None,None)
@@ -207,6 +260,13 @@ fn scan_native_with(root: &Directory, installations: Option<&lpm_os_win::Install
     if lease.directories.as_slice() != [root.clone()] {
         return Err(changed());
     }
+    scan_observation(root,installations,stop)
+}
+
+// Both fixed-disk and explicitly selected directory scans use the same
+// classifier, bounded observation, and saved report contract.
+#[cfg(windows)]
+fn scan_observation(root:&Directory,installations:Option<&lpm_os_win::InstallationSnapshot>,stop:Option<&ScanCancellation>)->Result<TrustedShallowReport,CoreError>{
     let instance = root
         .identity
         .volume_instance
@@ -388,4 +448,91 @@ mod tests {
         assert_eq!(session.read_volumes().unwrap()["state"], "unsupported");
         assert!(session.preview_projects('C', "win-12345678").is_err());
     }
+}
+
+#[cfg(all(test,windows))]
+mod selected_ordinary_scope_tests{
+    use super::*;
+    use std::fs;
+    #[test]
+    fn selected_parent_child_merge_physical_but_preserve_old_manual_and_different_file(){
+        let t=tempfile::tempdir().unwrap();let root=t.path().join("root");let child=root.join("child");
+        let other=root.join("other");let db=t.path().join("data");
+        fs::create_dir_all(&child).unwrap();fs::create_dir_all(&other).unwrap();fs::create_dir(&db).unwrap();
+        let fixture=include_bytes!("../../lpm-scanner/src/shallow_gguf_format/fixture/basic.gguf");
+        fs::write(child.join("model.gguf"),fixture).unwrap();
+        fs::hard_link(child.join("model.gguf"),child.join("alias.gguf")).unwrap();
+        fs::write(other.join("model.gguf"),fixture).unwrap();
+        let project=child.join("SampleNode");
+        fs::create_dir_all(project.join("src")).unwrap();
+        fs::write(project.join("package.json"),br#"{"name":"scope-fixture","version":"1.0.0","main":"src/index.js","scripts":{"start":"node src/index.js"}}"#).unwrap();
+        fs::write(project.join("README.md"),b"fixture").unwrap();
+        fs::write(project.join("src/index.js"),b"console.log('fixture');").unwrap();
+        crate::initialize(&db).unwrap();let cat=QualificationCatalog::open(&db).unwrap();
+        let parent=SelectedOrdinaryFolder::choose(root.to_str().unwrap()).unwrap();
+        let selected=SelectedOrdinaryFolder::choose(child.to_str().unwrap()).unwrap();
+        assert_eq!(selected.receipt()["depth"],3);
+        let scan=|s:&SelectedOrdinaryFolder|s.import_stoppable(&cat,&ScanCancellation::default()).unwrap();
+        scan(&parent);let first=cat.list_normal_roles().unwrap();
+        let model_rows=|v:&Value|v["items"].as_array().unwrap().iter().filter(|r|r["source_family"]=="model_files").count();
+        assert_eq!(model_rows(&first),2);
+        let one=first["items"].as_array().unwrap().iter().find(|r|r["source_family"]=="model_files"&&r["file_evidence"]["aliases"].as_array().unwrap().len()==2).unwrap();
+        let id=one["provisional_id"].as_str().unwrap();
+        cat.change_candidate_category(id,"resource",first["global_revision"].as_i64().unwrap()).unwrap();
+        scan(&selected);let two=cat.list_normal_roles().unwrap();
+        assert_eq!(model_rows(&two),2,"{two}");
+        let projects:Vec<_>=two["items"].as_array().unwrap().iter().filter(|r|r["source_family"]=="project_names"&&
+            r["relative_group_path"].as_str().is_some_and(|p|p.ends_with("SampleNode"))).collect();
+        assert_eq!(projects.len(),1,"{projects:?}");
+        assert_eq!(projects[0]["other_scope_observations"].as_array().unwrap().len(),1);
+        let same=two["items"].as_array().unwrap().iter().find(|r|r["provisional_id"]==id).unwrap();
+        assert_eq!(same["manual_category"],"resource");
+        assert_eq!(same["other_scope_observations"].as_array().unwrap().len(),1);
+        let different=two["items"].as_array().unwrap().iter().find(|r|r["source_family"]=="model_files"&&r["provisional_id"]!=id).unwrap();
+        assert_ne!(same["file_evidence"]["proof"]["file_identity"],different["file_evidence"]["proof"]["file_identity"]);
+        scan(&selected);let again=cat.list_normal_roles().unwrap();assert_eq!(model_rows(&again),2);
+        let c=crate::connection(&db,false).unwrap();assert_eq!(c.query_row("SELECT count(*) FROM provisional_shallow_file_candidates",[],|r|r.get::<_,i64>(0)).unwrap(),3);
+        let rev=again["global_revision"].clone();drop(c);
+        let stop=ScanCancellation::default();stop.request_stop();
+        assert_eq!(selected.import_stoppable(&cat,&stop).unwrap_err().code,"ERR_SCAN_CANCELED");
+        assert_eq!(cat.list_normal_roles().unwrap()["global_revision"],rev);
+        // A replacement at the same path is a different physical object;
+        // historical identity must not be silently absorbed by its name.
+        let old_other=different["file_evidence"]["proof"]["file_identity"].clone();
+        fs::remove_file(other.join("model.gguf")).unwrap();
+        fs::write(other.join("model.gguf"),fixture).unwrap();
+        scan(&parent);let replaced=cat.list_normal_roles().unwrap();
+        assert_eq!(model_rows(&replaced),3);
+        let same_name:Vec<_>=replaced["items"].as_array().unwrap().iter().filter(|r|r["relative_file_path"]=="other/model.gguf").collect();
+        assert_eq!(same_name.len(),2);
+        assert!(same_name.iter().any(|r|r["file_evidence"]["proof"]["file_identity"]==old_other));
+        assert!(same_name.iter().any(|r|r["file_evidence"]["proof"]["file_identity"]!=old_other));
+        drop(cat);let reopened=QualificationCatalog::open(&db).unwrap();
+        assert_eq!(model_rows(&reopened.list_normal_roles().unwrap()),3);
+        println!("SELECTED_OVERLAP_OK primary={id} durable_scope_observations=3 visible_files=2");
+    }
+    #[test]
+    fn selected_active_scan_stop_keeps_catalog_revision_and_observations(){
+        use std::{thread,time::{Duration,Instant}};
+        let t=tempfile::tempdir().unwrap();let root=t.path().join("root");let db=t.path().join("data");
+        fs::create_dir(&root).unwrap();fs::create_dir(&db).unwrap();
+        for n in 0..600{
+            let child=root.join(format!("d{n:04}"));fs::create_dir(&child).unwrap();
+            fs::write(child.join("README.md"),b"fixture").unwrap();
+        }
+        crate::initialize(&db).unwrap();let cat=QualificationCatalog::open(&db).unwrap();
+        let folder=SelectedOrdinaryFolder::choose(root.to_str().unwrap()).unwrap();
+        let before=cat.list_normal_roles().unwrap();let stop=ScanCancellation::default();
+        thread::scope(|scope|{
+            let worker=scope.spawn(||folder.import_stoppable(&cat,&stop));
+            let deadline=Instant::now()+Duration::from_secs(20);
+            while stop.enumerated()==0&&!worker.is_finished()&&Instant::now()<deadline{thread::sleep(Duration::from_millis(1));}
+            assert!(stop.enumerated()>0&&!worker.is_finished(),"actual scan did not reach active enumeration");
+            stop.request_stop();let result=worker.join().unwrap();
+            assert_eq!(result.unwrap_err().code,"ERR_SCAN_CANCELED");
+        });
+        assert_eq!(cat.list_normal_roles().unwrap(),before);
+        println!("SELECTED_STOP_ACTIVE entries_at_request={:?} entries_final={}",stop.stop_entries(),stop.enumerated());
+    }
+
 }

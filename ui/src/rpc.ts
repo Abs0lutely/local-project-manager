@@ -6,6 +6,8 @@ type Params = {
  "scope.simple_status":Record<string,never>;
  "scope.simple_begin":Record<string,never>;
  "scope.simple_import":{letter:string;volume_id:string;scan_id:string};
+ "scope.simple_begin_directory":{selection_token:string};
+ "scope.simple_import_directory":{scan_id:string};
  "scope.simple_stop":{scan_id:string};
  "scope.simple_finish":{scan_id:string};
  "scope.simple_list":Record<string,never>;

@@ -41,6 +41,12 @@ impl QualificationProjects {
         }
     }
 
+    pub(super) fn import_normal_folder_stoppable(&self,folder:&lpm_core::volume_project_preview::SelectedOrdinaryFolder,stop:&lpm_core::volume_project_preview::ScanCancellation)->Result<Value,lpm_core::CoreError>{
+        let catalog=self.catalog.as_ref().filter(|_|self.classify_projects)
+            .ok_or_else(||lpm_core::CoreError{code:"ERR_AUTH_DENIED",message:"请先打开普通项目库。".into()})?;
+        folder.import_stoppable(catalog,stop)
+    }
+
     pub(super) fn normal_cwd_catalog(&self)->Result<&QualificationCatalog,lpm_core::CoreError>{
         self.catalog.as_ref().filter(|_|self.classify_projects)
             .ok_or_else(||lpm_core::CoreError{code:"ERR_AUTH_DENIED",message:"请先打开普通项目库。".into()})

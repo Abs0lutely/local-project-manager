@@ -21,6 +21,8 @@ pub fn is_simple_request(raw: &Value) -> bool {
             "scope.simple_status"
                 | "scope.simple_begin"
                 | "scope.simple_import"
+                | "scope.simple_begin_directory"
+                | "scope.simple_import_directory"
                 | "scope.simple_stop"
                 | "scope.simple_finish"
                 | "scope.simple_list"
@@ -248,11 +250,18 @@ fn saved_name_only_candidate_does_not_open_or_write_a_real_catalog() {
     assert_eq!(fs::read(source.join("app/package.json")).unwrap(), b"name only");
 }
 
-use lpm_core::volume_project_preview::ScanCancellation;
+use lpm_core::volume_project_preview::{ScanCancellation,SelectedOrdinaryFolder};
 #[derive(Clone)]
-struct ScanBatch {id:String,stop:Arc<ScanCancellation>}
+enum ScanScope{FixedVolumes,Directory(Option<SelectedOrdinaryFolder>)}
+#[derive(Clone)]
+struct ScanBatch {id:String,stop:Arc<ScanCancellation>,scope:ScanScope}
+struct FolderSelection{token:String,folder:SelectedOrdinaryFolder}
 fn valid_scan_id(v:&Value)->Option<&str>{
     v.as_str().filter(|s|s.len()==16&&s.bytes().all(|b|b.is_ascii_digit()||matches!(b,b'a'..=b'f')))
+}
+fn folder_selection_params(p:&Value)->Option<&str>{
+    let p=p.as_object().filter(|p|p.len()==1)?;
+    valid_scan_id(p.get("selection_token")?)
 }
 fn scan_control_params(p:&Value)->Option<&str>{
     let p=p.as_object().filter(|p|p.len()==1)?;
@@ -282,6 +291,7 @@ pub struct SimpleInventory {
     entry_selection:Mutex<Option<EntrySelection>>,
     cwd_selection:Mutex<Option<LaunchCwdSelection>>,
     scan_batch:Mutex<Option<ScanBatch>>,
+    folder_selection:Mutex<Option<FolderSelection>>,
     scan_sequence:AtomicU64,
 }
 
@@ -302,6 +312,7 @@ impl SimpleInventory {
             entry_selection:Mutex::new(None),
             cwd_selection:Mutex::new(None),
             scan_batch:Mutex::new(None),
+            folder_selection:Mutex::new(None),
             scan_sequence:AtomicU64::new(1),
         }
     }
@@ -338,6 +349,24 @@ impl SimpleInventory {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound && self.own_missing => Ok(true),
             Err(_) => Err("自定义台账不可用；没有创建新库。"),
         }
+    }
+
+    // The directory selection is native-only, read-only, and separate from
+    // formal scope registration. Canceling the picker never opens a catalog.
+    pub fn discard_folder_selection(&self)->Result<(),String>{
+        if !self.normal_location||self.has_active_scan_batch(){return Err("请先结束本轮盘点。".into())}
+        *self.folder_selection.lock().map_err(|_|"目录选择状态不可用")?=None;Ok(())
+    }
+    pub fn preview_folder_selected(&self,path:&str)->Result<Value,String>{
+        self.discard_folder_selection()?;
+        let folder=SelectedOrdinaryFolder::choose(path).map_err(|e|e.message)?;
+        let token=self.scan_sequence.fetch_update(Ordering::AcqRel,Ordering::Acquire,|x|x.checked_add(1))
+            .map(|id|format!("{id:016x}")).map_err(|_|"目录选择序号不可用")?;
+        let mut receipt=folder.receipt();
+        receipt["selection_token"]=json!(token);
+        receipt["canceled"]=json!(false);
+        *self.folder_selection.lock().map_err(|_|"目录选择状态不可用")?=Some(FolderSelection{token,folder});
+        Ok(receipt)
     }
 
     /// The native picker is the only producer of a selected path. This
@@ -417,6 +446,8 @@ impl SimpleInventory {
                 req.method.as_str()
             }
             "scope.simple_import" if explicit && scan_import_params(&req.params).is_some() => req.method.as_str(),
+            "scope.simple_begin_directory" if explicit && folder_selection_params(&req.params).is_some()=>req.method.as_str(),
+            "scope.simple_import_directory" if explicit && scan_control_params(&req.params).is_some()=>req.method.as_str(),
             // Older callers without a new batch token cannot start a scan.
             "scope.simple_import" if explicit && selected_volume(&req.params).is_some() => return batch_stale(req.id),
             "scope.simple_stop" | "scope.simple_finish" if explicit && scan_control_params(&req.params).is_some()=>req.method.as_str(),
@@ -434,6 +465,8 @@ impl SimpleInventory {
             "scope.simple_status"
             | "scope.simple_begin"
             | "scope.simple_import"
+            | "scope.simple_begin_directory"
+            | "scope.simple_import_directory"
             | "scope.simple_stop"
             | "scope.simple_finish"
             | "scope.simple_list"
@@ -496,7 +529,7 @@ impl SimpleInventory {
             *slot=None;
             return json!({"jsonrpc":"2.0","id":req.id,"result":{"finished":true}});
         }
-        if method=="scope.simple_begin"{
+        if matches!(method,"scope.simple_begin"|"scope.simple_begin_directory"){
             let Ok(slot)=self.scan_batch.lock()else{return fault(req.id,-32603,"ERR_INTERNAL","盘点批次状态不可用。")};
             if slot.is_some(){return fault(req.id,-32000,"ERR_BUSY","请先等待当前盘点结束。");}
         }
@@ -610,10 +643,39 @@ impl SimpleInventory {
             }
         }
         let catalog=bound.as_ref().expect("bound above");
-        let mut result=if method=="scope.simple_import"{
+        if method=="scope.simple_begin_directory"{
+            if !self.normal_location{return fault(req.id,-32014,"ERR_AUTH_DENIED","只允许普通窗口选择本机目录。");}
+            let token=folder_selection_params(&req.params).expect("validated");
+            let Ok(mut pending)=self.folder_selection.lock()else{return fault(req.id,-32603,"ERR_INTERNAL","目录选择状态不可用。")};
+            if !pending.as_ref().is_some_and(|p|p.token==token){return batch_stale(req.id);}
+            let folder=pending.take().expect("matched").folder;
+            let mut result=folder.receipt();
+            let id=match self.scan_sequence.fetch_update(Ordering::AcqRel,Ordering::Acquire,|x|x.checked_add(1)){
+                Ok(id)=>format!("{id:016x}"),Err(_)=>return fault(req.id,-32603,"ERR_INTERNAL","盘点批次序号不可用。")
+            };
+            let Ok(mut slot)=self.scan_batch.lock()else{return fault(req.id,-32603,"ERR_INTERNAL","盘点批次状态不可用。")};
+            *slot=Some(ScanBatch{id:id.clone(),stop:Arc::new(ScanCancellation::default()),scope:ScanScope::Directory(Some(folder))});
+            result["scan_id"]=json!(id);
+            return json!({"jsonrpc":"2.0","id":req.id,"result":result});
+        }
+        let mut result=if method=="scope.simple_import_directory"{
+            let scan=scan_control_params(&req.params).expect("validated");
+            let (folder,stop)={
+                let Ok(mut slot)=self.scan_batch.lock()else{return fault(req.id,-32603,"ERR_INTERNAL","盘点批次状态不可用。")};
+                let Some(active)=slot.as_mut().filter(|b|b.id==scan)else{return batch_stale(req.id)};
+                let ScanScope::Directory(folder)=&mut active.scope else{return batch_stale(req.id)};
+                let Some(folder)=folder.take()else{return batch_stale(req.id)};
+                (folder,active.stop.clone())
+            };
+            if stop.is_requested(){return fault(req.id,rpc_code("ERR_SCAN_CANCELED"),"ERR_SCAN_CANCELED","本次目录盘点已停止；未提交新观察。");}
+            match catalog.import_normal_folder_stoppable(&folder,&stop){
+                Ok(value)=>json!({"jsonrpc":"2.0","id":req.id,"result":value}),
+                Err(e)=>fault(req.id.clone(),rpc_code(e.code),e.code,&e.message),
+            }
+        }else if method=="scope.simple_import"{
             let (letter,volume,scan)=scan_import_params(&req.params).expect("validated");
             let active=match self.scan_batch.lock(){
-                Ok(slot)=>slot.as_ref().filter(|batch|batch.id==scan).cloned(),
+                Ok(slot)=>slot.as_ref().filter(|batch|batch.id==scan&&matches!(batch.scope,ScanScope::FixedVolumes)).cloned(),
                 Err(_)=>return fault(req.id,-32603,"ERR_INTERNAL","盘点批次状态不可用。")
             };
             let Some(active)=active else{return batch_stale(req.id)};
@@ -636,10 +698,11 @@ impl SimpleInventory {
                 Ok(id)=>format!("{id:016x}"),Err(_)=>return fault(req.id,-32603,"ERR_INTERNAL","盘点批次序号不可用。")
             };
             let Ok(mut slot)=self.scan_batch.lock()else{return fault(req.id,-32603,"ERR_INTERNAL","盘点批次状态不可用。")};
-            *slot=Some(ScanBatch{id:id.clone(),stop:Arc::new(ScanCancellation::default())});
+            *slot=Some(ScanBatch{id:id.clone(),stop:Arc::new(ScanCancellation::default()),scope:ScanScope::FixedVolumes});
+            if let Ok(mut pending)=self.folder_selection.lock(){*pending=None;}
             result["result"]["scan_id"]=json!(id);
         }
-        if method == "scope.simple_import" && result.get("result").is_some() {
+        if matches!(method,"scope.simple_import"|"scope.simple_import_directory") && result.get("result").is_some() {
             // The full internally trusted report was already saved, with all
             // R18 evidence. Simple UI only needs its exact receipt and gaps.
             let value = &result["result"];
@@ -733,8 +796,8 @@ fn simple_gap_reasons_are_native_counts_only_not_planned_boundaries(){
 #[test]
 fn ordinary_stop_bypasses_scan_lock_is_idempotent_and_cannot_cancel_newer_batch(){
     let t=tempfile::tempdir().unwrap();let host=SimpleInventory::new(t.path().join("unused"),false);
-    let old=ScanBatch{id:"0000000000000001".into(),stop:Arc::new(ScanCancellation::default())};
-    let next=ScanBatch{id:"0000000000000002".into(),stop:Arc::new(ScanCancellation::default())};
+    let old=ScanBatch{id:"0000000000000001".into(),stop:Arc::new(ScanCancellation::default()),scope:ScanScope::FixedVolumes};
+    let next=ScanBatch{id:"0000000000000002".into(),stop:Arc::new(ScanCancellation::default()),scope:ScanScope::FixedVolumes};
     *host.scan_batch.lock().unwrap()=Some(old.clone());
     let bound=host.bound.lock().unwrap();
     let call=|method:&str,params:Value|host.dispatch(json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}));
@@ -758,7 +821,7 @@ fn ordinary_stop_bypasses_scan_lock_is_idempotent_and_cannot_cancel_newer_batch(
 fn close_recovery_only_retires_quiescent_batch_and_does_not_touch_catalog(){
     let t=tempfile::tempdir().unwrap();let path=t.path().join("not-a-catalog");
     let host=SimpleInventory::new(path.clone(),false);
-    let batch=ScanBatch{id:"0000000000000001".into(),stop:Arc::new(ScanCancellation::default())};
+    let batch=ScanBatch{id:"0000000000000001".into(),stop:Arc::new(ScanCancellation::default()),scope:ScanScope::FixedVolumes};
     *host.scan_batch.lock().unwrap()=Some(batch.clone());
     let held=host.bound.lock().unwrap();
     assert!(host.retire_idle_batch_for_exit().is_err());assert!(host.has_active_scan_batch());assert!(!batch.stop.is_requested());
@@ -862,4 +925,52 @@ fn cwd_confirmation_rejects_paths_arguments_and_missing_native_selection() {
     assert_eq!(call(&host,"scope.simple_cancel_cwd",json!({"selection_token":token}))["error"]["code"],-32009);
     assert_eq!(call(&host,"scope.simple_reset_cwd",json!({"candidate_id":candidate,"entry_id":entry,"expected_revision":1,"confirm":true}))["error"]["code"],-32009);
     assert_eq!(std::fs::read(data.join("catalog.sqlite3")).unwrap(),before);
+}
+
+#[cfg(test)]
+#[test]
+fn selected_folder_renderer_cannot_supply_arbitrary_path(){
+    let t=tempfile::tempdir().unwrap();let missing=t.path().join("data");
+    let host=SimpleInventory::new_normal(missing.clone(),true);
+    for (method,params) in [
+        ("scope.simple_begin_directory",json!({"path":"G:\\anywhere"})),
+        ("scope.simple_import_directory",json!({"scan_id":"0000000000000001","path":"G:\\anywhere"})),
+        ("scope.simple_begin_directory",json!({"selection_token":"bad"})),
+    ]{
+        let request=json!({"jsonrpc":"2.0","id":1,"method":method,"params":params});
+        assert!(is_simple_request(&request));
+        assert_eq!(host.dispatch(request)["error"]["code"],-32602);
+        assert!(!missing.exists());
+    }
+}
+
+#[cfg(all(test,windows))]
+#[test]
+fn native_selected_folder_token_cancel_and_single_dispatch_use_existing_batch_guard(){
+    let t=tempfile::tempdir().unwrap();let root=t.path().join("root");let data=t.path().join("data");
+    fs::create_dir_all(root.join("child")).unwrap();fs::write(root.join("child/model.gguf"),
+        include_bytes!("../../lpm-scanner/src/shallow_gguf_format/fixture/basic.gguf")).unwrap();
+    let host=SimpleInventory::new_normal(data.clone(),true);
+    let selected=host.preview_folder_selected(root.to_str().unwrap()).unwrap();
+    assert!(selected["selection_token"].is_string());host.discard_folder_selection().unwrap();
+    assert!(!data.exists(),"picker cancellation cannot initialize catalog");
+    fs::create_dir(&data).unwrap();lpm_core::initialize(&data).unwrap();
+    let call=|method,params|host.dispatch(json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}));
+    let begin=|token:&Value|call("scope.simple_begin_directory",json!({"selection_token":token}));
+    assert!(begin(&selected["selection_token"]).get("error").is_some());
+    let selection=host.preview_folder_selected(root.to_str().unwrap()).unwrap();
+    let batch=begin(&selection["selection_token"]);let id=batch["result"]["scan_id"].as_str().unwrap();
+    assert_eq!(batch["result"]["scope"],"directory");assert!(host.has_active_scan_batch());
+    assert!(call("scope.simple_stop",json!({"scan_id":id}))["result"]["stop_requested"]==true);
+    assert_eq!(call("scope.simple_import_directory",json!({"scan_id":id}))["error"]["data"]["internal_code"],"ERR_SCAN_CANCELED");
+    assert_eq!(call("scope.simple_finish",json!({"scan_id":id}))["result"]["finished"],true);
+    assert!(call("scope.simple_list",json!({}))["result"]["items"].as_array().unwrap().is_empty());
+    let selection=host.preview_folder_selected(root.to_str().unwrap()).unwrap();
+    let batch=begin(&selection["selection_token"]);let id=batch["result"]["scan_id"].as_str().unwrap();
+    assert!(call("scope.simple_import",json!({"scan_id":id,"letter":"G","volume_id":selection["root_identity"]["volume_id"]})).get("error").is_some());
+    let imported=call("scope.simple_import_directory",json!({"scan_id":id}));
+    assert_eq!(imported["result"]["automatic_model_files"],1,"{imported}");
+    assert!(call("scope.simple_import_directory",json!({"scan_id":id})).get("error").is_some());
+    assert_eq!(call("scope.simple_finish",json!({"scan_id":id}))["result"]["finished"],true);
+    assert_eq!(call("scope.simple_list",json!({}))["result"]["items"].as_array().unwrap().iter().filter(|r|r["category"]=="model").count(),1);
 }

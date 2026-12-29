@@ -6,7 +6,7 @@ const volumeId=(v:unknown):v is string=>typeof v==="string"&&/^win-[0-9a-f]{8}$/
 const rootPath=(v:unknown):v is string=>typeof v==="string"&&/^[A-Z]:\\$/.test(v);
 const malformed=()=>new Error("无法核对本机核心返回的盘符列表。");
 
-export type Target={letter:string;path:string;volume_id:string|null};
+export type Target={letter:string;path:string;volume_id:string|null;file_id?:string};
 export type SkippedDrive={path:string;reason:string};
 export type ScanPlan={targets:Target[];skipped:SkippedDrive[];historyNotes:string[];historyUnknown:boolean};
 const unavailableLabels:Record<string,string>={
@@ -95,4 +95,13 @@ export function scanOutcome(plan:ScanPlan,rows:OutcomeRow[],inserted:number,revi
  const historyText=(plan.historyNotes.length?plan.historyNotes.join("；")+"。":"")+(plan.historyUnknown?"旧盘符清单未能核对。":"");
  const stopText=stopped?(stopConfirmed?"本轮不再启动其他盘。":"停止请求未收到核心确认；已等待当前调用结束，不再启动其他盘。"):"";
  return summary+partialText+canceledText+unconfirmedText+notStartedText+skippedText+historyText+stopText+`新增 ${inserted} 组，更新观察 ${revisited} 组；只统计确认保存的结果。按前三层及预设边界浅查，非整盘完整读取。未读取、未参加或未确认的旧记录仍保留，不代表删除。`;
+}
+
+// No fixed-drive plan or historical-drive absence inference is involved here.
+export function directoryOutcome(path:string,row:OutcomeRow|undefined,inserted:number,revisited:number,stopped:boolean,stopConfirmed:boolean):string{
+ const prefix="所选目录："+path+"（相对浅查前三层）。";
+ const result=row?.saved?(row.gaps===0?"已确认保存。":"已保存实际读到的部分；"+row.state+"。"):
+   row?.canceled||stopped&&!row?"目录盘点已停止，未提交新观察。":"未确认本次保存；"+(row?.state??"未开始读取")+"。";
+ return prefix+result+(stopped&&!stopConfirmed?"停止请求未收到核心确认；已等待当前调用结束。":"")+
+  "新增 "+inserted+" 组，更新观察 "+revisited+" 组；只统计确认保存的结果。未扫描其他范围，原记录保留。";
 }
