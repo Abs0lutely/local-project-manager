@@ -276,6 +276,10 @@ fn output(json_out:bool,quiet:bool,cmd:&str,data:Value,error:Value,code:u8)->Exi
 }
 fn main()->ExitCode {
     let raw_os:Vec<_>=env::args_os().skip(1).collect();
+    if raw_os.len()==1 && raw_os[0]=="--version" {
+        println!("lpm {}",env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
     let raw:Vec<String>=raw_os.iter().map(|s|s.to_string_lossy().into_owned()).collect();
     let mut args=vec![]; let mut data=None;
     let (mut machine,mut quiet,mut verbose,mut literal,mut help)=(false,false,false,false,false);

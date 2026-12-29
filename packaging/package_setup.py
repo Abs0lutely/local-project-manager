@@ -5,7 +5,6 @@ import argparse
 import hashlib
 import json
 import os
-import re
 import struct
 import subprocess
 import zipfile
@@ -95,31 +94,41 @@ def removal_include(payload_names):
     lines.extend(['!macroend', ''])
     return "\n".join(lines).encode("utf-8"), files, sorted(dirs)
 
-PREVIOUS_COMMIT = "cbaeaaca2d4ae4c7c7152ad053e8ac9ce06677f7"
-PREVIOUS_TREE = "2f8eee30fe5e52801f0b87c1cc56c8762652584f"
-PREVIOUS_VERSION = "0.1.0-m1.1"
+# Last qualified installed release, distinct from the Git parent of this build.
+SOURCE_PARENT = "0907cc1eb04f9b5c4d59c2f24ebda771ab4552e8"
+PREVIOUS_COMMIT = "4c22459af1d7efeb75504d2c5d5c371586c48708"
+PREVIOUS_TREE = "5385dd8a1a8858a29081e11dc0c5f3b27f7c2edc"
+PREVIOUS_VERSION = "0.1.0-m1.2"
+PREVIOUS_MANIFEST_SHA = "270635289e134353465bf199b8ea64cfc48c1f534b7a42cd55520a32adf87aea"
+PREVIOUS_MANIFEST_BYTES = 89531
+PREVIOUS_PE = {
+    p.CLI: "6c23dd1afe6b2c3e46928b8d3787b0a123941f62bae5d96872d9080b7aacad63",
+    p.GUI: "386a0359ac804ba33beb0a2d9343f0d16a3062d9d152808ecb669fdadc1b8b5a",
+}
 
 
 def upgrade_include(raw, approved_sha, source, manifest):
     """Pin the independently qualified manifest at packaging time, never from the user's installation."""
-    p.require(p.sha(raw) == approved_sha, "previous manifest differs from approved receipt")
+    p.require(len(raw) == PREVIOUS_MANIFEST_BYTES and p.sha(raw) == approved_sha == PREVIOUS_MANIFEST_SHA,
+              "previous manifest differs from approved receipt")
     old = json.loads(raw)
     origin = old["source"]
     p.require(old["format"] == manifest["format"] and origin["commit"] == PREVIOUS_COMMIT
               and origin["tree"] == PREVIOUS_TREE and origin["workspace_version"] == PREVIOUS_VERSION
-              and source["parents"] == [PREVIOUS_COMMIT] and source["workspace_version"] == "0.1.0-m1.2"
+              and source["parents"] == [SOURCE_PARENT] and source["workspace_version"] == "0.1.0-m1.3"
               and origin["schema"] == source["schema"] == 18, "unsupported upgrade pair")
     files = old["payload"]
     p.require(files.keys() == manifest["payload"].keys(), "upgrade requires identical payload layout")
     for name in (p.CLI, p.GUI):
         digest = files[name]["sha256"]
-        p.require(re.fullmatch("[0-9a-f]{64}", digest) and digest == old["same_build_pe"][name]["sha256"],
+        p.require(PREVIOUS_PE[name] == digest == old["same_build_pe"][name]["sha256"],
                   "invalid predecessor binary receipt")
     # Only changed files need rollback slots. Process the GUI last.
     changed = sorted(name for name in files if files[name] != manifest["payload"][name] and name != p.GUI)
     changed.extend(["MANIFEST-INSTALLED.json", "Uninstall.exe", p.GUI])
     pins = dict(COMMIT=PREVIOUS_COMMIT, TREE=PREVIOUS_TREE, VERSION=PREVIOUS_VERSION,
-                MANIFEST_SHA=approved_sha, MANIFEST_BYTES=len(raw), CLI_SHA=files[p.CLI]["sha256"])
+                MANIFEST_SHA=approved_sha, MANIFEST_BYTES=len(raw), CLI_SHA=files[p.CLI]["sha256"],
+                GUI_SHA=files[p.GUI]["sha256"])
     lines = [f'!define OLD_{k} "{v}"' for k, v in pins.items()]
     for action in ("Install", "Restore", "Discard"):
         lines.append(f"!macro {action}UpgradeFiles")
@@ -170,6 +179,8 @@ def setup(args):
                 "payload": {name: {"size": len(data), "sha256": p.sha(data)} for name, data in sorted(payload.items())}}
     installed_manifest = p.stable_json(manifest)
     p.add(payload, "MANIFEST-INSTALLED.json", installed_manifest)
+    static_bytes = sum(map(len, payload.values()))  # Includes the manifest itself.
+    p.require(0 < static_bytes < 2**30, "payload exceeds NSIS size arithmetic budget")
     stage = output / "installed-payload"
     stage.mkdir()
     for name, data in sorted(payload.items()):
@@ -190,7 +201,7 @@ def setup(args):
     # Build exact script and guard from current clean source, using official
     # compiler only; no historical package binaries or auto-run operations.
     p.command([compiler, "/INPUTCHARSET", "UTF8", "/V3", f"/DOUT={exe}", f"/DPAYLOAD={stage}", f"/DDELETE_LIST={delete_list}",
-               f"/DAPP_VERSION={source['workspace_version']}", f"/DAPP_SCHEMA={source['schema']}",
+               f"/DAPP_STATIC_BYTES={static_bytes}", f"/DAPP_VERSION={source['workspace_version']}", f"/DAPP_SCHEMA={source['schema']}",
                f"/DAPP_CLI_SHA={pe[p.CLI]['sha256']}", f"/DAPP_COMMIT={source['commit']}", f"/DAPP_TREE={source['tree']}",
                f"/DAPP_MANIFEST_SHA={p.sha(installed_manifest)}", f"/DAPP_MANIFEST_BYTES={len(installed_manifest)}",
                p.ROOT / SCRIPT], cwd=p.ROOT / "packaging", env=env)
@@ -207,6 +218,8 @@ def setup(args):
         p.require(p.filehash(stage / entry) == info["sha256"], f"stage changed: {entry}")
     receipt = {"upgrade_from": pins, "upgrade_script_sha256": p.sha(p.gitblob("packaging/upgrade.nsh")),
                "source": source, "same_build_pe": pe, "portable_manifest_sha256": p.sha(portable_manifest),
+               "installed_static_bytes": static_bytes,
+               "estimated_size_kib": "ceil((installed_static_bytes + generated Uninstall.exe bytes) / 1024)",
                "installed_manifest_sha256": p.sha(installed_manifest),
                "script_sha256": p.sha(p.gitblob(SCRIPT)), "guard_sha256": p.sha(p.gitblob(GUARD)),
                "lifecycle_script_sha256": p.sha(p.gitblob(LIFECYCLE)), "owned_data_script_sha256": p.sha(p.gitblob(OWNED_DATA)), "removal_include_sha256": p.sha(delete_include),
@@ -232,7 +245,7 @@ def main():
     parser.add_argument("--nsis-archive", required=True, type=Path)
     parser.add_argument("--previous-manifest", required=True, type=Path)
     parser.add_argument("--previous-manifest-sha256", required=True,
-                        help="installed_manifest_sha256 from the approved S11c1 SETUP-RECEIPT.json")
+                        help="installed_manifest_sha256 from the approved m1.2 SETUP-RECEIPT.json")
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
     try:

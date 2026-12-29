@@ -20,9 +20,11 @@
 
 ## 从已验前代升级
 
-仅支持已核准的 cbaeaaca2d4a 普通安装（0.1.0-m1.1）升级到 0.1.0-m1.2。关闭盘点和 CLI，打开新版 Setup，核对程序和台账位置。取消会退出。确认后旧 CLI 在原 schema 18 台账的 restore-points 内创建受管快照，新 CLI 核验三表记录、SHA-256、SQLite 完整性、稳定 ID、人工类别和备注。空目录、旧 schema 或备份核验失败时不替换程序。失败时可能保留不完整的备份输出。
+安装或升级时，Windows 登记的预计大小按本版清单中的文件、清单本身与实际生成的 Uninstall.exe 合计，向上取整至 KiB。台账、缓存、备份和自行放入的文件均不计入。
 
-安装器只更新变化的程序文件、卸载器和登记版本。替换失败时尝试恢复原程序，保留台账备份；恢复不完整时按提示保留恢复目录。请勿在更新中断电。完成后用原快捷方式打开。Setup 不迁移数据库，旧 v17 台账的启动确认和迁移备份仍由应用处理。
+仅支持已核准的 4c22459af1d7 普通安装（0.1.0-m1.2）升级到 0.1.0-m1.3。关闭盘点和 CLI，打开新版 Setup，核对程序和台账位置。取消会退出。确认后旧 CLI 在原 schema 18 台账的 restore-points 内创建受管快照，新 CLI 核验三表记录、SHA-256、SQLite 完整性、稳定 ID、人工类别和备注。空目录、旧 schema 或备份核验失败时不替换程序。失败时可能保留不完整的备份输出。
+
+安装器只更新变化的程序文件、卸载器、登记版本及预计大小。替换失败时尝试恢复原程序，保留台账备份；恢复不完整时按提示保留恢复目录。请勿在更新中断电。完成后用原快捷方式打开。Setup 不迁移数据库，旧 v17 台账的启动确认和迁移备份仍由应用处理。
 
 ## 构建同版两包
 
@@ -34,8 +36,8 @@ Setup writer 需要官方 NSIS 3.11 ZIP，已锁定该版官方包：<https://so
 python packaging/package_portable.py build --output G:\Build\Pandian\same-build --sdk G:\Downloads\microsoft.web.webview2.1.0.3800.47.nupkg
 python packaging/package_portable.py pack --build G:\Build\Pandian\same-build --output G:\Build\Pandian\portable
 # 使用已验前代构建收据和原始清单。不要从待升级的用户机器提取信任值。
-$old = Get-Content -Raw G:\Build\S11c1\SETUP-RECEIPT.json | ConvertFrom-Json
-python packaging/package_setup.py --previous-manifest G:\Build\S11c1\MANIFEST-INSTALLED.json --previous-manifest-sha256 $old.installed_manifest_sha256 --build G:\Build\Pandian\same-build --nsis-archive G:\Downloads\nsis-3.11.zip --output G:\Build\Pandian\setup
+$old = Get-Content -Raw G:\Build\S11c2\SETUP-RECEIPT.json | ConvertFrom-Json
+python packaging/package_setup.py --previous-manifest G:\Build\S11c2\MANIFEST-INSTALLED.json --previous-manifest-sha256 $old.installed_manifest_sha256 --build G:\Build\Pandian\same-build --nsis-archive G:\Downloads\nsis-3.11.zip --output G:\Build\Pandian\setup
 ~~~
 
 所有输出目录必须全新。安装 payload 与便携 payload 的差异严格仅普通安装 marker、安装说明、NSIS 来源与许可证，另有非自引用的安装 manifest。安装 payload 不含 portable-data、真实台账、缓存、旧资格标志。Setup 文件有独立 SHA256；真实 Uninstall.exe 由本版 NSIS WriteUninstaller 安装时生成，收据记录生成来源和明确删除清单，安装 manifest 不包含伪造的自引用卸载器哈希。便携 ZIP 同输入复现规则不变，且不含安装登记或卸载器。两者是内部候选工件，无签名或公开 Release；基本卸载默认保留数据；可选清除仅适用于本次确实自动创建且可核实的台账和绑定，不是全量清理。

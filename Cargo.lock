@@ -1761,7 +1761,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "lpm-cli"
-version = "0.1.0-m1.2"
+version = "0.1.0-m1.3"
 dependencies = [
  "lpm-core",
  "rusqlite",
@@ -1770,7 +1770,7 @@ dependencies = [
 
 [[package]]
 name = "lpm-core"
-version = "0.1.0-m1.2"
+version = "0.1.0-m1.3"
 dependencies = [
  "getrandom 0.2.17",
  "libc",
@@ -1793,7 +1793,7 @@ dependencies = [
 
 [[package]]
 name = "lpm-desktop"
-version = "0.1.0-m1.2"
+version = "0.1.0-m1.3"
 dependencies = [
  "lpm-core",
  "lpm-os-win",
@@ -1808,11 +1808,11 @@ dependencies = [
 
 [[package]]
 name = "lpm-mcp"
-version = "0.1.0-m1.2"
+version = "0.1.0-m1.3"
 
 [[package]]
 name = "lpm-os-win"
-version = "0.1.0-m1.2"
+version = "0.1.0-m1.3"
 dependencies = [
  "sha2 0.10.9",
  "windows",

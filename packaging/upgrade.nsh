@@ -108,14 +108,24 @@ Function UpgradeInstalled
   Call VerifyMaintenancePayloadAPP
   Pop $0
   StrCmp $0 "yes" 0 rollback
+  Call MeasureInstalledSize
+  StrCmp $InstalledKiB "" rollback
   ClearErrors
   WriteRegStr HKCU "${PANDIAN_REG}" "DisplayVersion" "${APP_VERSION}"
   IfErrors rollback
+  ClearErrors
+  WriteRegDWORD HKCU "${PANDIAN_REG}" "EstimatedSize" $InstalledKiB
+  IfErrors restore_version
   !insertmacro DiscardUpgradeFiles
   Call CleanMaintenanceStage
   DetailPrint "已完成升级，原台账位置保持不变。"
   Push "yes"
   Return
+restore_version:
+  ClearErrors
+  WriteRegStr HKCU "${PANDIAN_REG}" "DisplayVersion" "${OLD_VERSION}"
+  IfErrors 0 rollback
+  StrCpy $UpgradeRecovery "failed"
 rollback:
   !insertmacro RestoreUpgradeFiles
   StrCpy $FailureReason "程序升级未完成，原程序已恢复。台账备份已保留：$UpgradeId"

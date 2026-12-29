@@ -83,6 +83,8 @@ def identity():
     require(not git("status", "--porcelain", "--untracked-files=all"), "source checkout is not clean")
     version = tomllib.loads(gitblob("Cargo.toml").decode())["workspace"]["package"]["version"]
     tauri = json.loads(gitblob("crates/lpm-desktop/tauri.conf.json"))
+    require(version == tauri["version"] == json.loads(gitblob("ui/package.json"))["version"],
+            "workspace, desktop and UI versions differ")
     migration = gitblob(f"migrations/{SCHEMA:03}.sql")
     require(re.search(rb"PRAGMA\s+user_version\s*=\s*18\b", migration, re.I), "schema version changed")
     require(b'PandianNormalPortableV1\\n' in gitblob("crates/lpm-desktop/src/normal_entry.rs"),
@@ -372,6 +374,8 @@ def build(args):
     require(identity() == source, "source changed during build")
     require(tree_hashes(ROOT / "ui" / "dist") == dist, "frontend changed during build")
     binary = target_dir / TARGET / "release"
+    require(command([binary / CLI, "--version"], capture=True, env=env).decode().strip()
+            == f"lpm {source['workspace_version']}", "CLI version differs from workspace")
     binary_info = {}
     path_hits = {}
     roots = {"source": ROOT, "cargo_cache": cargo_home, "target": target_dir, "profile": Path(os.environ.get("USERPROFILE", ROOT))}

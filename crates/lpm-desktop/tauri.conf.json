@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Pandian Native V90 Qualification",
-  "version": "0.1.0-v90.qualification",
+  "version": "0.1.0-m1.3",
   "identifier": "io.pandian.native.v90.qualification",
   "build": {
     "frontendDist": "../../ui/dist"

@@ -150,6 +150,25 @@ done:
   StrCpy $LifecycleRegHandle ""
 FunctionEnd
 
+Var InstalledKiB
+; Count only the staged release (including its manifest) and our generated uninstaller.
+Function MeasureInstalledSize
+  StrCpy $InstalledKiB ""
+  ClearErrors
+  FileOpen $0 "$INSTDIR\Uninstall.exe" r
+  IfErrors done
+  FileSeek $0 0 END $1
+  FileClose $0
+  IfErrors done
+  IntCmp $1 0 done done 0
+  ; Keep static (< 1 GiB) + generated + rounding safely within signed IntOp.
+  IntCmp $1 1073740800 done 0 done
+  IntOp $1 $1 + ${APP_STATIC_BYTES}
+  IntOp $1 $1 + 1023
+  IntOp $InstalledKiB $1 / 1024
+done:
+FunctionEnd
+
 Function RegisterFreshLifecycle
   StrCpy $LifecycleRoot $INSTDIR
   StrCpy $LifecycleRegHandle ""
@@ -185,6 +204,11 @@ Function RegisterFreshLifecycle
   !insertmacro LifecycleValue "CreatedDataIdentity" "$CreatedDataIdentity"
   !insertmacro LifecycleValue "CreatedConfigIdentity" "$CreatedConfigIdentity"
 no_created_data:
+  Call MeasureInstalledSize
+  StrCmp $InstalledKiB "" failed
+  System::Call 'advapi32::RegSetValueExW(p $LifecycleRegHandle, w "EstimatedSize", i 0, i 4, *i $InstalledKiB, i 4) i.r3'
+  IntCmp $3 0 0 failed failed
+  IntOp $LifecycleRegCount $LifecycleRegCount + 1
   ; Write DisplayName last, so incomplete registration isn't an ARP item.
   !insertmacro LifecycleValue "DisplayName" "${PANDIAN_NAME}"
   System::Call 'advapi32::RegCloseKey(p $LifecycleRegHandle)'
@@ -205,6 +229,100 @@ no:
   ; No fake success: the user can retry at a new empty program location.
   Push "no"
 FunctionEnd
+
+; Windows can add a standard ARP InstallDate without our installer writing it.
+; Accept only an eight-digit Gregorian YYYYMMDD; preserve the existing value.
+!macro LifecycleDateCheck Prefix
+Function ${Prefix}LifecycleDateCheck
+  Exch $0
+  Push $1
+  Push $2
+  Push $3
+  Push $4
+  Push $5
+  Push $6
+  Push $7
+  StrLen $1 $0
+  IntCmp $1 8 0 invalid invalid
+  StrCpy $1 0
+  StrCpy $3 0
+  StrCpy $4 0
+  StrCpy $5 0
+digit_loop:
+  StrCpy $2 $0 1 $1
+  StrCmp $2 "0" digit
+  StrCmp $2 "1" digit
+  StrCmp $2 "2" digit
+  StrCmp $2 "3" digit
+  StrCmp $2 "4" digit
+  StrCmp $2 "5" digit
+  StrCmp $2 "6" digit
+  StrCmp $2 "7" digit
+  StrCmp $2 "8" digit
+  StrCmp $2 "9" digit invalid
+digit:
+  IntCmp $1 4 month_digit year_digit month_digit
+year_digit:
+  IntOp $3 $3 * 10
+  IntOp $3 $3 + $2
+  Goto next_digit
+month_digit:
+  IntCmp $1 6 day_digit month_accumulate day_digit
+month_accumulate:
+  IntOp $4 $4 * 10
+  IntOp $4 $4 + $2
+  Goto next_digit
+day_digit:
+  IntOp $5 $5 * 10
+  IntOp $5 $5 + $2
+next_digit:
+  IntOp $1 $1 + 1
+  IntCmp $1 8 check_date digit_loop invalid
+check_date:
+  IntCmp $3 0 invalid invalid 0
+  IntCmp $4 1 0 invalid 0
+  IntCmp $4 12 0 0 invalid
+  IntCmp $5 1 0 invalid 0
+  StrCpy $6 31
+  StrCmp $4 2 february
+  StrCmp $4 4 short_month
+  StrCmp $4 6 short_month
+  StrCmp $4 9 short_month
+  StrCmp $4 11 short_month check_day
+short_month:
+  StrCpy $6 30
+  Goto check_day
+february:
+  StrCpy $6 28
+  IntOp $7 $3 % 4
+  IntCmp $7 0 0 check_day check_day
+  IntOp $7 $3 % 100
+  IntCmp $7 0 check_century leap_day leap_day
+check_century:
+  IntOp $7 $3 % 400
+  IntCmp $7 0 leap_day check_day check_day
+leap_day:
+  StrCpy $6 29
+check_day:
+  IntCmp $5 $6 valid valid invalid
+valid:
+  StrCpy $0 "yes"
+  Goto done
+invalid:
+  StrCpy $0 "no"
+done:
+  Pop $7
+  Pop $6
+  Pop $5
+  Pop $4
+  Pop $3
+  Pop $2
+  Pop $1
+  Exch $0
+FunctionEnd
+!macroend
+!insertmacro LifecycleDateCheck ""
+!insertmacro LifecycleDateCheck "un."
 
 ; The registration, exact marker and shortcut bind actions to this installed root.
 !macro ValidateOwnedLifecycle Prefix AllowMissingLink
@@ -235,11 +353,40 @@ Function ${Prefix}ValidateLifecycle
   System::Call 'advapi32::RegOpenKeyExW(i 0x80000001, w "${PANDIAN_REG}", i 0, i 0x20119, *p .r3) i.r0'
   IntCmp $0 0 0 invalid invalid
   System::Call 'advapi32::RegQueryInfoKeyW(p r3, p 0, p 0, p 0, *i .r1, p 0, p 0, *i .r2, p 0, p 0, p 0, p 0) i.r0'
+  IntCmp $0 0 0 invalid_open_reg invalid_open_reg
+  IntCmp $1 0 0 invalid_open_reg invalid_open_reg
+  ; Only this known optional Windows value may reduce the expected value count.
+  ; Query the native type and byte length before ReadRegStr (which can coerce).
+  System::Call 'advapi32::RegQueryValueExW(p r3, w "InstallDate", p 0, *i .r4, p 0, *i .r5) i.r0'
   System::Call 'advapi32::RegCloseKey(p r3)'
+  IntCmp $0 2 date_absent
   IntCmp $0 0 0 invalid invalid
-  IntCmp $1 0 0 invalid invalid
+  IntCmp $4 1 0 invalid invalid
+  IntCmp $5 18 0 invalid invalid
+  ClearErrors
+  ReadRegStr $0 HKCU "${PANDIAN_REG}" "InstallDate"
+  IfErrors invalid
+  Push $0
+  Call ${Prefix}LifecycleDateCheck
+  Pop $0
+  StrCmp $0 "yes" 0 invalid
+  IntOp $2 $2 - 1
+date_absent:
+  ; m1.2 did not write EstimatedSize, but the key may already contain this DWORD.
+!if "${Prefix}" == ""
+  StrCmp $MaintenanceVersion "${OLD_VERSION}" 0 require_size
   StrCmp $2 6 check_marker
-  StrCmp $2 10 0 invalid
+  StrCmp $2 10 check_binding
+require_size:
+!endif
+  ClearErrors
+  ReadRegDWORD $0 HKCU "${PANDIAN_REG}" "EstimatedSize"
+  IfErrors invalid
+  StrCmp $2 7 check_marker
+  StrCmp $2 11 0 invalid
+!if "${Prefix}" == ""
+check_binding:
+!endif
   ReadRegStr $0 HKCU "${PANDIAN_REG}" "CreatedDataSource"
   StrCmp $0 "auto-sibling-v1" 0 invalid
   ReadRegStr $0 HKCU "${PANDIAN_REG}" "CreatedDataPath"
@@ -271,6 +418,9 @@ check_marker:
   Goto invalid
 marker_bad:
   FileClose $0
+  Goto invalid
+invalid_open_reg:
+  System::Call 'advapi32::RegCloseKey(p r3)'
 invalid:
   Push "no"
   Return

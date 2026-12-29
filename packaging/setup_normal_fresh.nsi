@@ -1,7 +1,13 @@
 Unicode true
 !include "MUI2.nsh"
 !include "nsDialogs.nsh"
-Name "盘点 · Windows x64 安装预览"
+Name "盘点 · Windows x64 安装预览 ${APP_VERSION}"
+VIProductVersion "0.1.0.3"
+VIAddVersionKey /LANG=2052 "ProductName" "盘点"
+VIAddVersionKey /LANG=2052 "FileDescription" "盘点 · Windows x64 安装预览"
+VIAddVersionKey /LANG=2052 "LegalCopyright" "Abs0lutely"
+VIAddVersionKey /LANG=2052 "ProductVersion" "${APP_VERSION}"
+VIAddVersionKey /LANG=2052 "FileVersion" "${APP_VERSION}"
 OutFile "${OUT}"
 InstallDir "$LOCALAPPDATA\Programs\Pandian"
 RequestExecutionLevel user

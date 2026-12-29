@@ -1,3 +1,4 @@
+import {version as releaseVersion} from "../package.json";
 import "./shell.css";
 import React,{useCallback,useEffect,useRef,useState} from "react";
 import {createRoot} from "react-dom/client";
@@ -182,6 +183,6 @@ function App(){
  </div>
  <div hidden={tab!=="rules"}><RulePacks ready={ready} visible={tab==="rules"} onChanged={()=>setRuleRevision(v=>v+1)}/></div>
  {tab==="run"&&ready&&<><RuntimeReview/><RuntimeGroups/></>}
- <div hidden={tab!=="backup"}><TrialRecovery ready={ready}/>{tab==="backup"&&<ProjectFileBackupHistory ready={ready}/>}</div><footer>原生技术预览 M1.1 · 部分功能仍在验证，不代表 v1.0 验收。不会访问网络或默认打开旧版数据目录。</footer></div></main>;
+ <div hidden={tab!=="backup"}><TrialRecovery ready={ready}/>{tab==="backup"&&<ProjectFileBackupHistory ready={ready}/>}</div><footer>原生技术预览 {releaseVersion} · 部分功能仍在验证，不代表 v1.0 验收。不会访问网络或默认打开旧版数据目录。</footer></div></main>;
 }
 createRoot(document.getElementById("root")!).render(<App/>);
