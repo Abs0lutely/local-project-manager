@@ -1,5 +1,18 @@
-.result-count { font-variant-numeric: tabular-nums; }
-@media (prefers-reduced-motion: no-preference) {
-  .result-count > span { animation: pd-count-in 140ms var(--pd-entrance-ease,ease-out); }
+.result-count { font-variant-numeric:tabular-nums; --shift:100%; }
+.result-count[data-direction=down] { --shift:-100%; }
+.result-count > span { display:inline-block; position:relative; width:1ch; overflow:hidden; vertical-align:bottom; }
+.result-count > span > span { display:block; }
+.result-count [data-old] { display:none; }
+@media (prefers-reduced-motion:no-preference) {
+  .result-count .rolling > span { animation:pd-count-in 200ms var(--pd-entrance-ease,ease-out) both; }
+  .result-count .rolling [data-old] { display:block; position:absolute; inset:0; animation-name:pd-count-out; }
+  .result-count [data-old]::before { content:attr(data-old); }
 }
-@keyframes pd-count-in { from { opacity: .6 } to { opacity: 1 } }
+@keyframes pd-count-in {
+  from { transform:translateY(var(--shift)); opacity:0; }
+  to { transform:translateY(0); opacity:1; }
+}
+@keyframes pd-count-out {
+  from { transform:translateY(0); opacity:1; }
+  to { transform:translateY(calc(-1 * var(--shift))); opacity:0; }
+}
