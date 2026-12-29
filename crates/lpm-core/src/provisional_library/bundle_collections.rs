@@ -9,6 +9,15 @@ fn member(v:&Value,root:&Value)->bool{
     dirs::local_id(&v["identity"],root)&&v["size_bytes"].as_u64().is_some_and(|n|n>0)
 }
 fn verified_path(v:&Value,suffix:&str)->bool{v["relative_path"].as_str().is_some_and(|p|p.to_ascii_lowercase().ends_with(suffix))}
+fn valid_conda(proof:&Value,root:&Value)->bool{
+    let Some(files)=proof["conda_files"].as_array() else{return false};
+    let paths=pandian_scanner::conda_base::FILES;
+    let mut ids=BTreeSet::new();
+    files.len()==paths.len() && files.iter().zip(paths).all(|(f,path)|
+        member(f,root)&&f["relative_path"]==path&&ids.insert(f["identity"]["file_id"].as_str().unwrap_or_default())&&
+        (!path.ends_with(".exe")||(f["pe"]["bytes_checked"]==pandian_scanner::shallow_independent_entry::PE_BYTES_CHECKED&&
+            matches!(f["pe"]["subsystem"].as_u64(),Some(2|3)))))
+}
 fn validated(report:&Value,root:&Value)->R<Option<(String,Vec<Value>)>>{
     let Some(c)=report.get("bundle_collections")else{return Ok(None)};
     let instance=required_text(c,"volume_instance")?;let items=c["items"].as_array().ok_or_else(invalid_report)?;
@@ -44,6 +53,8 @@ fn validated(report:&Value,root:&Value)->R<Option<(String,Vec<Value>)>>{
             (Some("verified"),Some("ai_python_bundle_structure_v1"))=>bound&&resource&&
                 (given==Some("explicit_model_argument")&&explicit||given==Some("local_tool_and_model_layout")&&tool_ok&&p["resource_reference"].is_null())&&
                 [l,rt,app,r].iter().map(|v|v["identity"]["file_id"].as_str()).collect::<BTreeSet<_>>().len()==4,
+            (Some("independent"),Some(crate::conda_base::REASON))=>path!="."&&!path.contains('/')&&
+                l.is_null()&&rt.is_null()&&app.is_null()&&r.is_null()&&valid_conda(p,root),
             (Some("pending"),Some("ai_bundle_static_binding_unconfirmed"))=>l.is_null()&&rt.is_null()&&app.is_null()&&r.is_null(),
             (Some("pending"),Some("ai_bundle_resource_unconfirmed"))=>bound&&r.is_null(),
             _=>false
@@ -63,7 +74,13 @@ pub(super) fn collect_basis(out:&mut dirs::Basis,key:&str,text:&str,report:&Valu
     let Some((instance,items))=validated(report,root)?else{return Ok(())};
     dirs::collect_family(out,key,text,root,instance,items)
 }
-pub(super) fn list(tx:&Transaction<'_>,basis:&dirs::Basis)->R<Vec<Value>>{dirs::list_family(tx,basis,"bundle_collections","bundle","bundle_evidence")}
+pub(super) fn list(tx:&Transaction<'_>,basis:&dirs::Basis)->R<Vec<Value>>{
+    let mut rows=dirs::list_family(tx,basis,"bundle_collections","bundle","bundle_evidence")?;
+    for row in &mut rows{
+        if row["bundle_evidence"]["proof"]["status"]=="independent"{row["category"]=Value::from("independent");}
+    }
+    Ok(rows)
+}
 /// Only the verified physical bundle's raw same-root name heuristics and
 /// exclusively bound runtime helper paths are omitted from normal view.
 pub(super) fn project(items:&mut Vec<Value>,bundles:Vec<Value>){
@@ -71,7 +88,7 @@ pub(super) fn project(items:&mut Vec<Value>,bundles:Vec<Value>){
         if !matches!(row["source_family"].as_str(),Some("project_names"|"software_names"))||
             row["group_evidence"]["automatic_installed_classification"]["category"]=="installed"||row.get("automatic_component_role").is_some(){return true;}
         !bundles.iter().any(|b|{
-            if !matches!(b["category"].as_str(),Some("bundle"|"unclassified"))||b["root_identity"]!=row["root_identity"]||
+            if !matches!(b["category"].as_str(),Some("bundle"|"unclassified"|"independent"))||b["root_identity"]!=row["root_identity"]||
                 !row["last_seen_revision"].as_i64().zip(b["last_seen_revision"].as_i64()).is_some_and(|(a,z)|a<=z){return false;}
             let p=&b["bundle_evidence"]["proof"];
             if b["relative_group_path"]==row["relative_group_path"]{

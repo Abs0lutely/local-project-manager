@@ -155,6 +155,7 @@ fn preview_with_witness(root: &Path, expected: Option<(&Value, &str)>, witness: 
     let mut boundaries = Vec::new();
     let mut archive_collector=archives.then(crate::shallow_archive_files::Collector::default);
     let mut vault_collector=archives.then(crate::shallow_obsidian::Collector::default);
+    let mut conda=crate::conda_base::Collector::default();
     let mut bundle_collector=archives.then(crate::shallow_ai_bundle::Collector::default);
     let observe = |event| {
         if let InventoryEvent::Coverage(coverage) = &event {
@@ -173,7 +174,7 @@ fn preview_with_witness(root: &Path, expected: Option<(&Value, &str)>, witness: 
         }
         if let Some(files)=&mut archive_collector { files.observe(&event); }
         if let Some(vaults)=&mut vault_collector { vaults.observe(&event); }
-        if let Some(bundles)=&mut bundle_collector { bundles.observe(&event); }
+        if let Some(bundles)=&mut bundle_collector { bundles.observe(&event); conda.observe(&event); }
         collector.observe(event);
     };
     let mut directory_identities = std::collections::BTreeMap::<String, Value>::new();
@@ -275,6 +276,7 @@ fn preview_with_witness(root: &Path, expected: Option<(&Value, &str)>, witness: 
     if let Some(bundles)=bundle_collector {
         let (identity,instance)=expected.ok_or_else(||err("ERR_INTERNAL","整合包证据缺少可信根。"))?;
         if let Some(collections)=bundles.finish_stoppable(root,identity,instance,stop) {report["bundle_collections"]=collections;}
+        conda.apply(root,identity,instance,&mut report,stop);
     }
     check_scan(stop)?;
     Ok(report)

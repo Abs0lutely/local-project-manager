@@ -679,6 +679,8 @@ impl SimpleInventory {
                     +items.iter().filter(|row|row["proof"]["status"]=="pending").count() as u64);
             }
             if let Some(items)=bundles {
+                let tools=items.iter().filter(|row|row["proof"]["status"]=="independent"&&row["proof"]["reason"]=="conda_base_tool_v1").count();
+                if tools>0 {summary["automatic_conda_tools"]=json!(tools);}
                 summary["automatic_bundle_collections"]=json!(items.iter().filter(|row|row["proof"]["status"]=="verified").count());
                 summary["bundle_unverified"]=json!(value["report"]["bundle_collections"]["withheld"].as_u64().unwrap_or(0)
                     +items.iter().filter(|row|row["proof"]["status"]=="pending").count() as u64);

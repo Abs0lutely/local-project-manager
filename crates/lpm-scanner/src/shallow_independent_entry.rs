@@ -8,7 +8,7 @@ fn same_volume(d:&Dir,root:&Value,instance:&str)->bool{
 }
 fn anchored(chain:&[Dir],root:&[Dir])->bool{chain.len()>=root.len()&&root.iter().zip(chain).all(|(a,b)|a.identity()==b.identity())}
 pub const PE_BYTES_CHECKED:u64=158;
-fn pe(file:&mut std::fs::File,size:u64)->Option<Value>{
+pub(crate) fn pe(file:&mut std::fs::File,size:u64)->Option<Value>{
     if size<PE_BYTES_CHECKED{return None}
     let mut dos=[0u8;64];file.read_exact(&mut dos).ok()?;
     if &dos[..2]!=b"MZ"{return None}
