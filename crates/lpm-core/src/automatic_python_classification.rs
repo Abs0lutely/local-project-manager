@@ -1,5 +1,5 @@
 //! One deliberately conservative automatic category from already observed
-//! project roots, with a bounded actual Python source-structure witness.
+//! project roots, with bounded Python source or direct project metadata.
 //! No formal asset, identity/ownership, activity or entrypoint promotion.
 use pandian_scanner::python_project_structure as probe;
 use serde_json::{json, Value};
@@ -75,16 +75,9 @@ fn entry_size(candidate: &Value, root: &str, name: &str) -> Option<u64> {
     file_size(candidate, root, name, "entry_name")
         .or_else(|| file_size(candidate, root, name, "python_entry_name"))
 }
-struct Eligible {
-    entry: &'static str,
-    req: u64,
-    source: u64,
-    readme: u64,
-}
-
 /// Eligibility uses this actual group's own root candidate only, never a
 /// member's markers, names of unrelated parents, or an unverified source family.
-fn eligibility(report: &Value, path: &str) -> Result<Eligible, &'static str> {
+fn eligibility(report: &Value, path: &str) -> Result<probe::Evidence<'static>, &'static str> {
     if path == "." || blocked_context(path) || software_conflict(report, path) {
         return Err("ambiguous_context");
     }
@@ -101,13 +94,43 @@ fn eligibility(report: &Value, path: &str) -> Result<Eligible, &'static str> {
     }
     marker(candidate, path, ".git", "unverified_git_directory")
         .ok_or("missing_direct_git_directory")?;
-    let req = file_size(
+    let Some(req) = file_size(
         candidate,
         path,
         "requirements.txt",
         "python_requirements_name",
-    )
-    .ok_or("missing_direct_requirements")?;
+    ) else {
+        let size = file_size(candidate, path, "pyproject.toml", "manifest_name")
+            .ok_or("missing_direct_requirements")?;
+        if size > probe::REQUIREMENTS_LIMIT as u64 {
+            return Err("file_budget");
+        }
+        if path.split('/').any(|s| {
+            matches!(
+                s.to_ascii_lowercase().as_str(),
+                "pkgs" | "pip-cache" | "wheels"
+            )
+        }) || ["bundle_collections", "resource_collections"]
+            .iter()
+            .any(|key| {
+                report[*key]["items"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|item| {
+                        item["relative_root"]
+                            .as_str()
+                            .is_some_and(|owner| is_same_or_ancestor(owner, path))
+                    })
+            })
+        {
+            return Err("ambiguous_context");
+        }
+        return Ok(probe::Evidence::Pyproject {
+            size,
+            parse: pandian_recognize_m1_dev::pyproject::project_name,
+        });
+    };
     let readme = file_size(candidate, path, "README.md", "python_readme_name")
         .ok_or("missing_direct_readme")?;
     let (entry, source) = ["main.py", "app.py", "server.py", "web.py"]
@@ -117,11 +140,11 @@ fn eligibility(report: &Value, path: &str) -> Result<Eligible, &'static str> {
     if req > probe::REQUIREMENTS_LIMIT as u64 || source > probe::ENTRY_LIMIT as u64 {
         return Err("file_budget");
     }
-    Ok(Eligible {
+    Ok(probe::Evidence::Requirements {
         entry,
-        req,
-        source,
-        readme,
+        requirements_size: req,
+        entry_size: source,
+        readme_size: readme,
     })
 }
 
@@ -129,9 +152,14 @@ fn eligibility(report: &Value, path: &str) -> Result<Eligible, &'static str> {
 /// old name-only CLI and qualification preview never call this function.
 /// The full original name facts stay intact.
 pub(crate) fn classify(root: &Path, report: &Value, instance: Option<&str>) -> Value {
-    classify_stoppable(root,report,instance,None)
+    classify_stoppable(root, report, instance, None)
 }
-pub(crate) fn classify_stoppable(root:&Path,report:&Value,instance:Option<&str>,stop:Option<&crate::volume_project_preview::ScanCancellation>)->Value {
+pub(crate) fn classify_stoppable(
+    root: &Path,
+    report: &Value,
+    instance: Option<&str>,
+    stop: Option<&crate::volume_project_preview::ScanCancellation>,
+) -> Value {
     let mut rows = Vec::new();
     let mut attempts = 0;
     if report["project_groups"]["state"] == "grouped" {
@@ -140,7 +168,9 @@ pub(crate) fn classify_stoppable(root:&Path,report:&Value,instance:Option<&str>,
             .into_iter()
             .flatten()
         {
-            if crate::volume_project_preview::scan_requested(stop){break;}
+            if crate::volume_project_preview::scan_requested(stop) {
+                break;
+            }
             let Some(path) = g["relative_root"].as_str() else {
                 continue;
             };
@@ -153,18 +183,19 @@ pub(crate) fn classify_stoppable(root:&Path,report:&Value,instance:Option<&str>,
                 }
                 Ok(e) => {
                     attempts += 1;
-                    match probe::verify_diagnosed(
+                    let reason = match e {
+                        probe::Evidence::Pyproject { .. } => "verified_python_project_metadata",
+                        probe::Evidence::Requirements { .. } => "verified_python_source_structure",
+                    };
+                    match probe::verify_project(
                         root,
                         &report["inventory"]["root_identity"],
                         instance,
                         path,
-                        e.req,
-                        e.entry,
-                        e.source,
-                        e.readme,
+                        e,
                     ) {
                         Ok(proof) => {
-                            json!({"relative_root":path,"category":"project","reason":"verified_python_source_structure","proof":proof})
+                            json!({"relative_root":path,"category":"project","reason":reason,"proof":proof})
                         }
                         Err(rejection) => {
                             json!({"relative_root":path,"category":"unclassified","reason":"structure_not_verified","probe_rejection":rejection.as_json()})
@@ -186,3 +217,6 @@ mod diagnostic_tests;
 
 #[cfg(test)]
 mod syntax_tree_tests;
+
+#[cfg(all(test, any(target_os = "linux", windows)))]
+mod pyproject_tests;

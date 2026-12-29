@@ -161,7 +161,10 @@ pub(super) fn group_proof<'a>(
             continue;
         }
         let row = unique(&block["groups"], "relative_root", relative)?;
-        if row["category"] != category || row["reason"] != reason {
+        let pyproject = key == "automatic_project_classification"
+            && row["reason"] == "verified_python_project_metadata"
+            && row["proof"]["manifest"]["structure"] == "pep621_project";
+        if row["category"] != category || (row["reason"] != reason && !pyproject) {
             continue;
         }
         let candidate = &row["proof"]["directory_identity"];

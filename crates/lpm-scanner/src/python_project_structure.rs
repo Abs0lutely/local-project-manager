@@ -1,5 +1,5 @@
 //! Narrow Python source-structure probe for the normal automatic inventory.
-//! Three explicitly allowed small files are read through pinned ordinary
+//! Up to three explicitly allowed small files are read through pinned ordinary
 //! handles; only positive structural facts and byte witnesses leave this module.
 use super::pinned::Dir;
 use serde_json::{json, Value};
@@ -218,6 +218,9 @@ pub enum RejectStage {
     HeadMetadata,
     HeadHandle,
     HeadShape,
+    ManifestMetadata,
+    ManifestHandle,
+    ManifestShape,
     RequirementsMetadata,
     RequirementsHandle,
     RequirementsShape,
@@ -244,6 +247,9 @@ impl RejectStage {
             HeadMetadata => "head_metadata",
             HeadHandle => "head_handle",
             HeadShape => "head_shape",
+            ManifestMetadata => "manifest_metadata",
+            ManifestHandle => "manifest_handle",
+            ManifestShape => "manifest_shape",
             RequirementsMetadata => "requirements_metadata",
             RequirementsHandle => "requirements_handle",
             RequirementsShape => "requirements_shape",
@@ -395,19 +401,64 @@ pub fn verify_diagnosed(
     entry_size: u64,
     readme_size: u64,
 ) -> ProbeResult<Value> {
+    verify_project(
+        root,
+        root_id,
+        expected_instance,
+        relative,
+        Evidence::Requirements {
+            requirements_size,
+            entry,
+            entry_size,
+            readme_size,
+        },
+    )
+}
+
+pub enum Evidence<'a> {
+    Requirements {
+        requirements_size: u64,
+        entry: &'a str,
+        entry_size: u64,
+        readme_size: u64,
+    },
+    Pyproject {
+        size: u64,
+        parse: fn(&[u8]) -> Option<String>,
+    },
+}
+
+pub fn verify_project(
+    root: &Path,
+    root_id: &Value,
+    expected_instance: Option<&str>,
+    relative: &str,
+    evidence: Evidence<'_>,
+) -> ProbeResult<Value> {
     use RejectDetail::*;
     use RejectStage::*;
     let reject = ProbeRejection::new;
-    if !matches!(entry, "main.py" | "app.py" | "server.py" | "web.py") || relative == "." {
+    if relative == "." {
         return Err(reject(Input, UnsupportedInput));
     }
-    if readme_size == 0
-        || requirements_size == 0
-        || requirements_size > REQUIREMENTS_LIMIT as u64
-        || entry_size == 0
-        || entry_size > ENTRY_LIMIT as u64
+    if let Evidence::Requirements {
+        requirements_size,
+        entry,
+        entry_size,
+        readme_size,
+    } = evidence
     {
-        return Err(reject(Input, SizeLimit));
+        if !matches!(entry, "main.py" | "app.py" | "server.py" | "web.py") {
+            return Err(reject(Input, UnsupportedInput));
+        }
+        if readme_size == 0
+            || requirements_size == 0
+            || requirements_size > REQUIREMENTS_LIMIT as u64
+            || entry_size == 0
+            || entry_size > ENTRY_LIMIT as u64
+        {
+            return Err(reject(Input, SizeLimit));
+        }
     }
     let pieces: Vec<_> = relative.split('/').collect();
     if pieces.len() > 3 || pieces.is_empty() || !pieces.iter().all(|p| token(p)) {
@@ -460,7 +511,14 @@ pub fn verify_diagnosed(
     let readme = dir
         .regular_stamp("README.md")
         .map_err(|e| ProbeRejection::io(ReadmeMetadata, e))?;
-    if readme["size"].as_u64() != Some(readme_size) {
+    // Shallow reports only retain the README marker for requirements combinations.
+    // For a pyproject, check direct metadata here without changing name-only reports.
+    let readme_size = readme["size"]
+        .as_u64()
+        .filter(|n| *n > 0)
+        .ok_or_else(|| reject(ReadmeMetadata, SizeLimit))?;
+    if matches!(evidence, Evidence::Requirements { readme_size: expected, .. } if expected != readme_size)
+    {
         return Err(reject(ReadmeMetadata, ObservedSizeMismatch));
     }
     if readme["identity"]["volume_id"] != root_id["volume_id"] {
@@ -487,40 +545,78 @@ pub fn verify_diagnosed(
     if !valid_head(std::str::from_utf8(&head).map_err(|_| reject(HeadShape, InvalidUtf8))?) {
         return Err(reject(HeadShape, ShapeNotRecognized));
     }
-    let (req, req_receipt, req_stamp) = witnessed(
-        dir,
-        "requirements.txt",
-        Some(requirements_size),
-        REQUIREMENTS_LIMIT,
-        root_id,
-        RequirementsMetadata,
-        RequirementsHandle,
-    )?;
-    if !requirements_structure(
-        std::str::from_utf8(&req).map_err(|_| reject(RequirementsShape, InvalidUtf8))?,
-    ) {
-        return Err(reject(RequirementsShape, ShapeNotRecognized));
-    }
-    let (source, source_receipt, source_stamp) = witnessed(
-        dir,
-        entry,
-        Some(entry_size),
-        ENTRY_LIMIT,
-        root_id,
-        SourceMetadata,
-        SourceHandle,
-    )?;
-    source_tree_structure(
-        std::str::from_utf8(&source).map_err(|_| reject(SourceShape, InvalidUtf8))?,
-    )
-    .map_err(|detail| reject(SourceShape, detail))?;
     let final_io = |e| ProbeRejection::io(FinalStamp, e);
+    let mut proof = json!({
+        "directory_identity":dir.identity().ok_or_else(||reject(FinalRoot,IdentityMismatch))?,
+        "git_directory_identity":git.identity().ok_or_else(||reject(FinalRoot,IdentityMismatch))?,
+        "git_head":{"path":".git/HEAD","witness":head_receipt,"structure":"head_reference_or_detached"},
+        "readme":{"path":"README.md","identity":readme["identity"],"size":readme_size},
+        "source_text_retained":false,"execution_verified":false,"git_repository_fully_verified":false
+    });
+    match evidence {
+        Evidence::Pyproject { size, parse } => {
+            let (bytes, receipt, stamp) = witnessed(
+                dir,
+                "pyproject.toml",
+                Some(size),
+                REQUIREMENTS_LIMIT,
+                root_id,
+                ManifestMetadata,
+                ManifestHandle,
+            )?;
+            let name = parse(&bytes).ok_or_else(|| reject(ManifestShape, ShapeNotRecognized))?;
+            if dir.regular_stamp("pyproject.toml").map_err(final_io)? != stamp {
+                return Err(reject(FinalStamp, StampChanged));
+            }
+            proof["manifest"] = json!({"path":"pyproject.toml","witness":receipt,
+                "structure":"pep621_project","package_name":name});
+        }
+        Evidence::Requirements {
+            requirements_size,
+            entry,
+            entry_size,
+            ..
+        } => {
+            let (req, req_receipt, req_stamp) = witnessed(
+                dir,
+                "requirements.txt",
+                Some(requirements_size),
+                REQUIREMENTS_LIMIT,
+                root_id,
+                RequirementsMetadata,
+                RequirementsHandle,
+            )?;
+            if !requirements_structure(
+                std::str::from_utf8(&req).map_err(|_| reject(RequirementsShape, InvalidUtf8))?,
+            ) {
+                return Err(reject(RequirementsShape, ShapeNotRecognized));
+            }
+            let (source, source_receipt, source_stamp) = witnessed(
+                dir,
+                entry,
+                Some(entry_size),
+                ENTRY_LIMIT,
+                root_id,
+                SourceMetadata,
+                SourceHandle,
+            )?;
+            source_tree_structure(
+                std::str::from_utf8(&source).map_err(|_| reject(SourceShape, InvalidUtf8))?,
+            )
+            .map_err(|detail| reject(SourceShape, detail))?;
+            if dir.regular_stamp("requirements.txt").map_err(final_io)? != req_stamp
+                || dir.regular_stamp(entry).map_err(final_io)? != source_stamp
+            {
+                return Err(reject(FinalStamp, StampChanged));
+            }
+            proof["requirements"] = json!({"path":"requirements.txt","witness":req_receipt,"structure":"direct_dependency_lines"});
+            proof["source_entry"] = json!({"path":entry,"witness":source_receipt,"structure":"import_and_function_definition","parser_method":SOURCE_PARSE_METHOD});
+        }
+    }
     if dir.stable_stamp().map_err(final_io)? != parent_stamp
         || git.stable_stamp().map_err(final_io)? != git_stamp
         || dir.regular_stamp("README.md").map_err(final_io)? != readme
         || git.regular_stamp("HEAD").map_err(final_io)? != head_stamp
-        || dir.regular_stamp("requirements.txt").map_err(final_io)? != req_stamp
-        || dir.regular_stamp(entry).map_err(final_io)? != source_stamp
     {
         return Err(reject(FinalStamp, StampChanged));
     }
@@ -533,15 +629,7 @@ pub fn verify_diagnosed(
     {
         return Err(reject(FinalRoot, VolumeMismatch));
     }
-    Ok(json!({
-        "directory_identity":dir.identity().ok_or_else(||reject(FinalRoot,IdentityMismatch))?,
-        "git_directory_identity":git.identity().ok_or_else(||reject(FinalRoot,IdentityMismatch))?,
-        "git_head":{"path":".git/HEAD","witness":head_receipt,"structure":"head_reference_or_detached"},
-        "requirements":{"path":"requirements.txt","witness":req_receipt,"structure":"direct_dependency_lines"},
-        "source_entry":{"path":entry,"witness":source_receipt,"structure":"import_and_function_definition","parser_method":SOURCE_PARSE_METHOD},
-        "readme":{"path":"README.md","identity":readme["identity"],"size":readme_size},
-        "source_text_retained":false,"execution_verified":false,"git_repository_fully_verified":false
-    }))
+    Ok(proof)
 }
 
 #[cfg(test)]

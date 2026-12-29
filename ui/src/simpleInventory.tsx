@@ -274,17 +274,25 @@ function verifiedAutomatic(i:Record<string,unknown>,reports:Map<string,Record<st
  const base={category:"unclassified" as const,historical:false};
  if(i.source_family!=="project_names"||!obj(i.group_evidence)||!obj(i.root_identity))return base;
  const a=i.group_evidence.automatic_classification;
- if(!obj(a)||a.policy!=="python_project_structure_v1"||a.category!=="project"||a.reason!=="verified_python_source_structure"||a.relative_root!==i.relative_group_path||!digest(a.basis_report_digest)||!obj(a.proof))return base;
+ if(!obj(a)||a.policy!=="python_project_structure_v1"||a.category!=="project"||a.relative_root!==i.relative_group_path||!digest(a.basis_report_digest)||!obj(a.proof))return base;
  const r=reports.get(a.basis_report_digest),p=a.proof;
  if(!r||!identity(r.root_identity,i.root_identity)||!sameVolumeIdentity(p.directory_identity,i.root_identity)||
     !sameVolumeIdentity(p.git_directory_identity,i.root_identity)||
     p.source_text_retained!==false||p.execution_verified!==false||p.git_repository_fully_verified!==false||
     !obj(p.git_head)||p.git_head.path!==".git/HEAD"||p.git_head.structure!=="head_reference_or_detached"||!pythonWitness(p.git_head.witness,i.root_identity,512)||
-    !obj(p.requirements)||p.requirements.path!=="requirements.txt"||p.requirements.structure!=="direct_dependency_lines"||!pythonWitness(p.requirements.witness,i.root_identity,16384)||
-    !obj(p.source_entry)||typeof p.source_entry.path!=="string"||!["main.py","app.py","server.py","web.py"].includes(p.source_entry.path)||
-    p.source_entry.structure!=="import_and_function_definition"||!pythonWitness(p.source_entry.witness,i.root_identity,65536)||
     !obj(p.readme)||p.readme.path!=="README.md"||!count(p.readme.size)||p.readme.size===0||!sameVolumeIdentity(p.readme.identity,i.root_identity))return base;
  const historical=a.basis_report_digest!==i.last_report_digest;
+ if(a.reason==="verified_python_project_metadata"){
+  const m=p.manifest;
+  if(!obj(m)||m.path!=="pyproject.toml"||m.structure!=="pep621_project"||!pythonWitness(m.witness,i.root_identity,16384)
+     ||typeof m.package_name!=="string"||!/^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,126}[A-Za-z0-9])?$/.test(m.package_name))return base;
+  return {category:"project",historical,source:{language:"Python",path:m.path,packageName:m.package_name,historical},
+    projectBasis:(historical?"上次已核 ":"")+"Python 项目清单 · "+m.path};
+ }
+ if(a.reason!=="verified_python_source_structure"||
+    !obj(p.requirements)||p.requirements.path!=="requirements.txt"||p.requirements.structure!=="direct_dependency_lines"||!pythonWitness(p.requirements.witness,i.root_identity,16384)||
+    !obj(p.source_entry)||typeof p.source_entry.path!=="string"||!["main.py","app.py","server.py","web.py"].includes(p.source_entry.path)||
+    p.source_entry.structure!=="import_and_function_definition"||!pythonWitness(p.source_entry.witness,i.root_identity,65536))return base;
  return {category:"project",historical,source:{language:"Python",path:p.source_entry.path,historical}};
 }
 function verifiedRust(i:Record<string,unknown>,reports:Map<string,Record<string,unknown>>):ProjectCheck{
@@ -511,12 +519,12 @@ function displayRows(value:Json):LibraryListing{
   const rustOk=rust.category==="project",nodeOk=node.category==="project",pythonOk=python.category==="project";
   const langs=[...(pythonOk?["Python"]:[]),...(rustOk?["Rust"]:[]),...(nodeOk?["Node/JS/TS"]:[])];
   const sources=[python.source,rust.source,node.source].filter(source=>source!==undefined);
-  const evidence=[...(pythonOk?[python.historical?"上次已核 Python 结构":"Python 源码与依赖结构已验证"]:[]),...(rustOk?[rust.projectBasis]:[]),...(nodeOk?[node.projectBasis]:[])];
+  const evidence=[...(pythonOk?[python.projectBasis??(python.historical?"上次已核 Python 结构":"Python 源码与依赖结构已验证")]:[]),...(rustOk?[rust.projectBasis]:[]),...(nodeOk?[node.projectBasis]:[])];
   const projectProof=langs.length?{category:"project" as const,historical:(pythonOk&&python.historical)||(rustOk&&rust.historical)||(nodeOk&&node.historical),
       detailEvidence:{kind:"project" as const,sources},
       projectLanguage:langs.join(" / "),projectEntry:[rustOk?rust.projectEntry:"",nodeOk?node.projectEntry:""].filter(Boolean).join(" "),
       projectBasis:evidence.join("；另有 ")}:node.projectBasis?node:rust;
-  rows.push({id:i.provisional_id,name:rel==="."?root:rel.split("/").at(-1)!,path,drive:r.drive,family:i.source_family==="project_names"?"项目名称线索":"运行软件名称线索",members:i.group_evidence.observed_members.length,...(verifiedInstallation(i,reports)??projectProof)});
+  rows.push({id:i.provisional_id,name:python.source?.packageName??(rel==="."?root:rel.split("/").at(-1)!),path,drive:r.drive,family:i.source_family==="project_names"?"项目名称线索":"运行软件名称线索",members:i.group_evidence.observed_members.length,...(verifiedInstallation(i,reports)??projectProof)});
  }
  return {rows:rows.map(row=>{
     const observation=observations.get(row.id);

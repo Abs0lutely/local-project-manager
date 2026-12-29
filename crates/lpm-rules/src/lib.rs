@@ -1009,5 +1009,6 @@ mod indexed_file_patterns_v54 {
 }
 
 pub mod cargo_manifest;
+pub mod pyproject;
 
 pub mod node_manifest;
