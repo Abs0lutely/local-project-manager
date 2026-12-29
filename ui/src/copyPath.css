@@ -1,0 +1,4 @@
+.path-line{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:12px 0}
+.path-line .original-path{flex:1 1 320px;min-width:0;overflow-wrap:anywhere;margin:0}
+.path-line [role=status]:empty{display:none}
+.path-line [role=status]{color:var(--sub)}
