@@ -86,6 +86,7 @@ fn inspect(dir:&Path,job:&str)->R<Value>{
  else{"untrusted_location"};
  Ok(json!({"job_id":job,"recorded_status":found.0,"disk_evidence":evidence,"can_finalize":matches!(found.0.as_str(),"pending"|"in_progress")&&evidence=="verified_copy","auto_rerun":false,"touches_live_assets":false}))
 }
+mod upgrade;
 pub fn dispatch(dir:&Path,method:&str,p:&Value,actor:ActorKind)->R<Value>{
  // Serialize long Windows operations across processes using a separately locked file.
  #[cfg(windows)]
@@ -93,6 +94,7 @@ pub fn dispatch(dir:&Path,method:&str,p:&Value,actor:ActorKind)->R<Value>{
    let _=connection(dir,false)?;Some(lpm_os_win::try_operation_lock(dir).map_err(|_|err("ERR_IO_PERMISSION","其他进程正处理该台账或无法安全取得操作锁"))?)
  }else{None};
  match method {
+ "backup.verify_upgrade" if matches!(actor,ActorKind::Cli)=>{fields(p,&["backup_id"])?;upgrade::verify(dir,p["backup_id"].as_str().unwrap_or(""))},
  "backup.create"=>{fields(p,&["scope"])?;if p["scope"]!="catalog"{return Err(err("ERR_VALIDATION","只支持本台账受管快照"))}let id=catalog_snapshot(dir,true)?;Ok(json!({"backup_id":id,"scope":"catalog"}))},
  "backup.list"=>{fields(p,&[])?;let c=connection(dir,false)?;let mut st=c.prepare("SELECT id,created_at,size_bytes,trial_restore_ok FROM backup_records WHERE backup_scope='catalog' ORDER BY created_at DESC,id")?;let items=st.query_map([],|r|Ok(json!({"backup_id":r.get::<_,String>(0)?,"created_at":r.get::<_,String>(1)?,"bytes":r.get::<_,i64>(2)?,"trial_restore_ok":r.get::<_,bool>(3)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;Ok(json!({"items":items}))},
  "backup.preview_restore"=>{fields(p,&["backup_id","mode"])?;if p["mode"]!="isolated_trial"{return Err(err("ERR_VALIDATION","M0仅支持隔离试恢复，不覆盖活动库"))}let id=p["backup_id"].as_str().ok_or_else(||err("ERR_VALIDATION","缺少还原点编号"))?;

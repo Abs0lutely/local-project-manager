@@ -11,6 +11,11 @@ Function SelectMaintenanceMode
   StrCmp $RequestedProgram $MaintenanceRoot 0 no
 registered:
   StrCpy $INSTDIR $MaintenanceRoot
+  ReadRegStr $MaintenanceVersion HKCU "${PANDIAN_REG}" "DisplayVersion"
+  StrCpy $MaintenanceCliSha "${APP_CLI_SHA}"
+  StrCmp $MaintenanceVersion "${APP_VERSION}" yes
+  StrCmp $MaintenanceVersion "${OLD_VERSION}" 0 no
+  StrCpy $MaintenanceCliSha "${OLD_CLI_SHA}"
 yes:
   Push "yes"
   Return
@@ -28,11 +33,12 @@ FunctionEnd
 ; Hash the embedded build's exact manifest before interpreting its payload.
 ; The caller has already checked each installed file is ordinary and unlocked.
 ; No catalog or program is opened for execution.
-Function VerifyMaintenancePayload
+!macro VerifyPayload Build
+Function VerifyMaintenancePayload${Build}
   Pop $0
   System::Call 'kernel32::SetEnvironmentVariableW(w "PANDIAN_REINSTALL_ROOT", w r0) i.r1'
   IntCmp $1 0 no
-  nsExec::ExecToStack /TIMEOUT=60000 '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -Command "$$ErrorActionPreference=$\'Stop$\';function Get-PandianDigest($$p){$$f=[IO.File]::OpenRead($$p);try{$$s=[Security.Cryptography.SHA256]::Create();try{[BitConverter]::ToString($$s.ComputeHash($$f)).Replace($\'-$\',$\'$\')}finally{$$s.Dispose()}}finally{$$f.Dispose()}};$$r=$$env:PANDIAN_REINSTALL_ROOT;$$p=Join-Path $$r $\'MANIFEST-INSTALLED.json$\';$$f=[IO.File]::OpenRead($$p);try{if($$f.Length -ne ${APP_MANIFEST_BYTES} -or (Get-PandianDigest $$p) -ine $\'${APP_MANIFEST_SHA}$\'){exit 2};$$m=[IO.File]::ReadAllText($$p)|ConvertFrom-Json}finally{$$f.Dispose()};if($$m.source.commit -cne $\'${APP_COMMIT}$\' -or $$m.source.tree -cne $\'${APP_TREE}$\'){exit 2};foreach($$i in $$m.payload.psobject.Properties){if((Get-PandianDigest (Join-Path $$r $$i.Name)) -ine $$i.Value.sha256){exit 2}};exit 0"'
+  nsExec::ExecToStack /TIMEOUT=60000 '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -Command "$$ErrorActionPreference=$\'Stop$\';function Get-PandianDigest($$p){$$f=[IO.File]::OpenRead($$p);try{$$s=[Security.Cryptography.SHA256]::Create();try{[BitConverter]::ToString($$s.ComputeHash($$f)).Replace($\'-$\',$\'$\')}finally{$$s.Dispose()}}finally{$$f.Dispose()}};$$r=$$env:PANDIAN_REINSTALL_ROOT;$$p=Join-Path $$r $\'MANIFEST-INSTALLED.json$\';$$f=[IO.File]::OpenRead($$p);try{if($$f.Length -ne ${${Build}_MANIFEST_BYTES} -or (Get-PandianDigest $$p) -ine $\'${${Build}_MANIFEST_SHA}$\'){exit 2};$$m=[IO.File]::ReadAllText($$p)|ConvertFrom-Json}finally{$$f.Dispose()};if($$m.source.commit -cne $\'${${Build}_COMMIT}$\' -or $$m.source.tree -cne $\'${${Build}_TREE}$\'){exit 2};foreach($$i in $$m.payload.psobject.Properties){if((Get-PandianDigest (Join-Path $$r $$i.Name)) -ine $$i.Value.sha256){exit 2}};exit 0"'
   Pop $0
   Pop $1
   System::Call 'kernel32::SetEnvironmentVariableW(w "PANDIAN_REINSTALL_ROOT", p 0)'
@@ -42,6 +48,10 @@ Function VerifyMaintenancePayload
 no:
   Push "no"
 FunctionEnd
+!macroend
+!insertmacro VerifyPayload APP
+!insertmacro VerifyPayload OLD
+
 
 
 Var MaintenanceCatalogOK
@@ -164,9 +174,14 @@ Function ValidateMaintenance
   StrCpy $FailureReason "盘点程序文件缺失、正被占用或无法安全访问。请关闭当前安装的盘点窗口和命令行后重试。"
   !insertmacro RequireMaintenanceFile "Uninstall.exe"
   !insertmacro ForInstalledPayload RequireMaintenanceFile
-  StrCpy $FailureReason "此安装和本安装包的构建无法精确匹配。同构建重装需要完整且未修改的程序文件。"
+  StrCpy $FailureReason "此安装和本安装包的构建无法精确匹配。仅支持完整的当前构建或已核准的直接前代。"
   Push $ProgramCanon
-  Call VerifyMaintenancePayload
+  StrCmp $MaintenanceVersion "${OLD_VERSION}" 0 current
+  Call VerifyMaintenancePayloadOLD
+  Goto verified
+current:
+  Call VerifyMaintenancePayloadAPP
+verified:
   Pop $0
   StrCmp $0 "yes" 0 no
 
@@ -185,6 +200,10 @@ selected:
   Call ExistingCatalogUsable
   Pop $0
   StrCmp $0 "yes" 0 no
+  StrCmp $MaintenanceVersion "${OLD_VERSION}" 0 check_catalog
+  StrCpy $FailureReason "升级需要原位置已有可备份的健康台账。未创建台账或替换程序。"
+  StrCmp $CatalogEmpty "yes" no
+check_catalog:
   Call VerifyMaintenanceCatalog
   Pop $0
   StrCmp $0 "yes" 0 no
@@ -204,7 +223,12 @@ Function PrepareInstallPage
   Quit
 ask:
   StrCpy $MaintenanceData $DataCanon
+  StrCmp $MaintenanceVersion "${OLD_VERSION}" 0 reinstall
+  MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "升级盘点 $MaintenanceVersion 到 ${APP_VERSION}？$\r$\n程序：$ProgramCanon$\r$\n台账：$MaintenanceData$\r$\n$\r$\n将先创建并核对台账备份，再更新程序。保留数据位置和快捷方式。" IDYES confirmed
+  Goto cancelled
+reinstall:
   MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "重新安装当前构建？$\r$\n$\r$\n程序：$ProgramCanon$\r$\n台账：$MaintenanceData$\r$\n$\r$\n仅替换已核实的同构建程序文件。保留数据位置、台账和现有快捷方式。" IDYES confirmed
+cancelled:
   SetErrorLevel 1
   Quit
 confirmed:
@@ -238,7 +262,9 @@ Function CleanMaintenanceStage
 done:
 FunctionEnd
 
-Function ReinstallSameBuild
+!include "upgrade.nsh"
+
+Function MaintainInstallation
   Call ValidateProgramDirectory
   Pop $0
   StrCmp $0 "yes" 0 no
@@ -250,7 +276,7 @@ Function ReinstallSameBuild
 
   ; GetTempFileName reserves a fresh ordinary file. CreateDirectory must
   ; actually create the staging directory before we write into it.
-  StrCpy $FailureReason "无法在安装目录暂存重装文件，现有程序和台账保持原样。"
+  StrCpy $FailureReason "无法在安装目录暂存程序文件，现有程序和台账保持原样。"
   ClearErrors
   GetTempFileName $MaintenanceStage "$ProgramCanon"
   IfErrors no
@@ -268,7 +294,7 @@ Function ReinstallSameBuild
   Call ExtractInstalledPayload
   IfErrors stage_failed
   Push $MaintenanceStage
-  Call VerifyMaintenancePayload
+  Call VerifyMaintenancePayloadAPP
   Pop $0
   StrCmp $0 "yes" 0 stage_failed
 
@@ -279,6 +305,10 @@ Function ReinstallSameBuild
   StrCmp $0 "yes" 0 check_failed
   StrCpy $FailureReason "台账位置在确认后发生变化。请重新打开安装包核对。"
   StrCmp $MaintenanceData $DataCanon 0 check_failed
+  StrCmp $MaintenanceVersion "${OLD_VERSION}" 0 reinstall
+  Call UpgradeInstalled
+  Return
+reinstall:
   !insertmacro ForInstalledPayload ReplaceMaintenanceFile
   Call CleanMaintenanceStage
   DetailPrint "已重新安装当前构建。原台账位置保持不变。"

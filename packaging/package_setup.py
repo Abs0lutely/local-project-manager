@@ -95,6 +95,44 @@ def removal_include(payload_names):
     lines.extend(['!macroend', ''])
     return "\n".join(lines).encode("utf-8"), files, sorted(dirs)
 
+PREVIOUS_COMMIT = "cbaeaaca2d4ae4c7c7152ad053e8ac9ce06677f7"
+PREVIOUS_TREE = "2f8eee30fe5e52801f0b87c1cc56c8762652584f"
+PREVIOUS_VERSION = "0.1.0-m1.1"
+
+
+def upgrade_include(raw, approved_sha, source, manifest):
+    """Pin the independently qualified manifest at packaging time, never from the user's installation."""
+    p.require(p.sha(raw) == approved_sha, "previous manifest differs from approved receipt")
+    old = json.loads(raw)
+    origin = old["source"]
+    p.require(old["format"] == manifest["format"] and origin["commit"] == PREVIOUS_COMMIT
+              and origin["tree"] == PREVIOUS_TREE and origin["workspace_version"] == PREVIOUS_VERSION
+              and source["parents"] == [PREVIOUS_COMMIT] and source["workspace_version"] == "0.1.0-m1.2"
+              and origin["schema"] == source["schema"] == 18, "unsupported upgrade pair")
+    files = old["payload"]
+    p.require(files.keys() == manifest["payload"].keys(), "upgrade requires identical payload layout")
+    for name in (p.CLI, p.GUI):
+        digest = files[name]["sha256"]
+        p.require(re.fullmatch("[0-9a-f]{64}", digest) and digest == old["same_build_pe"][name]["sha256"],
+                  "invalid predecessor binary receipt")
+    # Only changed files need rollback slots. Process the GUI last.
+    changed = sorted(name for name in files if files[name] != manifest["payload"][name] and name != p.GUI)
+    changed.extend(["MANIFEST-INSTALLED.json", "Uninstall.exe", p.GUI])
+    pins = dict(COMMIT=PREVIOUS_COMMIT, TREE=PREVIOUS_TREE, VERSION=PREVIOUS_VERSION,
+                MANIFEST_SHA=approved_sha, MANIFEST_BYTES=len(raw), CLI_SHA=files[p.CLI]["sha256"])
+    lines = [f'!define OLD_{k} "{v}"' for k, v in pins.items()]
+    for action in ("Install", "Restore", "Discard"):
+        lines.append(f"!macro {action}UpgradeFiles")
+        rows = list(enumerate(changed, 1))
+        if action == "Restore":
+            rows.reverse()
+        for number, name in rows:
+            win = name.replace("/", "\\")
+            lines.append(f'  !insertmacro {action}UpgradeFile "{win}" {number}')
+        lines.append("!macroend")
+    return ("\n".join(lines) + "\n").encode(), pins
+
+
 def setup(args):
     p.require(os.name == "nt", "native Windows NSIS compile required")
     source, payload, portable_manifest = p.safe_payload(args.build.resolve())
@@ -128,7 +166,7 @@ def setup(args):
                 "lifecycle": {"scope": "per-user", "registry_key": r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Abs0lutely.Pandian.Rebuild",
                               "start_menu": "盘点（Abs0lutely）/盘点.lnk", "uninstall_retains_data": True,
                               "optional_owned_data_clear": "explicit interactive confirmation; auto-created sibling and exact binding only",
-                              "maintenance": "interactive reinstall of healthy same-build installed payload"},
+                              "maintenance": "same-build reinstall or verified direct predecessor upgrade with managed backup"},
                 "payload": {name: {"size": len(data), "sha256": p.sha(data)} for name, data in sorted(payload.items())}}
     installed_manifest = p.stable_json(manifest)
     p.add(payload, "MANIFEST-INSTALLED.json", installed_manifest)
@@ -141,6 +179,9 @@ def setup(args):
     p.require(all(p.filehash(stage / name) == p.sha(data) for name, data in payload.items()),
               "installed staging payload changed")
     delete_include, removal_files, removal_dirs = removal_include(payload)
+    upgrade, pins = upgrade_include(args.previous_manifest.read_bytes(), args.previous_manifest_sha256,
+                                    source, manifest)
+    delete_include += upgrade
     delete_list = output / "REMOVE-PAYLOAD.nsh"
     delete_list.write_bytes(delete_include)
     p.require(p.identity() == source, "source changed before installer compile")
@@ -164,7 +205,8 @@ def setup(args):
     p.require(not any(n for h in hits.values() for n in h.values()), "private path embedded in setup binary")
     for entry, info in manifest["payload"].items():
         p.require(p.filehash(stage / entry) == info["sha256"], f"stage changed: {entry}")
-    receipt = {"source": source, "same_build_pe": pe, "portable_manifest_sha256": p.sha(portable_manifest),
+    receipt = {"upgrade_from": pins, "upgrade_script_sha256": p.sha(p.gitblob("packaging/upgrade.nsh")),
+               "source": source, "same_build_pe": pe, "portable_manifest_sha256": p.sha(portable_manifest),
                "installed_manifest_sha256": p.sha(installed_manifest),
                "script_sha256": p.sha(p.gitblob(SCRIPT)), "guard_sha256": p.sha(p.gitblob(GUARD)),
                "lifecycle_script_sha256": p.sha(p.gitblob(LIFECYCLE)), "owned_data_script_sha256": p.sha(p.gitblob(OWNED_DATA)), "removal_include_sha256": p.sha(delete_include),
@@ -174,7 +216,7 @@ def setup(args):
                "setup_sha256": p.sha(data), "setup_size": len(data), "setup_filename": name,
                "setup_private_path_scan": hits, "request_execution_level": "user", "fresh_only": False,
                "maintenance_script_sha256": p.sha(p.gitblob(MAINTENANCE)),
-               "maintenance": "interactive reinstall of healthy same-build installed payload; catalog and binding unchanged",
+               "maintenance": "same-build reinstall or verified direct predecessor upgrade with managed backup; binding retained",
                "uninstaller_or_arp": True, "uninstall_retains_data_config_cache_logs_by_default": True,
                "optional_owned_data_clear": "confirmed auto-created sibling + exact binding; native current-schema copied snapshot via exact CLI hash", "no_data_relocation_or_runtime_install": True,
                "fresh_data_binding": "different physical drive, fresh-only sibling, atomic no-replace custom configuration"}
@@ -188,6 +230,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build", required=True, type=Path)
     parser.add_argument("--nsis-archive", required=True, type=Path)
+    parser.add_argument("--previous-manifest", required=True, type=Path)
+    parser.add_argument("--previous-manifest-sha256", required=True,
+                        help="installed_manifest_sha256 from the approved S11c1 SETUP-RECEIPT.json")
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
     try:

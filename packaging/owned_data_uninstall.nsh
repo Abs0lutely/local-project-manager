@@ -15,6 +15,8 @@ Var DataExpectedLength
 Var DataConfigHandle
 Var DataDirHandle
 Var DataCliHandle
+Var PinnedCliRoot
+Var PinnedCliSha
 Var DataDbHandle
 Var DataWalHandle
 Var DataShmHandle
@@ -504,10 +506,12 @@ present:
   Push "yes"
 FunctionEnd
 
-Function ${Prefix}VerifySnapshotNative
-  ; Hold the exact installed CLI read-only against replacement while hashing
-  ; and invoking it. It is a known same-build binary, not user input.
-  System::Call 'kernel32::CreateFileW(w "$INSTDIR\lpm.exe", i 0x80000000, i 1, p 0, i 3, i 0x00200000, p 0) p.r0'
+Function ${Prefix}PinCatalogCli
+  Pop $PinnedCliSha
+  Pop $PinnedCliRoot
+  ; Hold the exact CLI read-only against replacement while hashing
+  ; and invoking it. It is a known build-specific binary, not user input.
+  System::Call 'kernel32::CreateFileW(w "$PinnedCliRoot\lpm.exe", i 0x80000000, i 1, p 0, i 3, i 0x00200000, p 0) p.r0'
   IntCmp $0 -1 no
   StrCpy $DataCliHandle $0
   Push $DataCliHandle
@@ -515,14 +519,30 @@ Function ${Prefix}VerifySnapshotNative
   Call ${Prefix}OwnedFingerprint
   Pop $0
   StrCmp $0 "" no
-  System::Call 'kernel32::SetEnvironmentVariableW(w "PANDIAN_VERIFY_CLI", w "$INSTDIR\lpm.exe") i.r0'
+  System::Call 'kernel32::SetEnvironmentVariableW(w "PANDIAN_VERIFY_CLI", w "$PinnedCliRoot\lpm.exe") i.r0'
   IntCmp $0 0 no
   nsExec::ExecToStack /TIMEOUT=10000 '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -Command "$$ErrorActionPreference=$\'Stop$\';$$f=[IO.File]::OpenRead($$env:PANDIAN_VERIFY_CLI);try{$$h=[Security.Cryptography.SHA256]::Create();try{[Console]::Write([BitConverter]::ToString($$h.ComputeHash($$f)).Replace($\'-$\',$\'$\'))}finally{$$h.Dispose()}}finally{$$f.Dispose()}"'
   Pop $0
   Pop $1
   System::Call 'kernel32::SetEnvironmentVariableW(w "PANDIAN_VERIFY_CLI", p 0)'
   StrCmp $0 "0" 0 no
-  StrCmp $1 "${APP_CLI_SHA}" 0 no
+  StrCmp $1 $PinnedCliSha 0 no
+  Push "yes"
+  Return
+no:
+  Push "no"
+FunctionEnd
+
+Function ${Prefix}VerifySnapshotNative
+  Push $INSTDIR
+!if "${Prefix}" == ""
+  Push $MaintenanceCliSha
+!else
+  Push "${APP_CLI_SHA}"
+!endif
+  Call ${Prefix}PinCatalogCli
+  Pop $0
+  StrCmp $0 "yes" 0 no
   ; Only the isolated byte-for-byte snapshot is opened by SQLite.
   nsExec::ExecToStack /TIMEOUT=60000 '"$INSTDIR\lpm.exe" --json --data-dir "$DataSnapshot" health'
   Pop $0

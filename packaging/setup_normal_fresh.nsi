@@ -571,7 +571,7 @@ FunctionEnd
 
 Section "普通安装"
   StrCmp $MaintenanceRoot "" fresh
-  Call ReinstallSameBuild
+  Call MaintainInstallation
   Pop $0
   StrCmp $0 "yes" done message
 fresh:

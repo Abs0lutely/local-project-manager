@@ -190,6 +190,7 @@ fn parse(args: &[String])->Result<(&'static str,Value),String>{
         Some("backup") if args.len()==3 && args[1]=="list-project-files" => Ok(("backup.project_files_list",serde_json::from_str(&args[2]).map_err(|_|"成果备份列表参数须为JSON")?)),
         Some("backup") if args.len()==6 && args[1]=="verify-project-file" && args[3]=="--receipt" && args[5]=="--confirm-read" => Ok(("backup.project_file_verify",json!({"backup_id":args[2],"receipt_digest":args[4],"confirm_read":true}))),
         Some("backup") if args==["backup","list"] => Ok(("backup.list",json!({}))),
+        Some("backup") if args.len()==3 && args[1]=="verify-upgrade" => Ok(("backup.verify_upgrade",json!({"backup_id":args[2]}))),
         Some("backup") if args==["backup","create","--catalog"] => Ok(("backup.create",json!({"scope":"catalog"}))),
         Some("restore") if args.len()==4 && args[1]=="preview" && args[3]=="--isolated-trial" => Ok(("backup.preview_restore",json!({"backup_id":args[2],"mode":"isolated_trial"}))),
         Some("restore") if args.len()==3 && args[1]=="apply" => Ok(("backup.execute_restore",json!({"confirm_token":args[2]}))),

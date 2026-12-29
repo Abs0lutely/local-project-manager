@@ -6,6 +6,8 @@
 !define PANDIAN_MENU "$SMPROGRAMS\盘点（Abs0lutely）"
 !define PANDIAN_LINK "$SMPROGRAMS\盘点（Abs0lutely）\盘点.lnk"
 
+Var MaintenanceVersion
+Var MaintenanceCliSha
 Var LifecycleRegHandle
 Var LifecycleRegCount
 Var LifecycleMenuOwned
@@ -221,7 +223,11 @@ Function ${Prefix}ValidateLifecycle
   ReadRegStr $0 HKCU "${PANDIAN_REG}" "UninstallString"
   StrCmp $0 '"$LifecycleRoot\Uninstall.exe"' 0 invalid
   ReadRegStr $0 HKCU "${PANDIAN_REG}" "DisplayVersion"
+!if "${Prefix}" == ""
+  StrCmp $0 $MaintenanceVersion 0 invalid
+!else
   StrCmp $0 "${PANDIAN_VERSION}" 0 invalid
+!endif
   ReadRegStr $0 HKCU "${PANDIAN_REG}" "DisplayName"
   StrCmp $0 "${PANDIAN_NAME}" 0 invalid
   ReadRegStr $0 HKCU "${PANDIAN_REG}" "Publisher"
