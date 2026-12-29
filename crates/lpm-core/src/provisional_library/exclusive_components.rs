@@ -8,6 +8,7 @@ use std::collections::{BTreeMap,BTreeSet};
 
 mod shared_resources;
 mod project_deliveries;
+mod same_software_merge;
 const FORMAT:&str="ordinary_exclusive_component_v1";
 fn invalid()->crate::CoreError{err("ERR_VALIDATION","专属配套关系无效。请选择两个不同的已保存对象。")}
 fn conflict()->crate::CoreError{err("ERR_VALIDATION","已有归属或身份冲突。请先撤回旧关系；一个配套对象只能属于一个主资源，不能嵌套或形成循环。")}
@@ -135,7 +136,8 @@ pub(super) fn project(tx:&Transaction<'_>,items:&mut [Value],reports:&[Value])->
         }
     }
     shared_resources::project(tx,items,&w,&map)?;
-    project_deliveries::project(tx,items,&w,&map)
+    project_deliveries::project(tx,items,&w,&map)?;
+    same_software_merge::project(tx,items,&w,&map)
 }
 #[cfg(windows)]
 fn pin(v:&Witness)->R<pandian_m1_scopes::RootLease>{

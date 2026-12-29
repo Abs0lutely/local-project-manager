@@ -3,7 +3,7 @@ use super::*;
 use rusqlite::{backup::{Backup,StepResult},ErrorCode};
 use std::{io::Write,path::PathBuf,time::Instant};
 
-pub(super) const CURRENT:i64=21;
+pub(super) const CURRENT:i64=22;
 pub(super) const DDL2:&str=include_str!("../../../migrations/002.sql");
 pub(super) const DDL3:&str=include_str!("../../../migrations/003.sql");
 pub(super) const DDL4:&str=include_str!("../../../migrations/004.sql");
@@ -24,6 +24,7 @@ pub(super) const DDL18:&str=include_str!("../../../migrations/018.sql");
 pub(super) const DDL19:&str=include_str!("../../../migrations/019.sql");
 pub(super) const DDL20:&str=include_str!("../../../migrations/020.sql");
 pub(super) const DDL21:&str=include_str!("../../../migrations/021.sql");
+pub(super) const DDL22:&str=include_str!("../../../migrations/022.sql");
 
 fn db_error(e:rusqlite::Error)->CoreError{
     match e.sqlite_error_code(){
@@ -46,7 +47,7 @@ pub(super) fn validate_header(c:&Connection)->R<i64>{
     let mut q=c.prepare("SELECT version,name,applied_at FROM schema_migrations ORDER BY version").map_err(db_error)?;
     let rows=q.query_map([],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?)))
         .map_err(db_error)?.collect::<rusqlite::Result<Vec<_>>>().map_err(db_error)?;
-    let expected=vec![(1,"initial"),(2,"active_asset_search_index"),(3,"physical_resource_identity"),(4,"archive_package_health"),(5,"deployment_size_observations"),(6,"entry_runtime_intent"),(7,"user_output_backup_token"),(8,"asset_merge_token"),(9,"deployment_split_token"),(10,"provisional_shallow_library"),(11,"provisional_shallow_file_candidates"),(12,"provisional_category_decisions"),(13,"provisional_visibility_decisions"),(14,"provisional_manual_items"),(15,"provisional_undo_events"),(16,"provisional_manual_entrypoints"),(17,"provisional_active_launch_entries"),(18,"provisional_launch_cwd_events"),(19,"provisional_exclusive_component_events"),(20,"provisional_shared_resource_events"),(21,"provisional_project_delivery_events")].into_iter().take(v as usize).collect::<Vec<_>>();
+    let expected=vec![(1,"initial"),(2,"active_asset_search_index"),(3,"physical_resource_identity"),(4,"archive_package_health"),(5,"deployment_size_observations"),(6,"entry_runtime_intent"),(7,"user_output_backup_token"),(8,"asset_merge_token"),(9,"deployment_split_token"),(10,"provisional_shallow_library"),(11,"provisional_shallow_file_candidates"),(12,"provisional_category_decisions"),(13,"provisional_visibility_decisions"),(14,"provisional_manual_items"),(15,"provisional_undo_events"),(16,"provisional_manual_entrypoints"),(17,"provisional_active_launch_entries"),(18,"provisional_launch_cwd_events"),(19,"provisional_exclusive_component_events"),(20,"provisional_shared_resource_events"),(21,"provisional_project_delivery_events"),(22,"provisional_same_software_merge_events")].into_iter().take(v as usize).collect::<Vec<_>>();
     if rows.len()!=expected.len() || rows.iter().zip(expected).any(|(a,b)|a.0!=b.0||a.1!=b.1||a.2.trim().is_empty()){
         return Err(schema_error("迁移版本日志与库版本不一致；不会补写。"));
     }
@@ -116,6 +117,14 @@ pub(super) fn validate_header(c:&Connection)->R<i64>{
             let expected=comparison.iter().find(|r|r.1==name).ok_or_else(||schema_error("缺少人工忽略决定定义"))?;
             let found:Option<String>=c.query_row("SELECT sql FROM sqlite_schema WHERE name=?",[name],|r|r.get(0)).optional().map_err(db_error)?;
             if !known_ddl(found.as_deref(),&expected.3){return Err(schema_error("人工忽略决定结构缺失或不符；不会修补受损库。"))}
+        }
+    }
+    if v>=22 {
+        let comparison=expected_schema(22)?;
+        for name in ["provisional_same_software_merge_events","idx_provisional_same_software_pair"] {
+            let expected=comparison.iter().find(|row|row.1==name).ok_or_else(||schema_error("缺少人工软件版本合并定义"))?;
+            let found:Option<String>=c.query_row("SELECT sql FROM sqlite_schema WHERE name=?",[name],|row|row.get(0)).optional().map_err(db_error)?;
+            if !known_ddl(found.as_deref(),&expected.3){return Err(schema_error("人工软件版本合并结构不符，不修补数据库。"));}
         }
     }
     if v>=21 {
@@ -239,6 +248,7 @@ fn expected_schema_with_picker(v:i64,picker:bool)->R<Schema>{
     if v>=19{c.execute_batch(DDL19).map_err(db_error)?}
     if v>=20{c.execute_batch(DDL20).map_err(db_error)?}
     if v>=21{c.execute_batch(DDL21).map_err(db_error)?}
+    if v>=22{c.execute_batch(DDL22).map_err(db_error)?}
     if picker{pandian_m1_scopes::install_schema(&mut c).map_err(|_|schema_error("扫描范围辅助表定义无法核验"))?;}
     schema(&c)
 }
@@ -413,7 +423,8 @@ fn migrate_bound_impl(dir:&Path,bound:Option<&StartupMigrationPlan>,after_ddl:im
         if v<18{tx.execute_batch(DDL18).map_err(db_error)?;}
         if v<19{tx.execute_batch(DDL19).map_err(db_error)?;}
         if v<20{tx.execute_batch(DDL20).map_err(db_error)?;}
-        tx.execute_batch(DDL21).map_err(db_error)?;
+        if v<21{tx.execute_batch(DDL21).map_err(db_error)?;}
+        tx.execute_batch(DDL22).map_err(db_error)?;
         after_ddl(&tx)?;
         if tx.execute("UPDATE catalog_meta SET global_revision=global_revision+1,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=1 AND global_revision=?",[old_revision]).map_err(db_error)?!=1{
             return Err(schema_error("迁移修订号异常。"))
@@ -1028,5 +1039,67 @@ mod project_delivery_upgrade_tests{
         let backup=Connection::open_with_flags(backups[0].join(DB),OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
         assert_eq!(validate_header(&backup).unwrap(),20);assert_eq!(schema(&backup).unwrap(),old_schema);assert_eq!(every_table(&backup),before);
         eprintln!("actual v20 revision {old_rev}; DDL reached 21; controlled rollback all {} old tables with verified backup",before.len());
+    }
+}
+
+#[cfg(test)]
+mod same_software_upgrade_tests{
+    use super::*;
+    fn every_table(c:&Connection)->Vec<(String,Vec<Vec<rusqlite::types::Value>>)>{
+        let mut q=c.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").unwrap();
+        let names=q.query_map([],|r|r.get::<_,String>(0)).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap();
+        names.into_iter().map(|name|{
+            let mut q=c.prepare(&format!("SELECT * FROM \"{}\"",name.replace('"',"\"\""))).unwrap();
+            let n=q.column_count();let values=q.query_map([],|r|(0..n).map(|i|r.get(i)).collect::<rusqlite::Result<Vec<_>>>()).unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>().unwrap();(name,values)
+        }).collect()
+    }
+    #[test]
+    fn same_software_v21_startup_migration_cancel_rollback_and_verified_backup(){
+        let d=tempfile::tempdir().unwrap();
+        let c=Connection::open(d.path().join(DB)).unwrap();
+        for sql in [DDL,DDL2,DDL3,DDL4,DDL5,DDL6,DDL7,DDL8,DDL9,DDL10,DDL11,DDL12,DDL13,DDL14,DDL15,DDL16,DDL17,DDL18,DDL19,DDL20,DDL21]{c.execute_batch(sql).unwrap();}
+        c.execute("INSERT INTO user_overrides VALUES('keep','canonical_path','C:/Fixture','never_merge','{}','t')",[]).unwrap();
+        let old=every_table(&c);let before=schema(&c).unwrap();drop(c);
+        let plan=startup_migration_plan(d.path()).unwrap().unwrap();
+        assert_eq!((plan.from,plan.to,plan.revision),(21,22,1));
+        assert!(!d.path().join("backups").exists());
+        let failure=migrate_bound_impl(d.path(),Some(&plan),|tx|{
+            assert_eq!(validate_header(tx).unwrap(),22);
+            assert_eq!(tx.query_row("SELECT count(*) FROM provisional_same_software_merge_events",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+            Err(err("ERR_DB_INCOMPATIBLE","controlled same software v22 rollback"))
+        }).unwrap_err();
+        assert!(failure.message.contains("controlled same software v22 rollback"));
+        let live=raw_connection(d.path(),false).unwrap();assert_eq!(schema(&live).unwrap(),before);assert_eq!(every_table(&live),old);drop(live);
+        let result=apply_startup_migration(d.path(),&plan).unwrap();assert_eq!(result["schema_version"],22);assert_eq!(result["global_revision"],2);
+        for entry in std::fs::read_dir(d.path().join("backups")).unwrap(){
+            let path=entry.unwrap().path();assert!(path.join("verified-backup.json").is_file());
+            let backup=Connection::open_with_flags(path.join(DB),OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+            assert_eq!(validate_header(&backup).unwrap(),21);assert_eq!(schema(&backup).unwrap(),before);assert_eq!(every_table(&backup),old);
+        }
+        let live=raw_connection(d.path(),false).unwrap();assert_eq!(validate_header(&live).unwrap(),22);
+        assert_eq!(live.query_row("SELECT count(*) FROM user_overrides",[],|r|r.get::<_,i64>(0)).unwrap(),1);
+    }
+    #[test]
+    #[ignore="requires independently copied real schema21 catalog, not the original"]
+    fn same_software_v21_real_copy_rollback_preserves_all_old_tables(){
+        let dir=PathBuf::from(std::env::var_os("PANDIAN_SCHEMA21_ROLLBACK_COPY").expect("caller-created independent copy"));
+        let src=raw_connection(&dir,false).unwrap();assert_eq!(validate_header(&src).unwrap(),21);verify_integrity(&src).unwrap();
+        let before=every_table(&src);assert_eq!(before.len(),66);let old_schema=schema(&src).unwrap();let old_rev=revision(&src).unwrap();drop(src);
+        let failure=migrate_impl(&dir,|tx|{
+            assert_eq!(validate_header(tx).unwrap(),22);
+            let now=every_table(tx);
+            assert!(now.iter().any(|(name,rows)|name=="provisional_same_software_merge_events"&&rows.is_empty()));
+            for (name,old_rows) in &before{if name!="schema_migrations"{assert!(now.contains(&(name.clone(),old_rows.clone())),"old table changed: {name}")}}
+            Err(err("ERR_DB_INCOMPATIBLE","controlled real schema22 post-DDL rollback"))
+        }).unwrap_err();
+        assert!(failure.message.contains("controlled real schema22 post-DDL rollback"));
+        let live=raw_connection(&dir,false).unwrap();assert_eq!(validate_header(&live).unwrap(),21);
+        assert_eq!(revision(&live).unwrap(),old_rev);assert_eq!(schema(&live).unwrap(),old_schema);assert_eq!(every_table(&live),before);verify_integrity(&live).unwrap();
+        let backups:Vec<_>=std::fs::read_dir(dir.join("backups")).unwrap().map(|e|e.unwrap().path()).collect();assert_eq!(backups.len(),1);
+        assert!(backups[0].join("verified-backup.json").is_file());
+        let backup=Connection::open_with_flags(backups[0].join(DB),OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        assert_eq!(validate_header(&backup).unwrap(),21);assert_eq!(schema(&backup).unwrap(),old_schema);assert_eq!(every_table(&backup),before);
+        eprintln!("actual v21 revision {old_rev}; DDL reached 22; controlled rollback all {} old tables with verified backup",before.len());
     }
 }
