@@ -139,9 +139,22 @@ pub(crate) fn project(root:&Path,snapshot:&Value,recognition:&mut Value,vol:&str
    // declaration can label its own exact candidate entry, still locked.
    // Never override a Windows conflict or an imported rule's own extraction.
    if c["reason"]=="rule_evidence"&&c["tier"]=="auto_recommended"{
+      // Builtin portability has exactly one explicitly named daily entry.
+      // Other direct executable/script names are still useful candidates,
+      // but naming them "primary" based on extension alone invents a role.
+      // Withhold that guess; never infer a wrapper/component or disturb
+      // independently witnessed native roles, custom or manual entries.
+      let builtin_portable=r["fact"]=="portable_official"&&c["kind"]=="app"&&c["delivery_form"]=="portable"&&
+         c["evidence"].as_array().and_then(|a|a.first()).is_some_and(|e|
+           e["source"]=="builtin"&&e["rule"]=="portable.declared")&&
+         r["members"].as_array().is_some_and(|a|a.len()==1&&a[0]["role"]=="entry");
       if let Some(entries)=c["entries"].as_array_mut(){for e in entries{
-        if e["role"]=="unknown"&&r["members"].as_array().is_some_and(|a|a.iter().any(|m|m["role"]=="entry"&&m["path"]==e["path"])){
+        let named=r["members"].as_array().is_some_and(|a|a.iter().any(|m|m["role"]=="entry"&&m["path"]==e["path"]));
+        if named&&(e["role"]=="unknown"||(builtin_portable&&e["role"]=="primary")){
           e["role"]=json!("primary");e["requires_review"]=json!(true);
+        }else if builtin_portable&&!named&&e["role"]=="primary"&&e["source_basis"].is_null()&&
+                 e["identity"].is_null()&&e["created_by"].is_null() {
+          e["role"]=json!("unknown");e["requires_review"]=json!(true);
         }
       }}
    }
@@ -240,3 +253,6 @@ mod tests{
   eprintln!("retained synthetic metadata at {}",base.display());
  }
 }
+
+#[cfg(all(test,target_os="linux"))]
+mod entry_roles_regression;
