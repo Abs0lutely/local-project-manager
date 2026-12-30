@@ -54,6 +54,32 @@ pub fn mentions_source(text:&str)->bool{
  let lower=text.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
  ["official portable edition","self-deployed from source","standalone command-line distribution","官方便携版","自行从源码部署","本地源码部署","独立命令行发行"].iter().any(|q|lower.contains(q))
 }
+// A product-named local claim is narrower than the original publisher clause:
+// require the declared product and the directly named executable stem to match.
+// A warning against downloading repacks is not an affirmative source claim.
+fn named_portable_statement(clause: &str) -> Option<String> {
+    let (label, instruction) = clause.split_once(['，', ','])?;
+    // Treat the edition as its own label. Without a word boundary, a suffix
+    // such as 非官方便携版 ("unofficial portable edition") must not be parsed
+    // as product "… 非" + a positive claim, even if a file has that name.
+    let product_field = label.trim().strip_suffix("官方便携版")?;
+    if !product_field.ends_with(char::is_whitespace) { return None; }
+    let product = product_field.trim();
+    if matches!(product.split_whitespace().last(), Some("非" | "不" | "假" | "伪")) { return None; }
+    let instruction = instruction.trim();
+    let action = instruction.strip_prefix("解压后").or_else(|| instruction.strip_prefix("解压并"))?.trim();
+    let action = action.strip_prefix("直接").unwrap_or(action).trim();
+    let file = action.strip_prefix("运行").or_else(|| action.strip_prefix("启动"))?.trim();
+    let (stem, extension) = file.rsplit_once('.')?;
+    (polite_name(product) && launcher(file) && extension.eq_ignore_ascii_case("exe")
+        && product == stem).then(|| file.to_owned())
+}
+fn repack_download_warning(clause: &str) -> bool {
+    let Some(prohibition) = clause.strip_prefix("请勿").or_else(|| clause.strip_prefix("勿")) else { return false };
+    let prohibition = prohibition.trim();
+    prohibition.strip_prefix("下载").or_else(|| prohibition.strip_prefix("使用"))
+        .is_some_and(|object| object.trim() == "第三方整合包")
+}
 pub fn parse(text:&str)->Claim{
  if text.len()>8192{return Claim::Ambiguous}
  let folded=text.split_whitespace().collect::<Vec<_>>().join(" ");let lower=folded.to_lowercase();
@@ -65,6 +91,16 @@ pub fn parse(text:&str)->Claim{
      return Claim::Ambiguous
  }
  let normalized=folded.replace(". ","\n").replace(['。','！','!',';','；'],"\n");
+ // Only accept this two-part Chinese form as a complete document, optionally
+ // followed by an explicitly scoped download warning. Do not discard arbitrary
+ // prose, negation or a competing declaration to salvage a positive.
+ let mut clauses=normalized.lines().map(|v|v.trim().trim_end_matches('.').trim()).filter(|v|!v.is_empty());
+ if let Some(file)=clauses.next().and_then(named_portable_statement){
+    let ancillary=clauses.next();
+    return if ancillary.is_none_or(repack_download_warning)&&clauses.next().is_none(){
+        Claim::Positive(Positive{source:Source::Portable,entry:Some(file),named_product:None})
+    }else{Claim::Ambiguous};
+ }
  let mut source=None;let mut named=None;let mut named_product=None;let mut local_manifest=false;
  for raw in normalized.lines(){
    let clause=raw.trim().trim_end_matches('.').trim();if clause.is_empty(){continue}
