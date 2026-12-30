@@ -958,6 +958,7 @@ pub mod shallow_safetensors_format;
 pub mod shallow_obsidian;
 pub mod shallow_ai_bundle;
 pub mod shallow_independent_entry;
+pub mod shallow_portable_statement;
 pub mod conda_base;
 pub mod cargo_project_structure;
 pub mod node_project_structure;

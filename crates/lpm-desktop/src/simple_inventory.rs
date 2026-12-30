@@ -888,6 +888,9 @@ impl SimpleInventory {
                     +items.iter().filter(|row|row["proof"]["status"]=="pending").count() as u64);
             }
             if independent>0{summary["automatic_independent_software"]=json!(independent);}
+            if let Some(rows)=value["report"]["automatic_portable_classification"]["groups"].as_array(){
+                let n=rows.len();if n>0{summary["automatic_portable_groups"]=json!(n);}
+            }
             result["result"] = summary;
         }
         result

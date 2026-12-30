@@ -201,6 +201,7 @@ fn persist_stoppable(data:&Path,observed:&TrustedShallowReport,guard:Option<&std
         if !by_path.is_empty(){return Err(invalid_report());}
     }
     rust_project_roles::bind(&mut groups,report,identity,&report_digest)?;
+    portable_roles::bind(&mut groups,report,identity,&report_digest)?;
     node_project_roles::bind(&mut groups,report,identity,&report_digest)?;
     let mut installed_instance = None;
     if let Some(classification) = report.get("automatic_installed_classification") {
@@ -325,6 +326,16 @@ fn persist_stoppable(data:&Path,observed:&TrustedShallowReport,guard:Option<&std
                 let text:String=tx.query_row("SELECT group_evidence_json FROM provisional_shallow_candidates WHERE provisional_id=?1",params![provisional_id],|r|r.get(0))?;
                 if let Some(prior)=decode(&text)?.get("automatic_node_classification"){g.evidence["automatic_node_classification"]=prior.clone();}
             }
+            if g.family=="software_names"&&g.evidence.get("automatic_portable_classification").is_none()&&g.evidence["portable_observation"]!="not_confirmed"{
+                let text:String=tx.query_row("SELECT group_evidence_json FROM provisional_shallow_candidates WHERE provisional_id=?1",params![provisional_id],|r|r.get(0))?;
+                let old=decode(&text)?;
+                let current=&report["manual_category_directory_identities"]["directories"][&g.relative_root];
+                if let Some(prior)=old.get("automatic_portable_classification"){
+                    if current.is_null()||current==&prior["proof"]["directory_identity"]{g.evidence["automatic_portable_classification"]=prior.clone();}
+                }else if let Some(prior)=old.get("portable_last_not_confirmed"){
+                    if current.is_null()||current==&prior["directory_identity"]{g.evidence["portable_last_not_confirmed"]=prior.clone();}
+                }
+            }
             let n = tx.execute(
                 "UPDATE provisional_shallow_candidates SET group_evidence_json=?1,last_report_digest=?2,last_seen=?3,last_seen_revision=?4
                  WHERE root_volume_id=?5 AND root_file_id=?6 AND source_family=?7 AND relative_group_path=?8 AND provisional_id=?9",
@@ -390,6 +401,7 @@ mod archive_files;
 mod resource_collections;
 mod bundle_collections;
 mod rust_project_roles;
+pub(crate) mod portable_roles;
 mod node_project_roles;
 mod open_location;
 mod manual_category;
@@ -446,6 +458,7 @@ fn list_snapshot(tx: &rusqlite::Transaction<'_>, normal_roles: bool) -> R<Value>
     let mut resource_basis = resource_collections::Basis::new();
     let mut bundle_basis = resource_collections::Basis::new();
     let mut rust_basis = rust_project_roles::Basis::new();
+    let mut portable_basis=portable_roles::Basis::new();
     let mut node_basis = node_project_roles::Basis::new();
     let reports = {
         let mut q = tx.prepare(
@@ -467,6 +480,7 @@ fn list_snapshot(tx: &rusqlite::Transaction<'_>, normal_roles: bool) -> R<Value>
                 resource_collections::collect_basis(&mut resource_basis,&key,&evidence,&original,&identity)?;
                 bundle_collections::collect_basis(&mut bundle_basis,&key,&evidence,&original,&identity)?;
                 rust_project_roles::collect(&mut rust_basis,&key,&evidence,&original,&identity)?;
+                portable_roles::collect(&mut portable_basis,&key,&evidence,&original,&identity)?;
                 node_project_roles::collect(&mut node_basis,&key,&evidence,&original,&identity)?;
             }
             out.push(json!({
@@ -493,6 +507,7 @@ fn list_snapshot(tx: &rusqlite::Transaction<'_>, normal_roles: bool) -> R<Value>
     if normal_roles {
         component_roles::project(&mut items, &roles);
         rust_project_roles::project(&mut items,&rust_basis);
+        portable_roles::project(&mut items,&portable_basis);
         node_project_roles::project(&mut items,&node_basis);
         items.extend(archive_files::list(tx,&file_basis)?);
         exclusive_components::independent_pin::reify_nested(tx,&mut items,&reports,&pins,&nested_pin_reports)?;

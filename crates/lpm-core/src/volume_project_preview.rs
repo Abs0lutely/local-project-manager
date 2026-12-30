@@ -306,6 +306,7 @@ fn scan_observation(root:&Directory,installations:Option<&lpm_os_win::Installati
     check_scan(stop)?;
     report.attach_installed_classification(installed);
     report.classify_node_stoppable(path,&instance,stop)?;
+    report.classify_portable_stoppable(path,&instance,stop)?;
     check_scan(stop)?;
     Ok(report)
 }

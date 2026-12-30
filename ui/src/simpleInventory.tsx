@@ -15,10 +15,10 @@ const identity=(x:unknown,y:unknown)=>obj(x)&&obj(y)&&typeof x.file_id==="string
 const exact=(v:Record<string,unknown>,fields:string[])=>Object.keys(v).length===fields.length&&fields.every(k=>Object.hasOwn(v,k));
 const malformed=()=>new Error("无法核对本机核心返回结果。");
 const message=(e:unknown)=>e instanceof RpcError?e.message:e instanceof Error?e.message:"本机操作未完成，请重试。";
-type Row={path:string; state:string; saved:boolean; added:number; revisited:number; automatic:number; installed:number; independent:number; conda:number; archive:number; archiveUnverified:number; model:number; modelUnverified:number; resource:number; resourceUnverified:number; bundle:number; bundleUnverified:number; registryPartial:boolean; positionLimited:boolean; gaps:number|null;canceled?:boolean;dispatched?:boolean};
+type Row={path:string; state:string; saved:boolean; added:number; revisited:number; automatic:number; installed:number; independent:number; portable:number; conda:number; archive:number; archiveUnverified:number; model:number; modelUnverified:number; resource:number; resourceUnverified:number; bundle:number; bundleUnverified:number; registryPartial:boolean; positionLimited:boolean; gaps:number|null;canceled?:boolean;dispatched?:boolean};
 function confirmed(value:Json,target:Target):Row{
  if(!obj(value)||!count(value.gaps)||!obj(value.saved))throw malformed();
- const fields=["saved","gaps",...["gap_reasons","automatic_project_groups","automatic_installed_groups","automatic_independent_software","automatic_conda_tools","installation_coverage","automatic_archive_files","archive_unverified","automatic_model_files","model_unverified","automatic_resource_collections","resource_unverified","automatic_bundle_collections","bundle_unverified"].filter(key=>Object.hasOwn(value,key))];
+ const fields=["saved","gaps",...["gap_reasons","automatic_project_groups","automatic_installed_groups","automatic_independent_software","automatic_portable_groups","automatic_conda_tools","installation_coverage","automatic_archive_files","archive_unverified","automatic_model_files","model_unverified","automatic_resource_collections","resource_unverified","automatic_bundle_collections","bundle_unverified"].filter(key=>Object.hasOwn(value,key))];
  if(!exact(value,fields))throw malformed();
  const model=Object.hasOwn(value,"automatic_model_files")?value.automatic_model_files:0;
  const modelUnverified=Object.hasOwn(value,"model_unverified")?value.model_unverified:0;
@@ -33,14 +33,15 @@ function confirmed(value:Json,target:Target):Row{
  const installed=Object.hasOwn(value,"automatic_installed_groups")?value.automatic_installed_groups:0;
  const conda=Object.hasOwn(value,"automatic_conda_tools")?value.automatic_conda_tools:0;
  const independent=Object.hasOwn(value,"automatic_independent_software")?value.automatic_independent_software:0;
+ const portable=Object.hasOwn(value,"automatic_portable_groups")?value.automatic_portable_groups:0;
  const archive=Object.hasOwn(value,"automatic_archive_files")?value.automatic_archive_files:0;
  const archiveUnverified=Object.hasOwn(value,"archive_unverified")?value.archive_unverified:0;
  if(!exact(s,["report_digest","root_identity","root_path","scope_complete","candidates_observed","inserted","revisited","category","global_revision","formal_assets_registered"])
    ||!digest(s.report_digest)||!obj(s.root_identity)||s.root_identity.volume_id!==target.volume_id||!identity(s.root_identity,s.root_identity)
    ||s.root_path!==target.path||(target.file_id!==undefined&&s.root_identity.file_id!==target.file_id)||s.scope_complete!==(value.gaps===0)||s.category!=="unclassified"||s.formal_assets_registered!==0
    ||!count(s.global_revision)||s.global_revision===0||!count(s.inserted)||!count(s.revisited)||!count(s.candidates_observed)
-   ||s.inserted+s.revisited!==s.candidates_observed||!count(automatic)||!count(installed)||!count(independent)||independent>installed||!count(conda)||!count(archive)||!count(archiveUnverified)||!count(model)||!count(modelUnverified)||!count(resource)||!count(resourceUnverified)||!count(bundle)||!count(bundleUnverified)||automatic+installed+conda+archive+model+resource+bundle>s.candidates_observed)throw malformed();
- return {path:target.path,state:gapDescription(value.gaps,value.gap_reasons),saved:true,added:s.inserted,revisited:s.revisited,automatic,installed,independent,conda,archive,archiveUnverified,model,modelUnverified,resource,resourceUnverified,bundle,bundleUnverified,registryPartial:coverage.registry_partial,positionLimited:coverage.position_limited,gaps:value.gaps};
+   ||s.inserted+s.revisited!==s.candidates_observed||!count(automatic)||!count(installed)||!count(independent)||independent>installed||!count(portable)||!count(conda)||!count(archive)||!count(archiveUnverified)||!count(model)||!count(modelUnverified)||!count(resource)||!count(resourceUnverified)||!count(bundle)||!count(bundleUnverified)||automatic+installed+portable+conda+archive+model+resource+bundle>s.candidates_observed)throw malformed();
+ return {path:target.path,state:gapDescription(value.gaps,value.gap_reasons),saved:true,added:s.inserted,revisited:s.revisited,automatic,installed,independent,portable,conda,archive,archiveUnverified,model,modelUnverified,resource,resourceUnverified,bundle,bundleUnverified,registryPartial:coverage.registry_partial,positionLimited:coverage.position_limited,gaps:value.gaps};
 }
 export function SimpleHome({ready,canStart,status,checking,prepare,recheck,onBusy,onComplete,openLibrary}:{
  ready:boolean;canStart:boolean;status:string;checking:boolean;prepare:()=>Promise<void>;recheck:()=>void;onBusy:(v:boolean)=>void;onComplete:(summary:string,automatic:number,installed:number,preferred?:Category)=>void;openLibrary:()=>void
@@ -163,7 +164,7 @@ export function SimpleHome({ready,canStart,status,checking,prepare,recheck,onBus
      const kind=!target.volume_id?"identity_unknown":e instanceof RpcError?e.kind:"";
      const canceled=dispatched&&kind==="ERR_SCAN_CANCELED";
      if(dispatched&&!canceled)closeSafe=false;
-     row={path:target.path,state:canceled?(directory?"已取消所选目录，未提交新观察":"本盘已取消，未提交本盘新观察"):!dispatched?"卷身份无法核对，未开始读取":unconfirmedDescription(kind)+"，未收到保存成功确认，请稍后重试。",saved:false,canceled,dispatched,added:0,revisited:0,automatic:0,installed:0,independent:0,conda:0,archive:0,archiveUnverified:0,model:0,modelUnverified:0,resource:0,resourceUnverified:0,bundle:0,bundleUnverified:0,registryPartial:false,positionLimited:false,gaps:null};
+     row={path:target.path,state:canceled?(directory?"已取消所选目录，未提交新观察":"本盘已取消，未提交本盘新观察"):!dispatched?"卷身份无法核对，未开始读取":unconfirmedDescription(kind)+"，未收到保存成功确认，请稍后重试。",saved:false,canceled,dispatched,added:0,revisited:0,automatic:0,installed:0,independent:0,portable:0,conda:0,archive:0,archiveUnverified:0,model:0,modelUnverified:0,resource:0,resourceUnverified:0,bundle:0,bundleUnverified:0,registryPartial:false,positionLimited:false,gaps:null};
      // The core can report cancellation independently; don't dispatch a later
      // disk once cancellation is confirmed by the worker.
      if(canceled){stopWanted.current=true;setStopping(true);}
@@ -176,15 +177,15 @@ export function SimpleHome({ready,canStart,status,checking,prepare,recheck,onBus
    const saved=done.filter(r=>r.saved).length;
    const registryPartial=done.some(r=>r.saved&&r.registryPartial),positionLimited=done.some(r=>r.saved&&r.positionLimited);
    const coverageNote=saved?((registryPartial?" 部分安装登记无法读取；已核实的条目仍已保存。":"")+(positionLimited?" 部分安装位置未能核对。":"")+" 安装登记只匹配本次范围；没有匹配不代表未安装。"):"";
-   const total=(key:"automatic"|"installed"|"independent"|"conda"|"archive"|"archiveUnverified"|"model"|"modelUnverified"|"resource"|"resourceUnverified"|"bundle"|"bundleUnverified")=>done.reduce((sum,row)=>sum+(row.saved?row[key]:0),0);
-   const classTotals=saved?` 本次确认保存结果的自动分类：开发项目 ${total("automatic")} 组、安装登记匹配 ${total("installed")} 组（其中已核独立软件 ${total("independent")} 组，另有配套组件）${total("conda")?"、独立 Conda 工具 "+total("conda")+" 组":""}、已核安装包及归档 ${total("archive")} 个（${total("archiveUnverified")} 个待核或身份未确认）、AI 模型文件 ${total("model")} 个（${total("modelUnverified")} 个待核或身份未确认）、Obsidian 资料集合 ${total("resource")} 组（${total("resourceUnverified")} 组待核或身份未确认）、AI 整合包 ${total("bundle")} 组（${total("bundleUnverified")} 组待核或身份未确认）。有可靠身份的待核文件可在未分类查看。`:"";
+   const total=(key:"automatic"|"installed"|"independent"|"portable"|"conda"|"archive"|"archiveUnverified"|"model"|"modelUnverified"|"resource"|"resourceUnverified"|"bundle"|"bundleUnverified")=>done.reduce((sum,row)=>sum+(row.saved?row[key]:0),0);
+   const classTotals=saved?` 本次确认保存结果的自动分类：开发项目 ${total("automatic")} 组、安装登记匹配 ${total("installed")} 组（其中已核独立软件 ${total("independent")} 组，另有配套组件）${total("portable")?"、便携软件（本地声明） "+total("portable")+" 组":""}${total("conda")?"、独立 Conda 工具 "+total("conda")+" 组":""}、已核安装包及归档 ${total("archive")} 个（${total("archiveUnverified")} 个待核或身份未确认）、AI 模型文件 ${total("model")} 个（${total("modelUnverified")} 个待核或身份未确认）、Obsidian 资料集合 ${total("resource")} 组（${total("resourceUnverified")} 组待核或身份未确认）、AI 整合包 ${total("bundle")} 组（${total("bundleUnverified")} 组待核或身份未确认）。有可靠身份的待核文件可在未分类查看。`:"";
    const outcome=selection?directoryOutcome(selection.target.path,done[0],inserted,revisited,stopWanted.current,stopConfirmed):
       scanOutcome(plan,done,inserted,revisited,stopWanted.current,stopConfirmed);
    const summary=outcome+classTotals+coverageNote;
    setProgress(summary);
    if(saved){
-    const preferred:Category|undefined=selection&&automatic===0&&installed===0?
-      (total("model")?"model":total("conda")?"independent":total("bundle")?"bundle":total("resource")?"resource":total("archive")?"archive":"unclassified"):undefined;
+    const preferred:Category|undefined=automatic===0&&installed===0&&total("portable")>0?"independent":selection&&automatic===0&&installed===0?
+      (total("model")?"model":(total("conda")||total("portable"))?"independent":total("bundle")?"bundle":total("resource")?"resource":total("archive")?"archive":"unclassified"):undefined;
     completed={summary,automatic,installed,preferred};
    }
   }catch(e){closeSafe=false;setProgress(message(e));}
@@ -225,7 +226,7 @@ export function SimpleHome({ready,canStart,status,checking,prepare,recheck,onBus
   {progress&&<p role="status" aria-live="polite">{progress}</p>}
   {(!!skipped.length||!!results.length)&&<details><summary>{results.some(r=>r.path.length>3)?"查看所选目录结果":"查看各盘结果"}</summary>
   {!!skipped.length&&<ul className="simple-results" aria-label="本次未参加的盘符">{skipped.map(r=><li key={r.path}><strong>{r.path}</strong>　未参加：{r.reason}</li>)}</ul>}
-  {!!results.length&&<ul className="simple-results">{results.map(r=><li key={r.path}><strong>{r.path}</strong>　{r.state}{r.saved?` · 已保存，新增 ${r.added} 组，更新 ${r.revisited} 组，自动开发项目 ${r.automatic} 组，安装登记匹配 ${r.installed} 组（含配套组件；其中已核独立软件 ${r.independent} 组）${r.conda?"，独立 Conda 工具 "+r.conda+" 组":""}，归档 ${r.archive} 个（待核或身份未确认 ${r.archiveUnverified} 个），AI 模型 ${r.model} 个（待核或身份未确认 ${r.modelUnverified} 个），资料集合 ${r.resource} 组（待核或身份未确认 ${r.resourceUnverified} 组），整合包 ${r.bundle} 组（待核或身份未确认 ${r.bundleUnverified} 组）`:""}</li>)}</ul>}
+  {!!results.length&&<ul className="simple-results">{results.map(r=><li key={r.path}><strong>{r.path}</strong>　{r.state}{r.saved?` · 已保存，新增 ${r.added} 组，更新 ${r.revisited} 组，自动开发项目 ${r.automatic} 组，安装登记匹配 ${r.installed} 组（含配套组件；其中已核独立软件 ${r.independent} 组）${r.portable?"，便携软件（本地声明） "+r.portable+" 组":""}${r.conda?"，独立 Conda 工具 "+r.conda+" 组":""}，归档 ${r.archive} 个（待核或身份未确认 ${r.archiveUnverified} 个），AI 模型 ${r.model} 个（待核或身份未确认 ${r.modelUnverified} 个），资料集合 ${r.resource} 组（待核或身份未确认 ${r.resourceUnverified} 组），整合包 ${r.bundle} 组（待核或身份未确认 ${r.bundleUnverified} 组）`:""}</li>)}</ul>}
   </details>}
  </section>{closeDialog&&createPortal(<div className="ordinary-close-backdrop">
   <div className="ordinary-close-dialog card" ref={closeDialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="ordinary-close-title"
@@ -385,7 +386,7 @@ function modelLinks(raw:unknown,side:"consumer"|"resource",id:string):ModelLink[
  });
 }
 type ReferenceInfo={model:boolean;consumer:boolean;consumers:ModelLink[];models:ModelLink[]};
-type DisplayRow={id:string;independentPinEligible?:boolean;independentPins?:IndependentPin[];independentPinHistory?:IndependentPinPast[];refs?:ReferenceInfo;softwareMergeEligible?:boolean;softwareMergeVersion?:string|null;softwareMerges?:SoftwareMerge[];projectDeliveryEligible?:boolean;projectDeliveries?:ProjectDelivery[];exclusiveChildEligible?:boolean;exclusiveOwnerEligible?:boolean;exclusiveComponent?:ComponentEdge;exclusiveComponents?:ComponentEdge[];condaTool?:boolean;launchChoices?:LaunchChoice[];manualLaunchAvailable?:boolean;manualLaunchEntry?:{path:string;cwd:string};observation?:Observation;manualRecordedAt?:string;manualAdded?:boolean;manualFile?:boolean;automaticMatches?:DisplayRow[];manualIgnored?:boolean;automaticEffective?:ManualCategory;additionalCollection?:{category:ManualCategory;path:string;report:string;observation?:Observation};manualCategory?:ManualCategory;categoryEditable?:boolean;name:string;path:string;drive:string|null;family:string;members:number;category:Category;historical:boolean;projectLanguage?:string;projectEntry?:string;projectBasis?:string;installedBasis?:string;mainEntry?:string;componentReason?:string;componentSource?:string;archiveBasis?:string;aliasPaths?:string[];modelFormat?:string;modelQuantization?:string;crossScopeConflict?:boolean;crossScopeObservations?:{path:string;root:string;aliases:string[];report:string}[];modelVersions?:DisplayRow[];modelGroup?:{architecture:string;sizeLabel:string;baseRepo:string;shape:string;tensorCount:number};detailEvidence?:DetailEvidence};
+type DisplayRow={id:string;independentPinEligible?:boolean;independentPins?:IndependentPin[];independentPinHistory?:IndependentPinPast[];refs?:ReferenceInfo;softwareMergeEligible?:boolean;softwareMergeVersion?:string|null;softwareMerges?:SoftwareMerge[];projectDeliveryEligible?:boolean;projectDeliveries?:ProjectDelivery[];exclusiveChildEligible?:boolean;exclusiveOwnerEligible?:boolean;exclusiveComponent?:ComponentEdge;exclusiveComponents?:ComponentEdge[];condaTool?:boolean;portableStatement?:boolean;launchChoices?:LaunchChoice[];manualLaunchAvailable?:boolean;manualLaunchEntry?:{path:string;cwd:string};observation?:Observation;manualRecordedAt?:string;manualAdded?:boolean;manualFile?:boolean;automaticMatches?:DisplayRow[];manualIgnored?:boolean;automaticEffective?:ManualCategory;additionalCollection?:{category:ManualCategory;path:string;report:string;observation?:Observation};manualCategory?:ManualCategory;categoryEditable?:boolean;name:string;path:string;drive:string|null;family:string;members:number;category:Category;historical:boolean;projectLanguage?:string;projectEntry?:string;projectBasis?:string;installedBasis?:string;mainEntry?:string;componentReason?:string;componentSource?:string;archiveBasis?:string;aliasPaths?:string[];modelFormat?:string;modelQuantization?:string;crossScopeConflict?:boolean;crossScopeObservations?:{path:string;root:string;aliases:string[];report:string}[];modelVersions?:DisplayRow[];modelGroup?:{architecture:string;sizeLabel:string;baseRepo:string;shape:string;tensorCount:number};detailEvidence?:DetailEvidence};
 function sameVolumeIdentity(v:unknown,root:Record<string,unknown>):boolean{
  return obj(v)&&v.volume_id===root.volume_id&&typeof v.file_id==="string"&&!!v.file_id;
 }
@@ -505,6 +506,31 @@ function verifiedInstallation(i:Record<string,unknown>,reports:Map<string,Record
     ...(independent?{mainEntry:entry.basename as string}:{}),
     ...(component?{componentReason:role.reason as string,componentSource:role.source_url as string}:{}),
     installedBasis:`${p.display_name} · ${p.publisher} · ${p.version}`};
+}
+// A local statement is not installation registration or a launch authorization.
+function verifiedPortable(row:Record<string,unknown>,reports:Map<string,Record<string,unknown>>){
+ const alias=row.portable_scope_source;
+ if(alias!==undefined&&(!obj(alias)||!Array.isArray(row.other_scope_observations)||!row.other_scope_observations.some(o=>obj(o)&&o.candidate_id===alias.provisional_id&&o.report_digest===alias.last_report_digest)))return;
+ const i=obj(alias)?alias:row;
+ if(i.source_family!=="software_names"||!obj(i.group_evidence)||!obj(i.automatic_portable_role))return;
+ const a=i.group_evidence.automatic_portable_classification,role=i.automatic_portable_role;
+ if(!obj(a)||!obj(a.proof)||a.policy!=="ordinary_portable_local_statement_v1"||role.policy!==a.policy||
+    typeof role.historical!=="boolean"||role.historical!==(a.basis_report_digest!==i.last_report_digest)||role.basis_report_digest!==a.basis_report_digest||
+    a.relative_root!==i.relative_group_path||a.kind!=="app"||a.delivery_form!=="portable"||a.primary_purpose!=="application"||
+    a.source_declaration_state!=="local_statement"||role.category!=="independent"||role.delivery_form!=="portable"||
+    role.source_declaration_state!=="local_statement"||role.publisher_authenticated!==false||role.execution_verified!==false||
+    typeof a.basis_report_digest!=="string")return;
+ const p=a.proof,e=p.entry,r=reports.get(a.basis_report_digest);
+ if(!r||!identity(r.root_identity,i.root_identity)||p.fact!=="portable_official"||p.publisher_authenticated!==false||
+    p.execution_verified!==false||!sameVolumeIdentity(p.directory_identity,i.root_identity as Record<string,unknown>)||
+    !obj(e)||!obj(e.stamp)||!sameVolumeIdentity(e.stamp.identity,i.root_identity as Record<string,unknown>)||
+    !obj(e.pe)||e.pe.bytes_checked!==158||!(e.pe.subsystem===2||e.pe.subsystem===3)||
+    typeof e.basename!=="string"||e.basename!==role.entry_basename||!relative(e.basename)||e.basename.includes("/")||
+    typeof p.document!=="string"||!relative(p.document)||p.document.includes("/")||role.document!==p.document||
+    !Array.isArray(p.documents)||!p.documents.some(d=>obj(d)&&d.name===p.document&&digest(d.sha256)))return;
+ const historical=role.historical||row.portable_scope_historical===true;
+ return {category:"independent" as const,historical,portableStatement:true,
+         archiveBasis:(historical?"上次来源声明（本轮未重新核实） · ":"")+"本地说明 "+p.document+" 声明为官方便携版；对应入口 "+e.basename+"（文件头已核对，未验证发布方或运行）"};
 }
 function relative(v:unknown):v is string{return typeof v==="string"&&(v==="."||v.length>0&&!v.includes("\\")&&!v.includes(":")&&v.split("/").every(p=>p!==""&&p!=="."&&p!==".."));}
 type LibraryListing={rows:DisplayRow[];drives:string[];revision:number};
@@ -692,7 +718,7 @@ function displayRows(value:Json):LibraryListing{
       detailEvidence:{kind:"project" as const,sources},
       projectLanguage:langs.join(" / "),projectEntry:[rustOk?rust.projectEntry:"",nodeOk?node.projectEntry:""].filter(Boolean).join(" "),
       projectBasis:evidence.join("；另有 ")}:node.projectBasis?node:rust;
-  rows.push({id:i.provisional_id,name:python.source?.packageName??(rel==="."?root:rel.split("/").at(-1)!),path,drive:r.drive,family:i.source_family==="project_names"?"项目名称线索":"运行软件名称线索",members:i.group_evidence.observed_members.length,...(verifiedInstallation(i,reports)??projectProof)});
+  rows.push({id:i.provisional_id,name:python.source?.packageName??(rel==="."?root:rel.split("/").at(-1)!),path,drive:r.drive,family:i.source_family==="project_names"?"项目名称线索":"运行软件名称线索",members:i.group_evidence.observed_members.length,...(verifiedInstallation(i,reports)??verifiedPortable(i,reports)??(i.portable_scope_not_confirmed===true?{...projectProof,archiveBasis:i.portable_scope_historical===true?"另一范围上次有效复查未确认便携来源，之后未重核。":"另一范围最新复查未确认便携来源。"}:i.group_evidence.portable_observation==="unavailable"?{...projectProof,archiveBasis:"本轮本地来源或入口未完整核对，暂不确认便携类别。"}:projectProof))});
  }
  const physical=rows.map(row=>{
     const observation=observations.get(row.id);
@@ -1471,7 +1497,7 @@ export function UnclassifiedLibrary({ready,visible,category="unclassified",onCat
  const tally=rows.length?("已保存 "+(rows.length-hiddenCount-attachedCount-activeWebsites-mergedSoftware)+" 组可见主项及其他候选，另有 "+attachedCount+" 组专属配套（不重复计主项）"+(activeWebsites?"，另有 "+activeWebsites+" 个网站交付物（已计入主项目）":"")+(mergedSoftware?"，另有 "+mergedSoftware+" 个软件版本位置（已计入主项）":"")+"，分类统计： "+(["project","independent","installed","component","archive","model","resource","bundle","unclassified"] as const)
     .map(key=>(key==="project"?manualLabels.project:categoryLabel(key))+" "+(totals[key]??0)+" "+(key==="model"?"个主项":key==="archive"?"个":"组")).join("，")+"；已忽略 "+hiddenCount+" 组"):status;
  const rowLabel=(row:DisplayRow)=>row.exclusiveComponent?.state==="active"?"配套组件（人工归属）":isPinned(row)?"独立软件（已锁定）":row.manualAdded?manualLabels[row.manualCategory??"unclassified"]+"（人工添加）":row.manualCategory?manualLabels[row.manualCategory]+"（人工）":
-    row.condaTool?"独立软件 · Conda 工具":row.category==="independent"?(row.historical?"独立软件 · 已保存安装线索":"独立软件 · 已安装"):categoryLabel(effective(row));
+    row.portableStatement?"独立软件 · "+(row.historical?"上次便携声明":"便携（本地声明）"):row.condaTool?"独立软件 · Conda 工具":row.category==="independent"?(row.historical?"独立软件 · 已保存安装线索":"独立软件 · 已安装"):categoryLabel(effective(row));
  const recognitionBasis=(r:DisplayRow)=>{
   if(r.manualAdded)return "人工添加（未自动核实）"+((r.automaticMatches?.length??0)>0?" · 已保留后来自动识别证据":"");
   const basis=r.archiveBasis??r.projectBasis;
@@ -1488,7 +1514,7 @@ export function UnclassifiedLibrary({ready,visible,category="unclassified",onCat
  const searchBasis=ignoredView||archive||installed||component||category==="unclassified";
  const query=search.trim().toLowerCase();
  const pathQuery=query.replaceAll("\\","/");
- const registered=(r:DisplayRow)=>r.category==="installed"||(r.category==="independent"&&!r.condaTool);
+ const registered=(r:DisplayRow)=>r.category==="installed"||(r.category==="independent"&&!r.condaTool&&!r.portableStatement);
  const shown=rows.filter(r=>(ignoredView?r.manualIgnored===true:r.manualIgnored!==true&&!websiteDelivery(r)&&!softwareMember(r)&&(installed?(r.exclusiveComponent?.state!=="active"&&(registered(r)||r.automaticMatches?.some(registered)||(softwarePeer(r)&&registered(softwarePeer(r)!)))):component?(!isPinned(r)&&(r.exclusiveComponent?.state==="active"||r.category==="component"||r.automaticMatches?.some(a=>a.category==="component"))):effective(r)===category||(independent&&softwarePeer(r)&&effective(softwarePeer(r)!)==="independent")))&&
     (!drive||r.drive===drive||r.exclusiveComponents?.some(e=>e.state==="active"&&savedDrive(e.childPath)===drive)||(mainWebsite(r)&&savedDrive(mainWebsite(r)!.websitePath)===drive)||(softwareMain(r)&&savedDrive(softwareMain(r)!.memberPath)===drive))&&(!query||
     [r.path,...(r.aliasPaths??[]),...(r.independentPinHistory??[]).map(e=>e.path),...(softwareMain(r)?[softwareMain(r)!.memberPath,...(softwarePeer(r)?.aliasPaths??[])]:[]),...(mainWebsite(r)?[mainWebsite(r)!.websitePath,...(deliveryPeer(r)?.aliasPaths??[])]:[]),...(r.exclusiveComponents??[]).filter(e=>e.state==="active").map(e=>e.childPath)].some(path=>path.toLowerCase().replaceAll("\\","/").includes(pathQuery))||

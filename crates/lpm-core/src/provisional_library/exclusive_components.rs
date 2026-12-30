@@ -26,7 +26,7 @@ fn parent_role(row:&Value)->bool{
     if let Some(v)=row["normal_effective_collection_category"].as_str(){return matches!(v,"independent"|"project"|"bundle"|"resource")}
     matches!(row["category"].as_str(),Some("independent"|"project"|"bundle"|"resource"))
         ||row["group_evidence"]["automatic_classification"]["category"]=="project"
-        ||row["automatic_rust_role"].is_object()||row["automatic_node_role"].is_object()
+        ||row["automatic_rust_role"].is_object()||row["automatic_node_role"].is_object()||row["automatic_portable_role"].is_object()||row["portable_scope_source"].is_object()
         ||row["group_evidence"]["automatic_installed_classification"]["category"]=="installed"
 }
 fn child_role(row:&Value)->bool{

@@ -49,7 +49,7 @@ pub fn preview_shallow_projects(root: &Path) -> Result<Value, CoreError> {
 
 // No public JSON-to-report constructor: consumers must generate the observation
 // from the actual R4 stream, never accept a caller-supplied report.
-pub(crate) struct TrustedShallowReport(Value);
+pub(crate) struct TrustedShallowReport(Value, crate::provisional_library::portable_roles::ObservedDocuments);
 
 impl TrustedShallowReport {
     pub(crate) fn into_json(self) -> Value { self.0 }
@@ -78,11 +78,17 @@ impl TrustedShallowReport {
         check_scan(stop)?;let value=crate::automatic_node_classification::classify_stoppable(root,instance,&self.0,stop);check_scan(stop)?;
         self.0["automatic_node_classification"]=value;Ok(())
     }
+    pub(crate) fn classify_portable_stoppable(&mut self,root:&Path,instance:&str,stop:Option<&ScanCancellation>)->Result<(),CoreError>{
+        check_scan(stop)?;
+        self.0["automatic_portable_classification"]=crate::provisional_library::portable_roles::classify(root,instance,&self.0,&self.1,stop);
+        check_scan(stop)
+    }
+
 
 }
 
 pub(crate) fn observe_shallow_report(root: &Path) -> Result<TrustedShallowReport, CoreError> {
-    preview_inner(root, None).map(TrustedShallowReport)
+    preview_inner(root, None)
 }
 
 pub(crate) fn observe_expected_root(
@@ -90,7 +96,7 @@ pub(crate) fn observe_expected_root(
     identity: &Value,
     instance: &str,
 ) -> Result<TrustedShallowReport, CoreError> {
-    preview_inner(root, Some((identity, instance))).map(TrustedShallowReport)
+    preview_inner(root, Some((identity, instance)))
 }
 
 #[cfg(windows)]
@@ -118,7 +124,7 @@ type Witness<'a> = &'a mut dyn FnMut(&str, &Value);
 pub(crate) fn observe_expected_root_with_installations(
     root: &Path, identity: &Value, instance: &str, witness: Witness<'_>,
 ) -> Result<TrustedShallowReport, CoreError> {
-    preview_with_witness(root, Some((identity, instance)), Some(witness), false,None).map(TrustedShallowReport)
+    preview_with_witness(root, Some((identity, instance)), Some(witness), false,None)
 }
 
 #[cfg(any(windows,test))]
@@ -137,14 +143,14 @@ pub(crate) fn observe_expected_root_with_archives(
 
 #[cfg(any(windows,test))]
 pub(crate) fn observe_expected_root_with_archives_stoppable(root:&Path,identity:&Value,instance:&str,witness:Witness<'_>,stop:Option<&ScanCancellation>)->Result<TrustedShallowReport,CoreError>{
-    preview_with_witness(root,Some((identity,instance)),Some(witness),true,stop).map(TrustedShallowReport)
+    preview_with_witness(root,Some((identity,instance)),Some(witness),true,stop)
 }
 
-fn preview_inner(root: &Path, expected: Option<(&Value, &str)>) -> Result<Value, CoreError> {
+fn preview_inner(root: &Path, expected: Option<(&Value, &str)>) -> Result<TrustedShallowReport, CoreError> {
     preview_with_witness(root, expected, None, false,None)
 }
 
-fn preview_with_witness(root: &Path, expected: Option<(&Value, &str)>, witness: Option<Witness<'_>>, archives: bool,stop:Option<&ScanCancellation>) -> Result<Value, CoreError> {
+fn preview_with_witness(root: &Path, expected: Option<(&Value, &str)>, witness: Option<Witness<'_>>, archives: bool,stop:Option<&ScanCancellation>) -> Result<TrustedShallowReport, CoreError> {
     check_scan(stop)?;
     let root_path = root
         .to_str()
@@ -157,7 +163,9 @@ fn preview_with_witness(root: &Path, expected: Option<(&Value, &str)>, witness: 
     let mut vault_collector=archives.then(crate::shallow_obsidian::Collector::default);
     let mut conda=crate::conda_base::Collector::default();
     let mut bundle_collector=archives.then(crate::shallow_ai_bundle::Collector::default);
+    let mut portable_docs = crate::provisional_library::portable_roles::ObservedDocuments::default();
     let observe = |event| {
+        if archives {portable_docs.observe(&event);}
         if let InventoryEvent::Coverage(coverage) = &event {
             let status = match coverage.status {
                 CoverageStatus::Complete => None,
@@ -293,7 +301,7 @@ fn preview_with_witness(root: &Path, expected: Option<(&Value, &str)>, witness: 
         conda.apply(root,identity,instance,&mut report,stop);
     }
     check_scan(stop)?;
-    Ok(report)
+    Ok(TrustedShallowReport(report,portable_docs))
 }
 
 #[cfg(test)]
