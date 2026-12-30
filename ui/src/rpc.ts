@@ -172,6 +172,9 @@ type Params = {
   "views.list":Record<string,never>;
   "views.save":{view_id?:string;name:string;filter:JsonObject;expected_revision:number;confirm:true};
   "assets.get": {asset_id:string};
+  "assets.remove_preview": {asset_ids:string[];expected_revision?:number};
+  "assets.remove_from_catalog": {asset_ids:string[];expected_revision:number;confirm_token:string;confirm:true};
+  "assets.remove_recent": Record<string,never>;
   "assets.update": {asset_id:string;expected_revision:number;patch:JsonObject};
   "backup.project_files_list": {offset?:number};
   "backup.project_trial_preview": {backup_id:string;receipt_digest:string;target_parent:string;target_name:string;expected_revision:number;confirm_read:true};

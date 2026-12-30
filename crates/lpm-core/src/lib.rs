@@ -44,6 +44,7 @@ mod product_ledger;
 mod manual_versions;
 mod asset_merge;
 mod assign_parent;
+mod remove_catalog;
 mod archive_ledger;
 mod component_ledger;
 mod shared_dependency;
@@ -85,7 +86,7 @@ pub fn initialize(dir:&Path)->R<()>{
  valid_dir(dir)?;if fs::read_dir(dir).map_err(|_|err("ERR_IO_PERMISSION","目录不可读"))?.next().is_some(){return Err(err("ERR_VALIDATION","新台账必须使用空目录；不会覆盖或导入其他台账。"))}
  let p=dir.join(DB);fs::OpenOptions::new().create_new(true).write(true).open(&p).map_err(|_|err("ERR_IO_PERMISSION","无法独占创建台账"))?;
  let mut c=Connection::open_with_flags(p,OpenFlags::SQLITE_OPEN_READ_WRITE|OpenFlags::SQLITE_OPEN_NOFOLLOW)?;configure(&c)?;c.pragma_update(None,"journal_mode","WAL")?;
- let t=c.transaction_with_behavior(TransactionBehavior::Immediate)?;t.execute_batch(DDL)?;t.execute_batch(migration::DDL2)?;t.execute_batch(migration::DDL3)?;t.execute_batch(migration::DDL4)?;t.execute_batch(migration::DDL5)?;t.execute_batch(migration::DDL6)?;t.execute_batch(migration::DDL7)?;t.execute_batch(migration::DDL8)?;t.execute_batch(migration::DDL9)?;t.execute_batch(migration::DDL10)?;t.execute_batch(migration::DDL11)?;t.execute_batch(migration::DDL12)?;t.execute_batch(migration::DDL13)?;t.execute_batch(migration::DDL14)?;t.execute_batch(migration::DDL15)?;t.execute_batch(migration::DDL16)?;t.execute_batch(migration::DDL17)?;t.execute_batch(migration::DDL18)?;t.execute_batch(migration::DDL19)?;t.execute_batch(migration::DDL20)?;t.execute_batch(migration::DDL21)?;t.execute_batch(migration::DDL22)?;t.execute_batch(migration::DDL23)?;t.execute_batch(migration::DDL24)?;t.commit()?;Ok(())
+ let t=c.transaction_with_behavior(TransactionBehavior::Immediate)?;t.execute_batch(DDL)?;t.execute_batch(migration::DDL2)?;t.execute_batch(migration::DDL3)?;t.execute_batch(migration::DDL4)?;t.execute_batch(migration::DDL5)?;t.execute_batch(migration::DDL6)?;t.execute_batch(migration::DDL7)?;t.execute_batch(migration::DDL8)?;t.execute_batch(migration::DDL9)?;t.execute_batch(migration::DDL10)?;t.execute_batch(migration::DDL11)?;t.execute_batch(migration::DDL12)?;t.execute_batch(migration::DDL13)?;t.execute_batch(migration::DDL14)?;t.execute_batch(migration::DDL15)?;t.execute_batch(migration::DDL16)?;t.execute_batch(migration::DDL17)?;t.execute_batch(migration::DDL18)?;t.execute_batch(migration::DDL19)?;t.execute_batch(migration::DDL20)?;t.execute_batch(migration::DDL21)?;t.execute_batch(migration::DDL22)?;t.execute_batch(migration::DDL23)?;t.execute_batch(migration::DDL24)?;t.execute_batch(migration::DDL25)?;t.commit()?;Ok(())
 }
 fn raw_connection(dir:&Path,write:bool)->R<Connection>{
  valid_dir(dir)?;let p=dir.join(DB);
@@ -126,6 +127,9 @@ pub fn invoke_from(data:&Path,method:&str,p:Value,actor:ActorKind)->R<Value>{
  if method=="catalog.upgrade"{if p!=json!({"confirm":true}){return Err(err("ERR_CONFIRM_REQUIRED","明确确认后才前向升级现有台账。"))}return migration::upgrade(data)}
  if method=="assets.manual_preview"{return manual_asset::preview(data,&p)}
  if method=="assets.create_manual"{return manual_asset::apply(data,&p)}
+ if method=="assets.remove_preview"{return remove_catalog::preview(data,&p,actor)}
+ if method=="assets.remove_from_catalog"{return remove_catalog::apply(data,&p,actor)}
+ if method=="assets.remove_recent"{return remove_catalog::recent(data,&p)}
  if method=="assets.tag_view"{return asset_tags::view(data,&p)}
  if method=="assets.tag_preview"{return asset_tags::preview(data,&p)}
  if method=="assets.tag_apply"{return asset_tags::apply(data,&p)}

@@ -83,12 +83,13 @@ pub fn search(c: &Connection, p: &Value) -> Result<Value> {
     // table; a bumped user_version alone cannot enable the v5 query.
     match version {
         2..=10 => {}
-        11..=24 => {
+        11..=25 => {
             let complete: bool = c.query_row(
                 "SELECT count(*) = ?1 - 10 FROM schema_migrations m
                  JOIN sqlite_schema s ON s.type='table' AND s.name=m.name
                  WHERE m.version BETWEEN 11 AND ?1 AND ((m.version<=23 AND m.name GLOB 'provisional_*')
-                   OR (m.version=24 AND m.name='assign_parent_tokens'))
+                   OR (m.version=24 AND m.name='assign_parent_tokens')
+                   OR (m.version=25 AND m.name='remove_catalog_tokens'))
                    AND trim(m.applied_at) <> ''",
                 [version], |row| row.get(0),
             ).map_err(storage)?;

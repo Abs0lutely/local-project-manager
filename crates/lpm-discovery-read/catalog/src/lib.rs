@@ -27,7 +27,7 @@ fn discovery_schema_compatibility_is_bounded_to_known_versions(){
 /// A bare version 20 is insufficient. Both read and publication require
 /// the named migration and the corresponding relationship table and index.
 pub fn supports_discovery_catalog(c:&Connection,version:i64)->bool{
-    if !matches!(version,20|21|22|23|24){return supports_discovery_schema(version)}
+    if !matches!(version,20|21|22|23|24|25){return supports_discovery_schema(version)}
     let shared=c.query_row("SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=20 AND name='provisional_shared_resource_events')
         AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='provisional_shared_resource_events')
         AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type='index' AND name='idx_provisional_shared_resource_pair' AND tbl_name='provisional_shared_resource_events')",
@@ -47,7 +47,9 @@ pub fn supports_discovery_catalog(c:&Connection,version:i64)->bool{
     let parent=version<24||c.query_row("SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=24 AND name='assign_parent_tokens')
         AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='assign_parent_tokens')",
         [],|r|r.get::<_,bool>(0)).unwrap_or(false);
-    parent&&shared&&(version==20||delivery&&(version==21||merge&&(version==22||pin)))
+    let removal=version<25||c.query_row("SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=25 AND name='remove_catalog_tokens')
+        AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='remove_catalog_tokens')",[],|r|r.get::<_,bool>(0)).unwrap_or(false);
+    removal&&parent&&shared&&(version==20||delivery&&(version==21||merge&&(version==22||pin)))
 }
 #[cfg(test)]
 #[test]
