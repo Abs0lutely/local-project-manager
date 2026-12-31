@@ -5,7 +5,7 @@ use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap,BTreeSet};
 
-fn latest(tx: &Transaction<'_>, id: &str, key: &str) -> R<Option<bool>> {
+pub(super) fn latest(tx: &Transaction<'_>, id: &str, key: &str) -> R<Option<bool>> {
     Ok(tx.query_row(
         "SELECT ignored FROM provisional_visibility_decisions
          WHERE candidate_id=?1 AND object_key=?2 AND NOT EXISTS (SELECT 1 FROM provisional_undo_events u WHERE u.target_revision=provisional_visibility_decisions.revision AND u.target_kind='visibility' AND u.candidate_id=provisional_visibility_decisions.candidate_id AND u.object_key=provisional_visibility_decisions.object_key) ORDER BY revision DESC LIMIT 1",

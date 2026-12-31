@@ -23,6 +23,10 @@ type Params = {
  "scope.simple_batch_category_apply":{candidate_ids:string[];category:string;expected_revision:number;digest:string;confirm:true};
  "scope.simple_batch_category_undo_preview":Record<string,never>;
  "scope.simple_batch_category_undo":{batch_id:string;expected_revision:number;confirm:true};
+ "scope.simple_batch_visibility_preview":{candidate_ids:string[];ignored:boolean;expected_revision:number};
+ "scope.simple_batch_visibility_apply":{candidate_ids:string[];ignored:boolean;expected_revision:number;digest:string;confirm:true};
+ "scope.simple_batch_visibility_undo_preview":Record<string,never>;
+ "scope.simple_batch_visibility_undo":{batch_id:string;expected_revision:number;confirm:true};
 
  "scope.simple_assign_resource":{resource_id:string;consumer_id:string;expected_revision:number;confirm:true};
  "scope.simple_pin_independent":{candidate_id:string;expected_revision:number;confirm:true};

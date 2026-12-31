@@ -28,13 +28,14 @@ fn latest(tx:&Transaction<'_>)->R<Option<Action>>{
     let Some(action)=a.into_iter().next()else{return Ok(None)};
     if action.revision<1||!open_location::stable_id(&action.id)||!open_location::stable_id(&action.key){return Err(invalid())}
     if super::batch_category::contains_active_event(tx,action.revision)?{return Err(err("ERR_STALE_REVISION","最近类别变更属于整批操作。请使用撤销最近批量改类别，不能拆开撤销。"))}
+    if super::batch_visibility::contains_active_event(tx,action.revision)?{return Err(err("ERR_STALE_REVISION","最近忽略或恢复属于整批操作。请使用撤销最近批量忽略或恢复，不能拆开撤销。"))}
     Ok(Some(action))
 }
 
 fn last_undo(tx:&Transaction<'_>)->R<Value>{
     let result=tx.query_row("SELECT u.revision,u.target_revision,u.target_kind,u.candidate_id,m.display_name
        FROM provisional_undo_events u LEFT JOIN provisional_manual_items m ON m.manual_id=u.candidate_id
-       WHERE NOT EXISTS(SELECT 1 FROM review_batches b WHERE json_extract(b.undo_payload_json,'$.operation')='ordinary_batch_category_v1' AND u.target_revision>b.before_global_revision AND u.target_revision<=b.after_global_revision)
+       WHERE NOT EXISTS(SELECT 1 FROM review_batches b WHERE json_extract(b.undo_payload_json,'$.operation') IN ('ordinary_batch_category_v1','ordinary_batch_visibility_v1') AND u.target_revision>b.before_global_revision AND u.target_revision<=b.after_global_revision)
        ORDER BY u.revision DESC LIMIT 1",[],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,Option<String>>(4)?))).optional()?;
     Ok(match result{None=>Value::Null,Some((revision,target,kind,id,name))=>json!({"revision":revision,"target_revision":target,"kind":kind,"candidate_id":id,"name":name})})
 }

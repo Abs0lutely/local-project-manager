@@ -38,6 +38,10 @@ pub fn is_simple_request(raw: &Value) -> bool {
                 | "scope.simple_batch_category_apply"
                 | "scope.simple_batch_category_undo_preview"
                 | "scope.simple_batch_category_undo"
+                | "scope.simple_batch_visibility_preview"
+                | "scope.simple_batch_visibility_apply"
+                | "scope.simple_batch_visibility_undo_preview"
+                | "scope.simple_batch_visibility_undo"
                 | "scope.simple_assign_resource"
                 | "scope.simple_assign_component"
                 | "scope.simple_revoke_resource"
@@ -112,6 +116,16 @@ fn batch_category_params(p:&Value,apply:bool)->Option<(Vec<String>,&str,i64,Opti
     let revision=o.get("expected_revision")?.as_i64().filter(|v|*v>0)?;
     let digest=if apply{if o.get("confirm")?.as_bool()!=Some(true){return None}Some(valid_candidate_id(o.get("digest")?)?)}else{None};
     Some((final_ids,category,revision,digest))
+}
+fn batch_visibility_params(p:&Value,apply:bool)->Option<(Vec<String>,bool,i64,Option<&str>)>{
+    let o=p.as_object().filter(|o|o.len()==if apply{5}else{3})?;
+    let ids=o.get("candidate_ids")?.as_array().filter(|ids|!ids.is_empty()&&ids.len()<=500)?;
+    let mut seen=std::collections::BTreeSet::new();let mut final_ids=vec![];
+    for id in ids{let id=valid_candidate_id(id)?;if !seen.insert(id){return None}final_ids.push(id.to_owned());}
+    let ignored=o.get("ignored")?.as_bool()?;
+    let revision=o.get("expected_revision")?.as_i64().filter(|v|*v>0)?;
+    let digest=if apply{if o.get("confirm")?.as_bool()!=Some(true){return None}Some(valid_candidate_id(o.get("digest")?)?)}else{None};
+    Some((final_ids,ignored,revision,digest))
 }
 fn batch_category_undo_params(p:&Value)->Option<(&str,i64)>{
     let o=p.as_object().filter(|o|o.len()==3)?;
@@ -515,7 +529,7 @@ impl SimpleInventory {
             _ => return fault(id, -32600, "ERR_VALIDATION", "请求不是有效 JSON-RPC 信封。"),
         };
         let method = match req.method.as_str() {
-            "scope.simple_status" | "scope.simple_begin" | "scope.simple_list" | "scope.simple_undo_preview" | "scope.simple_batch_category_undo_preview"
+            "scope.simple_status" | "scope.simple_begin" | "scope.simple_list" | "scope.simple_undo_preview" | "scope.simple_batch_category_undo_preview" | "scope.simple_batch_visibility_undo_preview"
                 if explicit && req.params == json!({}) =>
             {
                 req.method.as_str()
@@ -536,6 +550,9 @@ impl SimpleInventory {
             "scope.simple_batch_category_preview" if explicit && batch_category_params(&req.params,false).is_some() => req.method.as_str(),
             "scope.simple_batch_category_apply" if explicit && batch_category_params(&req.params,true).is_some() => req.method.as_str(),
             "scope.simple_batch_category_undo" if explicit && batch_category_undo_params(&req.params).is_some() => req.method.as_str(),
+            "scope.simple_batch_visibility_preview" if explicit && batch_visibility_params(&req.params,false).is_some() => req.method.as_str(),
+            "scope.simple_batch_visibility_apply" if explicit && batch_visibility_params(&req.params,true).is_some() => req.method.as_str(),
+            "scope.simple_batch_visibility_undo" if explicit && batch_category_undo_params(&req.params).is_some() => req.method.as_str(),
 
             "scope.simple_assign_resource" if explicit && resource_assign(&req.params).is_some()=>req.method.as_str(),
             "scope.simple_assign_project_delivery" if explicit && delivery_assign(&req.params).is_some()=>req.method.as_str(),
@@ -571,6 +588,10 @@ impl SimpleInventory {
             | "scope.simple_batch_category_apply"
             | "scope.simple_batch_category_undo_preview"
             | "scope.simple_batch_category_undo"
+            | "scope.simple_batch_visibility_preview"
+            | "scope.simple_batch_visibility_apply"
+            | "scope.simple_batch_visibility_undo_preview"
+            | "scope.simple_batch_visibility_undo"
             | "scope.simple_assign_resource"
             | "scope.simple_assign_component"
             | "scope.simple_revoke_resource"
@@ -769,6 +790,21 @@ impl SimpleInventory {
             return match result{Ok(value)=>json!({"jsonrpc":"2.0","id":req.id,"result":value}),Err(e)=>fault(req.id,rpc_code(e.code),e.code,&e.message)};
         }
 
+        if matches!(method,"scope.simple_batch_visibility_preview"|"scope.simple_batch_visibility_apply"|"scope.simple_batch_visibility_undo_preview"|"scope.simple_batch_visibility_undo"){
+            if self.has_active_scan_batch(){return fault(req.id,-32000,"ERR_BUSY","请等待本轮盘点结束。")}
+            let result=bound.as_ref().expect("bound above").normal_cwd_catalog().and_then(|catalog|{
+                match method{
+                    "scope.simple_batch_visibility_preview"|"scope.simple_batch_visibility_apply"=>{
+                        let (ids,ignored,revision,digest)=batch_visibility_params(&req.params,method=="scope.simple_batch_visibility_apply").expect("validated");
+                        if let Some(digest)=digest{catalog.apply_batch_visibility(&ids,ignored,revision,digest)}
+                        else{catalog.preview_batch_visibility(&ids,ignored,revision)}
+                    }
+                    "scope.simple_batch_visibility_undo_preview"=>catalog.preview_batch_visibility_undo(),
+                    _=>{let (batch,revision)=batch_category_undo_params(&req.params).expect("validated");catalog.undo_batch_visibility(batch,revision)}
+                }
+            });
+            return match result{Ok(value)=>json!({"jsonrpc":"2.0","id":req.id,"result":value}),Err(e)=>fault(req.id,rpc_code(e.code),e.code,&e.message)};
+        }
         if matches!(method,"scope.simple_batch_category_preview"|"scope.simple_batch_category_apply"|"scope.simple_batch_category_undo_preview"|"scope.simple_batch_category_undo"){
             if self.has_active_scan_batch(){return fault(req.id,-32000,"ERR_BUSY","请等待本轮盘点结束。")}
             let result=bound.as_ref().expect("bound above").normal_cwd_catalog().and_then(|catalog|{
@@ -1273,5 +1309,57 @@ fn ordinary_batch_category_boundary_rejects_malformed_without_initializing() {
         assert!(is_simple_request(&req));
         assert_eq!(host.dispatch(req)["error"]["code"],-32602, "{method}");
         assert!(!missing.exists());
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn ordinary_batch_visibility_boundary_rejects_malformed_without_initializing(){
+    let temp=tempfile::tempdir().unwrap();let missing=temp.path().join("never-created");
+    let host=SimpleInventory::new_normal(missing.clone(),false);
+    let a="a".repeat(64);
+    let p="scope.simple_batch_visibility_preview";let apply="scope.simple_batch_visibility_apply";let u="scope.simple_batch_visibility_undo";
+    for (method,params) in [
+        (p,json!({"candidate_ids":[],"ignored":true,"expected_revision":2})),
+        (p,json!({"candidate_ids":[a,a],"ignored":true,"expected_revision":2})),
+        (p,json!({"candidate_ids":[a],"ignored":"true","expected_revision":2})),
+        (p,json!({"candidate_ids":[a],"ignored":true,"expected_revision":2,"path":"G:/untrusted"})),
+        (p,json!({"candidate_ids":(0..501).map(|i|format!("{i:064x}")).collect::<Vec<_>>(),"ignored":true,"expected_revision":2})),
+        (apply,json!({"candidate_ids":[a],"ignored":true,"expected_revision":2,"digest":a,"confirm":false})),
+        (apply,json!({"candidate_ids":[a],"ignored":true,"expected_revision":2,"digest":"invalid","confirm":true})),
+        (u,json!({"batch_id":"bad","expected_revision":2,"confirm":true})),
+        (u,json!({"batch_id":"a".repeat(32),"expected_revision":2,"confirm":false})),
+        ("scope.simple_batch_visibility_undo_preview",json!({"extra":true})),
+    ]{
+        let req=json!({"jsonrpc":"2.0","id":1,"method":method,"params":params});assert!(is_simple_request(&req));
+        assert_eq!(host.dispatch(req)["error"]["code"],-32602,"{method}");assert!(!missing.exists());
+    }
+    for (method,params) in [
+        (p,json!({"candidate_ids":[a],"ignored":true,"expected_revision":2})),
+        (apply,json!({"candidate_ids":[a],"ignored":true,"expected_revision":2,"digest":a,"confirm":true})),
+        (u,json!({"batch_id":"a".repeat(32),"expected_revision":2,"confirm":true})),
+        ("scope.simple_batch_visibility_undo_preview",json!({})),
+    ]{
+        let req=json!({"jsonrpc":"2.0","id":1,"method":method,"params":params});
+        assert_eq!(super::dispatch(&missing,req)["error"]["code"],-32601,"{method}");assert!(!missing.exists());
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn ordinary_batch_visibility_waits_for_active_scan(){
+    let temp=tempfile::tempdir().unwrap();let db=temp.path().join("catalog");
+    fs::create_dir(&db).unwrap();lpm_core::initialize(&db).unwrap();
+    let host=SimpleInventory::new_normal(db.clone(),false);
+    *host.scan_batch.lock().unwrap()=Some(ScanBatch{id:"0000000000000001".into(),stop:Arc::new(ScanCancellation::default()),scope:ScanScope::FixedVolumes});
+    let valid="a".repeat(64);
+    for (method,params) in [
+        ("scope.simple_batch_visibility_preview",json!({"candidate_ids":[valid],"ignored":true,"expected_revision":1})),
+        ("scope.simple_batch_visibility_apply",json!({"candidate_ids":[valid],"ignored":true,"expected_revision":1,"digest":valid,"confirm":true})),
+        ("scope.simple_batch_visibility_undo",json!({"batch_id":"a".repeat(32),"expected_revision":1,"confirm":true})),
+        ("scope.simple_batch_visibility_undo_preview",json!({})),
+    ]{
+        let r=host.dispatch(json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}));
+        assert_eq!(r["error"]["data"]["internal_code"],"ERR_BUSY","{method}: {r}");
     }
 }
