@@ -1445,9 +1445,60 @@ function UndoRecentAction({ready,onUndone}:{ready:boolean;onUndone:()=>void}){
  </section>
 }
 
+
+type BatchFailure={id:string;name:string;error_code:string;message:string};
+type BatchPlan={ids:string[];target:ManualCategory;revision:number;digest:string;eligible:number;failed:BatchFailure[]};
+function batchFailures(v:unknown):BatchFailure[]{
+ if(!Array.isArray(v))throw malformed();
+ return v.map(f=>{
+  if(!obj(f)||!digest(f.id)||typeof f.name!=="string"||typeof f.error_code!=="string"||typeof f.message!=="string")throw malformed();
+  return {id:f.id,name:f.name,error_code:f.error_code,message:f.message};
+ });
+}
+function checkBatchPartition(ids:string[],success:unknown,failed:BatchFailure[]){
+ if(!Array.isArray(success)||success.some(i=>!obj(i)||!digest(i.id)||typeof i.name!=="string"))throw malformed();
+ const found=[...success.map(i=>i.id),...failed.map(f=>f.id)];
+ if(found.length!==ids.length||new Set(found).size!==ids.length||ids.some(id=>!found.includes(id)))throw malformed();
+}
+function BatchCategoryUndo({ready,onUndone}:{ready:boolean;onUndone:()=>void}){
+ const [plan,setPlan]=useState<{id:string;revision:number;target:ManualCategory;count:number}|null>(null),[notice,setNotice]=useState(""),[busy,setBusy]=useState(false);
+ const active=useRef(false);
+ async function preview(){
+  if(active.current)return;active.current=true;setBusy(true);setNotice("");setPlan(null);
+  try{
+   const r=await rpc("scope.simple_batch_category_undo_preview",{});
+   if(!obj(r)||typeof r.available!=="boolean")throw malformed();
+   if(!r.available){setNotice(typeof r.reason==="string"?r.reason:"没有可以撤销的批量改类别。");return}
+   if(typeof r.batch_id!=="string"||!/^([0-9a-f]{32})$/.test(r.batch_id)||!count(r.expected_revision)||!isManualCategory(r.category)||!count(r.count)||r.count<1||r.count>500)throw malformed();
+   setPlan({id:r.batch_id,revision:r.expected_revision,target:r.category,count:r.count});
+  }catch(e){setNotice(message(e))}finally{active.current=false;setBusy(false)}
+ }
+ async function undo(){
+  if(active.current||!plan)return;active.current=true;setBusy(true);setNotice("");
+  try{
+   const r=await rpc("scope.simple_batch_category_undo",{batch_id:plan.id,expected_revision:plan.revision,confirm:true});
+   if(!obj(r)||r.undone_batch!==plan.id||r.restored_count!==plan.count||r.global_revision!==plan.revision+plan.count)throw malformed();
+   setNotice("已整批撤销 "+plan.count+" 项类别更改，恢复更改前的人工决定。未改动文件。");setPlan(null);onUndone();
+  }catch(e){setNotice(message(e));setPlan(null)}finally{active.current=false;setBusy(false)}
+ }
+ return <section aria-label="撤销批量改类别">
+  {!plan?<button type="button" disabled={!ready||busy} onClick={()=>void preview()}>撤销最近批量改类别</button>:
+   <div className="card" aria-label="确认整批撤销">
+    <p>将最近一批改为「{manualLabels[plan.target]}」的 {plan.count} 项恢复到此前类别。若随后有新编辑或对象无法核对，整批不会撤销。</p>
+    <div className="actions"><button disabled={busy} onClick={()=>void undo()}>确认整批撤销</button><button disabled={busy} onClick={()=>{setPlan(null);setNotice("已取消撤销，未修改项目库。")}}>取消整批撤销</button></div>
+   </div>}
+  {notice&&<p role="status">{notice}</p>}
+ </section>
+}
+
 export function UnclassifiedLibrary({ready,visible,category="unclassified",onCategoryChange}:{ready:boolean;visible:boolean;category?:Category;onCategoryChange?:(category:Category)=>void}){
  const [{rows,drives,revision},setListing]=useState<LibraryListing>({rows:[],drives:[],revision:0});
  const [drive,setDrive]=useState("");
+ const [batchOpen,setBatchOpen]=useState(false),[batchSelected,setBatchSelected]=useState<Set<string>>(()=>new Set());
+ const [batchTarget,setBatchTarget]=useState<ManualCategory|"">(""),[batchPlan,setBatchPlan]=useState<BatchPlan|null>(null),[batchBusy,setBatchBusy]=useState(false);
+ const [batchNotice,setBatchNotice]=useState(""),[batchFailed,setBatchFailed]=useState<BatchFailure[]>([]);
+ const batchActive=useRef(false);
+
  const [status,setStatus]=useState(""),[loading,setLoading]=useState(false),[refresh,setRefresh]=useState(0);
  const [entryRefreshing,setEntryRefreshing]=useState(false),entryRefreshSequence=useRef(0);
  const [selectedId,setSelectedId]=useState<string|null>(null);
@@ -1527,6 +1578,50 @@ export function UnclassifiedLibrary({ready,visible,category="unclassified",onCat
  const intro=useRef<HTMLDivElement>(null);
  usePanelEntrance(intro,detailId);
  const selectionVisible=shown.some(row=>row.id===selectedId);
+ const eligibleBatch=category==="unclassified"?shown.filter(row=>row.categoryEditable===true):[];
+ const eligibleIds=new Set(eligibleBatch.map(row=>row.id));
+ const batchIds=[...batchSelected].filter(id=>eligibleIds.has(id)).sort();
+ const batchScope=JSON.stringify([category,drive,search,revision,ready,visible]);const batchScopeRef=useRef(batchScope);batchScopeRef.current=batchScope;
+ // No hidden selections: changing the query, disk or listing revision clears
+ // the proposal. Going into/out of details without a filter change retains it.
+ useEffect(()=>{setBatchSelected(new Set());setBatchPlan(null)},[drive,search,revision,category]);
+ useEffect(()=>{if(category!=="unclassified"||!ready||!visible){setBatchOpen(false);setBatchSelected(new Set());setBatchPlan(null)}},[category,ready,visible]);
+ function toggleBatch(row:DisplayRow,checked:boolean){
+  if(batchBusy||!!batchPlan||!eligibleIds.has(row.id))return;
+  setBatchSelected(prior=>{
+   const next=new Set([...prior].filter(id=>eligibleIds.has(id)));
+   if(checked&&next.size<500)next.add(row.id);else if(!checked)next.delete(row.id);
+   return next;
+  });
+ }
+ async function previewBatchCategory(){
+  if(!batchTarget||batchTarget==="unclassified"||!batchIds.length||batchActive.current||loading)return;
+  batchActive.current=true;setBatchBusy(true);setBatchNotice("");setBatchFailed([]);
+  const ids=batchIds,target=batchTarget,expected=revision,scope=batchScope;
+  try{
+   const r=await rpc("scope.simple_batch_category_preview",{candidate_ids:ids,category:target,expected_revision:expected});
+   if(!obj(r)||!digest(r.digest)||r.expected_revision!==expected||r.category!==target||!Array.isArray(r.candidate_ids)||JSON.stringify(r.candidate_ids)!==JSON.stringify(ids)||!Array.isArray(r.eligible))throw malformed();
+   const failed=batchFailures(r.failed);checkBatchPartition(ids,r.eligible,failed);
+   if(batchScopeRef.current===scope)setBatchPlan({ids,target,revision:expected,digest:r.digest,eligible:r.eligible.length,failed});
+  }catch(e){setBatchNotice(message(e))}finally{batchActive.current=false;setBatchBusy(false)}
+ }
+ async function applyBatchCategory(){
+  const plan=batchPlan;
+  if(!plan||!plan.eligible||batchActive.current||loading)return;
+  if(plan.revision!==revision||plan.target!==batchTarget||JSON.stringify(plan.ids)!==JSON.stringify(batchIds)){setBatchPlan(null);setBatchNotice("选择或项目库已变化，请重新预览。");return}
+  batchActive.current=true;setBatchBusy(true);setBatchNotice("");
+  try{
+   const r=await rpc("scope.simple_batch_category_apply",{candidate_ids:plan.ids,category:plan.target,expected_revision:plan.revision,digest:plan.digest,confirm:true});
+   if(!obj(r)||r.category!==plan.target||!Array.isArray(r.succeeded)||!count(r.global_revision)||r.global_revision!==plan.revision+r.succeeded.length||
+      (r.succeeded.length>0&&(typeof r.batch_id!=="string"||!/^([0-9a-f]{32})$/.test(r.batch_id)||typeof r.restore_point_id!=="string"))||
+      (!r.succeeded.length&&r.batch_id!==null))throw malformed();
+   const failed=batchFailures(r.failed);checkBatchPartition(plan.ids,r.succeeded,failed);
+   setBatchFailed(failed);setBatchNotice("批量改类别：成功 "+r.succeeded.length+" 项，未更改 "+failed.length+" 项。"+(r.succeeded.length?"已保存人工决定，可整批撤销。":"没有保存新的类别决定。")+" 未改动文件。");
+   setBatchSelected(new Set());setBatchPlan(null);setRefresh(x=>x+1);
+  }catch(e){setBatchNotice(message(e)+" 请刷新后核对结果。");setBatchPlan(null)}
+  finally{batchActive.current=false;setBatchBusy(false)}
+ }
+
  useEffect(()=>{setNavigation(null);setSelectedId(null);},[ready,visible,category]);
  useEffect(()=>{
   if(loading)return;
@@ -1576,7 +1671,10 @@ export function UnclassifiedLibrary({ready,visible,category="unclassified",onCat
    <button type="button" disabled={!detail} onClick={returnToList}>后退</button>
    <button type="button" disabled={!!detail||!target||loading} onClick={()=>{if(target)openDetail(target);}}>前进</button>
   </nav>
+  <div className="ordinary-undo-tools">
   <UndoRecentAction ready={ready&&visible&&!loading&&!entryRefreshing} onUndone={()=>{setNavigation(null);setSelectedId(null);setRefresh(x=>x+1)}}/>
+  <BatchCategoryUndo ready={ready&&visible&&!loading&&!entryRefreshing&&!batchBusy&&!batchPlan} onUndone={()=>{setNavigation(null);setSelectedId(null);setRefresh(x=>x+1)}}/>
+  </div>
   {detail?<section className="card candidate-detail" aria-label="候选详情">
    <div ref={intro} className="detail-intro">
    <h2 ref={detailHeading} tabIndex={-1}>{detail.name}</h2>
@@ -1638,15 +1736,41 @@ export function UnclassifiedLibrary({ready,visible,category="unclassified",onCat
   <p role="status">{ready?status:"先在首页开始盘点，创建本地项目库。"}</p>
   <div className="actions">
    <label className="simple-drive-filter"><span className="filter-name">盘符</span>
-    <select value={drive} onChange={event=>setDrive(event.target.value)} disabled={!ready||loading}>
+    <select value={drive} onChange={event=>setDrive(event.target.value)} disabled={!ready||loading||batchBusy||!!batchPlan}>
      <option value="">全部盘符</option>
      {drives.map(letter=><option key={letter} value={letter}>{letter}:</option>)}
      {drive&&!drives.includes(drive)&&<option value={drive}>{drive}:（暂无保存记录）</option>}
     </select>
    </label>
-   <label><span className="filter-name">搜索 {label}</span><input ref={searchInput} type="search" value={search} onChange={event=>setSearch(event.target.value)} placeholder={"搜索"+label+" · 名称、位置或识别线索"} /></label>
-   <button type="button" disabled={!search} onClick={()=>{setSearch("");searchInput.current?.focus();}}>清除搜索</button>
+   <label><span className="filter-name">搜索 {label}</span><input ref={searchInput} type="search" value={search} disabled={batchBusy||!!batchPlan} onChange={event=>setSearch(event.target.value)} placeholder={"搜索"+label+" · 名称、位置或识别线索"} /></label>
+   <button type="button" disabled={!search||batchBusy||!!batchPlan} onClick={()=>{setSearch("");searchInput.current?.focus();}}>清除搜索</button>
   </div>
+
+  {category==="unclassified"&&<section className="ordinary-batch-category" aria-label="批量改类别">
+   {!batchOpen?<button type="button" disabled={!ready||loading||!eligibleBatch.length} onClick={()=>{setBatchOpen(true);setBatchNotice("");setBatchFailed([])}}>批量改类别</button>:
+    <div className="card">
+     <p>仅勾选当前筛选中的未分类条目。切换盘符、搜索或更新项目库时会清空选择；每批最多 500 项。</p>
+     <p role="status">已勾选 {batchIds.length} 项 · 当前筛选有 {eligibleBatch.length} 项可编辑</p>
+     <div className="actions">
+      <button type="button" disabled={batchBusy||!!batchPlan||!eligibleBatch.length||eligibleBatch.length>500} onClick={()=>setBatchSelected(new Set(eligibleBatch.map(r=>r.id)))}>勾选当前筛选全部</button>
+      <button type="button" disabled={batchBusy||!!batchPlan||!batchIds.length} onClick={()=>setBatchSelected(new Set())}>清空勾选</button>
+      <label>批量目标类别<select aria-label="批量目标类别" value={batchTarget} disabled={batchBusy||!!batchPlan} onChange={e=>{if(isManualCategory(e.target.value)||e.target.value==="")setBatchTarget(e.target.value)}}>
+       <option value="">请选择类别</option>
+       {Object.entries(manualLabels).filter(([key])=>key!=="unclassified").map(([key,label])=><option key={key} value={key}>{label}</option>)}
+      </select></label>
+      {!batchPlan&&<button type="button" disabled={!batchIds.length||!batchTarget||batchBusy||loading} onClick={()=>void previewBatchCategory()}>预览批量改类别</button>}
+      <button type="button" disabled={batchBusy} onClick={()=>{setBatchOpen(false);setBatchSelected(new Set());setBatchPlan(null);setBatchNotice("已取消/退出批量选择。");setBatchFailed([])}}>退出批量选择</button>
+     </div>
+     {batchPlan&&<div aria-label="确认批量改类别">
+      <p>所选 {batchPlan.ids.length} 项，预计改为「{manualLabels[batchPlan.target]}」{batchPlan.eligible} 项，当前无法修改 {batchPlan.failed.length} 项；确认时重新核对本机对象。只更新项目库类别。</p>
+      {!!batchPlan.failed.length&&<ul>{batchPlan.failed.map(f=><li key={f.id}>{f.name}：{f.message}</li>)}</ul>}
+      <div className="actions"><button type="button" disabled={batchBusy||!batchPlan.eligible} onClick={()=>void applyBatchCategory()}>确认批量改类别</button>
+       <button type="button" disabled={batchBusy} onClick={()=>{setBatchPlan(null);setBatchNotice("已取消预览，未修改项目库。")}}>取消批量预览</button></div>
+     </div>}
+    </div>}
+   {batchNotice&&<p role="status">{batchNotice}</p>}
+   {!!batchFailed.length&&<ul aria-label="未更改条目">{batchFailed.map(f=><li key={f.id}>{f.name}：{f.message}</li>)}</ul>}
+  </section>}
   {!loading&&ready&&!!rows.length&&!shown.length&&<p>{(drive||query)?"没有匹配的 "+label+"。":"当前类别暂无候选。"}</p>}
   {!!shown.length&&<><p className="row-hint">单击选中，双击或按 Enter 查看详情。</p>
    <div className="simple-table-wrap" ref={tableWrap}><table><thead><tr><th scope="col">名称</th><th scope="col">类别</th><th scope="col">位置</th><th scope="col">识别线索</th></tr></thead>
@@ -1654,8 +1778,10 @@ export function UnclassifiedLibrary({ready,visible,category="unclassified",onCat
     setSelectedId(r.id);
     event.currentTarget.querySelector("button")?.focus({preventScroll:true});
    }} onDoubleClick={()=>openDetail(r)}>
-    <td><button type="button" className="candidate-name" aria-pressed={r.id===selectedId} ref={r.id===selectedId?selectedButton:null}
-     onKeyDown={event=>{if(event.key==="Enter"){event.preventDefault();openDetail(r);}}}>{r.name}</button></td>
+    <td><div className={batchOpen&&category==="unclassified"?"batch-name-cell":undefined}>{batchOpen&&category==="unclassified"&&<input type="checkbox" aria-label={"勾选 "+r.name+" · "+r.path} checked={batchIds.includes(r.id)}
+     disabled={!eligibleIds.has(r.id)||batchBusy||!!batchPlan||(!batchIds.includes(r.id)&&batchIds.length>=500)} onClick={e=>e.stopPropagation()} onDoubleClick={e=>e.stopPropagation()} onChange={e=>toggleBatch(r,e.target.checked)}/>}
+     <button type="button" className="candidate-name" aria-pressed={r.id===selectedId} ref={r.id===selectedId?selectedButton:null}
+     onKeyDown={event=>{if(event.key==="Enter"){event.preventDefault();openDetail(r);}}}>{r.name}</button></div></td>
     <td title={rowLabel(r)}>{rowLabel(r)}</td><td title={r.path}>{r.path}</td><td title={rowBasis(r)}>{rowBasis(r)}</td>
    </tr>)}</tbody></table></div></>}
  </section>}

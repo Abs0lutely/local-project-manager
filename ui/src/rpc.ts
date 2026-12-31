@@ -19,6 +19,11 @@ type Params = {
  "scope.simple_cancel_cwd":{selection_token:string};
  "scope.simple_reset_cwd":{candidate_id:string;entry_id:string;expected_revision:number;confirm:true};
  "scope.simple_change_category":{candidate_id:string;category:string;expected_revision:number};
+ "scope.simple_batch_category_preview":{candidate_ids:string[];category:string;expected_revision:number};
+ "scope.simple_batch_category_apply":{candidate_ids:string[];category:string;expected_revision:number;digest:string;confirm:true};
+ "scope.simple_batch_category_undo_preview":Record<string,never>;
+ "scope.simple_batch_category_undo":{batch_id:string;expected_revision:number;confirm:true};
+
  "scope.simple_assign_resource":{resource_id:string;consumer_id:string;expected_revision:number;confirm:true};
  "scope.simple_pin_independent":{candidate_id:string;expected_revision:number;confirm:true};
  "scope.simple_release_independent":{relation_revision:number;expected_revision:number;confirm:true};

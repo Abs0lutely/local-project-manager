@@ -325,7 +325,7 @@ main.app-frame{--ink:inherit;--line:inherit;padding:0 0 16px}
 .app-frame .app-titlebar:has(>div:only-child):not(:has(h1)){display:none}
 .app-frame .app-space:has(>div:not([hidden])>.simple-home) .app-titlebar:not(:has(.ready-info)){display:none}
 .app-frame .app-space .simple-home{max-width:766px;padding:5vh 30px;margin-top:5vh}
-.app-frame :is(.simple-library-tabs select,.candidate-navigation button,[aria-label="撤销人工操作"]>button){background:var(--glaze),rgb(var(--tint)/.89)}
+.app-frame :is(.simple-library-tabs select,.candidate-navigation button,[aria-label="撤销人工操作"]>button,[aria-label="撤销批量改类别"]>button){background:var(--glaze),rgb(var(--tint)/.89)}
 .app-frame .candidate-navigation button:disabled{opacity:1;color:color-mix(in srgb,var(--ink) 58%,var(--paper))}
 .app-frame .simple-library .candidate-name{background:none;border-radius:0;box-shadow:none;padding:1px;border:0;color:inherit}
 .app-frame .simple-library .candidate-name:hover:enabled{box-shadow:none;color:var(--blue)}

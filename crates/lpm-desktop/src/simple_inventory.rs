@@ -34,6 +34,10 @@ pub fn is_simple_request(raw: &Value) -> bool {
                 | "scope.simple_cancel_cwd"
                 | "scope.simple_reset_cwd"
                 | "scope.simple_change_category"
+                | "scope.simple_batch_category_preview"
+                | "scope.simple_batch_category_apply"
+                | "scope.simple_batch_category_undo_preview"
+                | "scope.simple_batch_category_undo"
                 | "scope.simple_assign_resource"
                 | "scope.simple_assign_component"
                 | "scope.simple_revoke_resource"
@@ -97,6 +101,23 @@ fn category_change(params: &Value) -> Option<(&str, &str, i64)> {
     let category = params.get("category")?.as_str().filter(|category| QualificationCatalog::valid_manual_category(category))?;
     let revision = params.get("expected_revision")?.as_i64().filter(|revision| *revision > 0)?;
     Some((id, category, revision))
+}
+
+fn batch_category_params(p:&Value,apply:bool)->Option<(Vec<String>,&str,i64,Option<&str>)>{
+    let o=p.as_object().filter(|o|o.len()==if apply{5}else{3})?;
+    let ids=o.get("candidate_ids")?.as_array().filter(|ids|!ids.is_empty()&&ids.len()<=500)?;
+    let mut seen=std::collections::BTreeSet::new();let mut final_ids=vec![];
+    for id in ids{let id=valid_candidate_id(id)?;if !seen.insert(id){return None}final_ids.push(id.to_owned());}
+    let category=o.get("category")?.as_str().filter(|c|*c!="unclassified"&&QualificationCatalog::valid_manual_category(c))?;
+    let revision=o.get("expected_revision")?.as_i64().filter(|v|*v>0)?;
+    let digest=if apply{if o.get("confirm")?.as_bool()!=Some(true){return None}Some(valid_candidate_id(o.get("digest")?)?)}else{None};
+    Some((final_ids,category,revision,digest))
+}
+fn batch_category_undo_params(p:&Value)->Option<(&str,i64)>{
+    let o=p.as_object().filter(|o|o.len()==3)?;
+    if o.get("confirm")?.as_bool()!=Some(true){return None}
+    let id=o.get("batch_id")?.as_str().filter(|id|id.len()==32&&id.bytes().all(|b|b.is_ascii_digit()||matches!(b,b'a'..=b'f')))?;
+    Some((id,o.get("expected_revision")?.as_i64().filter(|v|*v>0)?))
 }
 
 fn resource_assign(p:&Value)->Option<(&str,&str,i64)>{
@@ -494,7 +515,7 @@ impl SimpleInventory {
             _ => return fault(id, -32600, "ERR_VALIDATION", "请求不是有效 JSON-RPC 信封。"),
         };
         let method = match req.method.as_str() {
-            "scope.simple_status" | "scope.simple_begin" | "scope.simple_list" | "scope.simple_undo_preview"
+            "scope.simple_status" | "scope.simple_begin" | "scope.simple_list" | "scope.simple_undo_preview" | "scope.simple_batch_category_undo_preview"
                 if explicit && req.params == json!({}) =>
             {
                 req.method.as_str()
@@ -512,6 +533,10 @@ impl SimpleInventory {
             "scope.simple_confirm_cwd" if explicit && cwd_params(&req.params,true).is_some()=>req.method.as_str(),
             "scope.simple_reset_cwd" if explicit && cwd_params(&req.params,false).is_some()=>req.method.as_str(),
             "scope.simple_change_category" if explicit && category_change(&req.params).is_some() => req.method.as_str(),
+            "scope.simple_batch_category_preview" if explicit && batch_category_params(&req.params,false).is_some() => req.method.as_str(),
+            "scope.simple_batch_category_apply" if explicit && batch_category_params(&req.params,true).is_some() => req.method.as_str(),
+            "scope.simple_batch_category_undo" if explicit && batch_category_undo_params(&req.params).is_some() => req.method.as_str(),
+
             "scope.simple_assign_resource" if explicit && resource_assign(&req.params).is_some()=>req.method.as_str(),
             "scope.simple_assign_project_delivery" if explicit && delivery_assign(&req.params).is_some()=>req.method.as_str(),
             "scope.simple_pin_independent" if explicit && independent_pin(&req.params).is_some()=>req.method.as_str(),
@@ -542,6 +567,10 @@ impl SimpleInventory {
             | "scope.simple_cancel_cwd"
             | "scope.simple_reset_cwd"
             | "scope.simple_change_category"
+            | "scope.simple_batch_category_preview"
+            | "scope.simple_batch_category_apply"
+            | "scope.simple_batch_category_undo_preview"
+            | "scope.simple_batch_category_undo"
             | "scope.simple_assign_resource"
             | "scope.simple_assign_component"
             | "scope.simple_revoke_resource"
@@ -735,6 +764,22 @@ impl SimpleInventory {
                 }else{
                     let (target,revision)=component_revoke(&req.params).expect("validated");
                     catalog.revoke_exclusive_component(target,revision)
+                }
+            });
+            return match result{Ok(value)=>json!({"jsonrpc":"2.0","id":req.id,"result":value}),Err(e)=>fault(req.id,rpc_code(e.code),e.code,&e.message)};
+        }
+
+        if matches!(method,"scope.simple_batch_category_preview"|"scope.simple_batch_category_apply"|"scope.simple_batch_category_undo_preview"|"scope.simple_batch_category_undo"){
+            if self.has_active_scan_batch(){return fault(req.id,-32000,"ERR_BUSY","请等待本轮盘点结束。")}
+            let result=bound.as_ref().expect("bound above").normal_cwd_catalog().and_then(|catalog|{
+                match method{
+                    "scope.simple_batch_category_preview"|"scope.simple_batch_category_apply"=>{
+                        let (ids,category,revision,digest)=batch_category_params(&req.params,method=="scope.simple_batch_category_apply").expect("validated");
+                        if let Some(digest)=digest{catalog.apply_batch_category(&ids,category,revision,digest)}
+                        else{catalog.preview_batch_category(&ids,category,revision)}
+                    }
+                    "scope.simple_batch_category_undo_preview"=>catalog.preview_batch_category_undo(),
+                    _=>{let (batch,revision)=batch_category_undo_params(&req.params).expect("validated");catalog.undo_batch_category(batch,revision)}
                 }
             });
             return match result{Ok(value)=>json!({"jsonrpc":"2.0","id":req.id,"result":value}),Err(e)=>fault(req.id,rpc_code(e.code),e.code,&e.message)};
@@ -1198,5 +1243,35 @@ fn independent_pin_requires_explicit_confirmation_and_revision_before_catalog_ac
     ]{
         let req=json!({"jsonrpc":"2.0","id":1,"method":method,"params":params});
         assert!(is_simple_request(&req));assert_eq!(host.dispatch(req)["error"]["code"],-32602);assert!(!missing.exists());
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn ordinary_batch_category_boundary_rejects_malformed_without_initializing() {
+    let temp=tempfile::tempdir().unwrap();
+    let missing=temp.path().join("never-created");
+    let host=SimpleInventory::new_normal(missing.clone(),false);
+    let a="a".repeat(64);let b="b".repeat(64);
+    let preview="scope.simple_batch_category_preview";
+    let apply="scope.simple_batch_category_apply";
+    let undo="scope.simple_batch_category_undo";
+    for (method,params) in [
+        (preview,json!({"candidate_ids":[],"category":"model","expected_revision":2})),
+        (preview,json!({"candidate_ids":[a,a],"category":"model","expected_revision":2})),
+        (preview,json!({"candidate_ids":[a],"category":"unclassified","expected_revision":2})),
+        (preview,json!({"candidate_ids":[a,b],"category":"model","expected_revision":2,"path":"G:/untrusted"})),
+        (preview,json!({"candidate_ids":vec![a.clone();501],"category":"model","expected_revision":2})),
+        (apply,json!({"candidate_ids":[a,b],"category":"model","expected_revision":2,"digest":a,"confirm":false})),
+        (apply,json!({"candidate_ids":[a],"category":"model","expected_revision":2,"digest":"invalid","confirm":true})),
+        (apply,json!({"candidate_ids":[a],"category":"model","expected_revision":2,"digest":a,"confirm":true,"path":"G:/untrusted"})),
+        (undo,json!({"batch_id":"bad","expected_revision":2,"confirm":true})),
+        (undo,json!({"batch_id":"a".repeat(32),"expected_revision":2,"confirm":false})),
+        ("scope.simple_batch_category_undo_preview",json!({"now":true})),
+    ] {
+        let req=json!({"jsonrpc":"2.0","id":1,"method":method,"params":params});
+        assert!(is_simple_request(&req));
+        assert_eq!(host.dispatch(req)["error"]["code"],-32602, "{method}");
+        assert!(!missing.exists());
     }
 }

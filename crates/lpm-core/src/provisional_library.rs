@@ -405,6 +405,7 @@ pub(crate) mod portable_roles;
 mod node_project_roles;
 mod open_location;
 mod manual_category;
+mod batch_category;
 mod manual_visibility;
 mod exclusive_components;
 mod manual_items;

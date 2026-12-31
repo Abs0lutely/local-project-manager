@@ -219,6 +219,52 @@ pub(super) fn retain_absorbed_decisions(
     Ok(())
 }
 
+/// Exactly the existing single-category decision, with its own revision, in a
+/// caller-owned transaction. Batch processing never calls the single RPC N times.
+pub(super) fn edit_in_tx(tx:&Transaction<'_>,listing:&Value,id:&str,category:&str,revision:i64)->R<Value>{
+    let row = open_location::unique(&listing["items"], "provisional_id", id)?;
+    if row["source_family"]=="manual_items" {
+        let result=super::manual_items::edit(tx,id,"category",category,revision)?;
+        return Ok(result);
+    }
+    let report = row["last_report_digest"]
+        .as_str()
+        .ok_or_else(unsupported_identity)?;
+    let original = report_snapshot(tx, report)?;
+    let summaries = listing["reports"]
+        .as_array()
+        .ok_or_else(unsupported_identity)?;
+    let key = current(row, summaries, &original).ok_or_else(unsupported_identity)?;
+    edit_bound_observation_in_tx(tx,id,category,revision,&key,report)
+}
+
+/// Used only after the ordinary snapshot/identity has been checked in this
+/// transaction. Reusing the checked report key avoids rereading large scan
+/// reports for each individual row of a selected batch.
+pub(super) fn edit_bound_observation_in_tx(tx:&Transaction<'_>,id:&str,category:&str,revision:i64,key:&str,report:&str)->R<Value>{
+    let previous = latest(tx, id, key)?;
+    if previous.as_deref() == Some(category) {
+        return Ok(json!({"manual_category":category,"global_revision":revision}));
+    }
+    let next = revision
+        .checked_add(1)
+        .ok_or_else(|| err("ERR_DB_INCOMPATIBLE", "台账修订号越界。"))?;
+    tx.execute(
+        "INSERT INTO provisional_category_decisions
+            (revision,candidate_id,object_key,report_digest,category,previous_manual_category,decided_at)
+         VALUES(?1,?2,?3,?4,?5,?6,strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
+        params![next,id,key,report,category,previous],
+    )?;
+    if tx.execute(
+        "UPDATE catalog_meta SET global_revision=?1,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+          WHERE id=1 AND global_revision=?2",
+        params![next,revision],
+    )? != 1 {
+        return Err(err("ERR_STALE_REVISION", "项目库已有更新。请刷新后再改类别。"));
+    }
+    Ok(json!({"manual_category":category,"global_revision":next}))
+}
+
 impl QualificationCatalog {
     pub fn valid_manual_category(category: &str) -> bool {
         CATEGORIES.contains(&category)
@@ -252,44 +298,10 @@ impl QualificationCatalog {
             ));
         }
         let listing = list_snapshot(&tx, true)?;
-        let row = open_location::unique(&listing["items"], "provisional_id", id)?;
-        if row["source_family"]=="manual_items" {
-            let result=super::manual_items::edit(&tx,id,"category",category,revision)?;
-            migration::verify_path(&self.data,&self.guard)?;
-            tx.commit()?;
-            return Ok(result);
-        }
-        let report = row["last_report_digest"]
-            .as_str()
-            .ok_or_else(unsupported_identity)?;
-        let original = report_snapshot(&tx, report)?;
-        let summaries = listing["reports"]
-            .as_array()
-            .ok_or_else(unsupported_identity)?;
-        let key = current(row, summaries, &original).ok_or_else(unsupported_identity)?;
-        let previous = latest(&tx, id, &key)?;
-        if previous.as_deref() == Some(category) {
-            return Ok(json!({"manual_category":category,"global_revision":revision}));
-        }
-        let next = revision
-            .checked_add(1)
-            .ok_or_else(|| err("ERR_DB_INCOMPATIBLE", "台账修订号越界。"))?;
-        tx.execute(
-            "INSERT INTO provisional_category_decisions
-                (revision,candidate_id,object_key,report_digest,category,previous_manual_category,decided_at)
-             VALUES(?1,?2,?3,?4,?5,?6,strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
-            params![next,id,key,report,category,previous],
-        )?;
-        if tx.execute(
-            "UPDATE catalog_meta SET global_revision=?1,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
-              WHERE id=1 AND global_revision=?2",
-            params![next,revision],
-        )? != 1 {
-            return Err(err("ERR_STALE_REVISION", "项目库已有更新。请刷新后再改类别。"));
-        }
-        migration::verify_path(&self.data, &self.guard)?;
+        let result=edit_in_tx(&tx,&listing,id,category,revision)?;
+        migration::verify_path(&self.data,&self.guard)?;
         tx.commit()?;
-        Ok(json!({"manual_category":category,"global_revision":next}))
+        Ok(result)
     }
 }
 

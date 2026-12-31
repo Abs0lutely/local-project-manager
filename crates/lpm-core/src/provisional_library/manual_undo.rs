@@ -7,7 +7,7 @@ use serde_json::{json,Value};
 use pandian_m1_scopes::{normalize,Identity,RootLease};
 
 #[derive(Debug)]
-struct Action { revision:i64,kind:String,id:String,key:String,before:Option<String>,after:String }
+pub(super) struct Action { pub(super) revision:i64,pub(super) kind:String,pub(super) id:String,pub(super) key:String,pub(super) before:Option<String>,pub(super) after:String }
 
 fn stale()->crate::CoreError{err("ERR_STALE_REVISION","最近的人工操作或项目库已变更，请重新查看后再撤销。")}
 fn unavailable()->crate::CoreError{err("ERR_LOCATION_UNAVAILABLE","原对象的位置或物理身份已改变、离线或无法核对；不能撤销到其他对象。")}
@@ -27,12 +27,14 @@ fn latest(tx:&Transaction<'_>)->R<Option<Action>>{
     if a.len()>1&&a[0].revision==a[1].revision{return Err(invalid())}
     let Some(action)=a.into_iter().next()else{return Ok(None)};
     if action.revision<1||!open_location::stable_id(&action.id)||!open_location::stable_id(&action.key){return Err(invalid())}
+    if super::batch_category::contains_active_event(tx,action.revision)?{return Err(err("ERR_STALE_REVISION","最近类别变更属于整批操作。请使用撤销最近批量改类别，不能拆开撤销。"))}
     Ok(Some(action))
 }
 
 fn last_undo(tx:&Transaction<'_>)->R<Value>{
     let result=tx.query_row("SELECT u.revision,u.target_revision,u.target_kind,u.candidate_id,m.display_name
        FROM provisional_undo_events u LEFT JOIN provisional_manual_items m ON m.manual_id=u.candidate_id
+       WHERE NOT EXISTS(SELECT 1 FROM review_batches b WHERE json_extract(b.undo_payload_json,'$.operation')='ordinary_batch_category_v1' AND u.target_revision>b.before_global_revision AND u.target_revision<=b.after_global_revision)
        ORDER BY u.revision DESC LIMIT 1",[],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,Option<String>>(4)?))).optional()?;
     Ok(match result{None=>Value::Null,Some((revision,target,kind,id,name))=>json!({"revision":revision,"target_revision":target,"kind":kind,"candidate_id":id,"name":name})})
 }
@@ -65,7 +67,7 @@ fn current<'a>(tx:&Transaction<'_>,a:&Action,listing:&'a Value)->R<(&'a Value,Va
 }
 
 #[cfg(windows)]
-fn bound_location(a:&Action,row:&Value,physical:&Value,listing:&Value)->R<open_location::Location>{
+pub(super) fn bound_location(a:&Action,row:&Value,physical:&Value,listing:&Value)->R<open_location::Location>{
     if row["source_family"]=="manual_items"{return manual_items::resolve_location(row,&a.id)}
     let reports=listing["reports"].as_array().ok_or_else(invalid)?;
     let report=reports.iter().find(|r|r["report_digest"]==row["last_report_digest"]).ok_or_else(unavailable)?;
@@ -80,7 +82,7 @@ fn bound_location(a:&Action,row:&Value,physical:&Value,listing:&Value)->R<open_l
 }
 
 #[cfg(windows)]
-fn verify_live(location:&open_location::Location)->R<RootLease>{
+pub(super) fn verify_live(location:&open_location::Location)->R<RootLease>{
     let (lease,leaf)=pandian_m1_scopes::lease_for_browse(&location.path,location.file).map_err(|_|unavailable())?;
     if !leaf.path.eq_ignore_ascii_case(&location.path)||leaf.identity!=location.target_id
        ||!lease.directories.iter().any(|r|r.path.eq_ignore_ascii_case(&location.root)&&r.identity==location.root_id){
@@ -103,7 +105,8 @@ impl QualificationCatalog{
         self.ensure_current()?;
         let mut c=current_catalog(&self.data,false)?;let tx=c.transaction()?;
         let listing=list_snapshot(&tx,true)?;let revision=listing["global_revision"].as_i64().ok_or_else(invalid)?;
-        let value=match latest(&tx)?{
+        let recent=match latest(&tx){Ok(v)=>v,Err(e) if e.code=="ERR_STALE_REVISION"=>{let v=json!({"available":false,"reason":e.message,"last_undo":last_undo(&tx)?});tx.commit()?;migration::verify_path(&self.data,&self.guard)?;return Ok(v)},Err(e)=>return Err(e)};
+        let value=match recent{
             None=>json!({"available":false,"reason":"没有可以撤销的人工操作。","last_undo":last_undo(&tx)?}),
             Some(a)=>match description(&tx,&a,&listing,revision){
                 Ok(v)=>v,Err(e) if e.code=="ERR_LOCATION_UNAVAILABLE"||e.code=="ERR_STALE_REVISION"=>json!({"available":false,"reason":e.message,"last_undo":last_undo(&tx)?}),
