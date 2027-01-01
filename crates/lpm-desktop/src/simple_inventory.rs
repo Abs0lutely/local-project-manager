@@ -26,6 +26,7 @@ pub fn is_simple_request(raw: &Value) -> bool {
                 | "scope.simple_stop"
                 | "scope.simple_finish"
                 | "scope.simple_list"
+                | "scope.simple_component_rule_advice"
                 | "scope.simple_open_location"
                 | "scope.simple_launch_candidate"
                 | "scope.simple_confirm_entry"
@@ -70,6 +71,11 @@ fn valid_candidate_id(value: &Value) -> Option<&str> {
     value.as_str().filter(|id| {
         id.len() == 64 && id.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
     })
+}
+
+fn component_advice_revision(p:&Value)->Option<i64>{
+    let o=p.as_object().filter(|o|o.len()==1)?;
+    o.get("expected_revision")?.as_i64().filter(|r|*r>0)
 }
 
 fn launch_params(params: &Value) -> Option<(&str, Option<(&str, i64)>)> {
@@ -562,6 +568,7 @@ impl SimpleInventory {
             "scope.simple_revoke_same_software" if explicit && component_revoke(&req.params).is_some()=>req.method.as_str(),
             "scope.simple_revoke_project_delivery" if explicit && component_revoke(&req.params).is_some()=>req.method.as_str(),
             "scope.simple_assign_component" if explicit && component_assign(&req.params).is_some()=>req.method.as_str(),
+            "scope.simple_component_rule_advice" if explicit && component_advice_revision(&req.params).is_some()=>req.method.as_str(),
             "scope.simple_revoke_resource" if explicit && component_revoke(&req.params).is_some()=>req.method.as_str(),
             "scope.simple_revoke_component" if explicit && component_revoke(&req.params).is_some()=>req.method.as_str(),
             "scope.simple_set_ignored" if explicit && visibility_change(&req.params).is_some() => req.method.as_str(),
@@ -594,6 +601,7 @@ impl SimpleInventory {
             | "scope.simple_batch_visibility_undo"
             | "scope.simple_assign_resource"
             | "scope.simple_assign_component"
+            | "scope.simple_component_rule_advice"
             | "scope.simple_revoke_resource"
             | "scope.simple_assign_project_delivery"
             | "scope.simple_revoke_project_delivery"
@@ -774,6 +782,14 @@ impl SimpleInventory {
                     catalog.revoke_project_delivery(target,revision)
                 }
             });
+            return match result{Ok(value)=>json!({"jsonrpc":"2.0","id":req.id,"result":value}),Err(e)=>fault(req.id,rpc_code(e.code),e.code,&e.message)};
+        }
+        if method=="scope.simple_component_rule_advice"{
+            if !self.normal_location{return fault(req.id,-32014,"ERR_AUTH_DENIED","只允许普通项目库查看配套纠错建议。")}
+            if self.has_active_scan_batch(){return fault(req.id,-32000,"ERR_BUSY","请等待本轮盘点结束。")}
+            let revision=component_advice_revision(&req.params).expect("validated");
+            let result=bound.as_ref().expect("bound").normal_cwd_catalog().and_then(|catalog|catalog.component_rule_advice(revision));
+            if self.has_active_scan_batch(){return fault(req.id,-32000,"ERR_BUSY","请等待本轮盘点结束。")}
             return match result{Ok(value)=>json!({"jsonrpc":"2.0","id":req.id,"result":value}),Err(e)=>fault(req.id,rpc_code(e.code),e.code,&e.message)};
         }
         if matches!(method,"scope.simple_assign_component"|"scope.simple_revoke_component"){
@@ -1362,4 +1378,29 @@ fn ordinary_batch_visibility_waits_for_active_scan(){
         let r=host.dispatch(json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}));
         assert_eq!(r["error"]["data"]["internal_code"],"ERR_BUSY","{method}: {r}");
     }
+}
+
+#[cfg(test)]
+#[test]
+fn ordinary_component_advice_boundary_read_only_and_waits_for_scan(){
+    let temp=tempfile::tempdir().unwrap();let missing=temp.path().join("never-created");
+    let method="scope.simple_component_rule_advice";
+    let host=SimpleInventory::new_normal(missing.clone(),false);
+    for p in [json!({}),json!({"expected_revision":0}),json!({"expected_revision":"2"}),
+        json!({"expected_revision":2,"root":"G:/arbitrary"}),json!({"expected_revision":2,"confirm":true})]{
+        let req=json!({"jsonrpc":"2.0","id":1,"method":method,"params":p});assert!(is_simple_request(&req));
+        assert_eq!(host.dispatch(req)["error"]["code"],-32602);assert!(!missing.exists());
+    }
+    let valid=json!({"jsonrpc":"2.0","id":1,"method":method,"params":{"expected_revision":2}});
+    assert_eq!(super::dispatch(&missing,valid.clone())["error"]["code"],-32601);assert!(!missing.exists());
+    let db=temp.path().join("catalog");fs::create_dir(&db).unwrap();lpm_core::initialize(&db).unwrap();
+    let host=SimpleInventory::new_normal(db.clone(),false);
+    *host.scan_batch.lock().unwrap()=Some(ScanBatch{id:"0000000000000001".into(),stop:Arc::new(ScanCancellation::default()),scope:ScanScope::FixedVolumes});
+    let busy=host.dispatch(valid);assert_eq!(busy["error"]["data"]["internal_code"],"ERR_BUSY");
+    let listing=QualificationCatalog::open(&db).unwrap().list_normal_roles().unwrap();let revision=listing["global_revision"].as_i64().unwrap();
+    *host.scan_batch.lock().unwrap()=None;
+    let req=json!({"jsonrpc":"2.0","id":1,"method":method,"params":{"expected_revision":revision}});
+    assert_eq!(SimpleInventory::new(db.clone(),false).dispatch(req.clone())["error"]["data"]["internal_code"],"ERR_AUTH_DENIED");
+    let value=host.dispatch(req);assert_eq!(value["result"]["pure_read"],true);assert_eq!(value["result"]["writes_rules"],false);
+    assert_eq!(QualificationCatalog::open(&db).unwrap().list_normal_roles().unwrap(),listing);
 }

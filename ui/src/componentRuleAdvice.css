@@ -1,0 +1,40 @@
+.component-rule-advice {
+  min-width: 0;
+  margin-block: .45rem;
+}
+.component-rule-advice .component-advice-examples {
+  padding: 0;
+  margin: .65rem 0;
+  list-style: none;
+  display: grid;
+  gap: .55rem;
+}
+.component-rule-advice .component-advice-examples > li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  gap: .55rem;
+  align-items: stretch;
+  margin: 0;
+}
+.component-rule-advice .component-advice-examples .original-path.component-advice-path {
+  display: block;
+  box-sizing: border-box;
+  min-width: 0;
+  margin: 0;
+  padding: .55rem .65rem;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  line-height: 1.5;
+}
+.component-rule-advice .component-advice-arrow {
+  align-self: center;
+}
+@media (max-width: 720px) {
+  .component-rule-advice .component-advice-examples > li {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .component-rule-advice .component-advice-arrow {
+    justify-self: center;
+    transform: rotate(90deg);
+  }
+}

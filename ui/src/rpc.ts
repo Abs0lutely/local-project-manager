@@ -36,6 +36,7 @@ type Params = {
  "scope.simple_assign_project_delivery":{main_id:string;website_id:string;expected_revision:number;confirm:true};
  "scope.simple_revoke_project_delivery":{relation_revision:number;expected_revision:number;confirm:true};
  "scope.simple_assign_component":{candidate_id:string;owner_id:string;expected_revision:number;confirm:true};
+ "scope.simple_component_rule_advice":{expected_revision:number};
  "scope.simple_revoke_resource":{relation_revision:number;expected_revision:number;confirm:true};
  "scope.simple_revoke_component":{relation_revision:number;expected_revision:number;confirm:true};
  "scope.simple_set_ignored":{candidate_id:string;ignored:boolean;expected_revision:number};

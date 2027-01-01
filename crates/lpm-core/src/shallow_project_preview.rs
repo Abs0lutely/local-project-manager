@@ -52,6 +52,14 @@ pub fn preview_shallow_projects(root: &Path) -> Result<Value, CoreError> {
 pub(crate) struct TrustedShallowReport(Value, crate::provisional_library::portable_roles::ObservedDocuments);
 
 impl TrustedShallowReport {
+    // Linux acceptance fixtures have real scanner facts but no Windows
+    // drive picker. After classification, relabel ONLY their display scope
+    // for the normal Windows catalogue projection. Not compiled in production.
+    #[cfg(all(test,target_os="linux"))]
+    pub(crate) fn qa_advice_scope_label(&mut self, label:&str) {
+        assert!(label.starts_with("G:\\QA-Component-Advice-"));
+        self.0["root_path"]=json!(label);
+    }
     pub(crate) fn into_json(self) -> Value { self.0 }
     pub(crate) fn as_json(&self) -> &Value { &self.0 }
     pub(crate) fn classify_python_projects(&mut self, root:&Path, instance:Option<&str>) {
