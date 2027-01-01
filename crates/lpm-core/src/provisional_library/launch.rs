@@ -38,8 +38,7 @@ fn resolve(row:&Value,summary:&Value,report:&Value,id:&str)->R<Target>{
     if current["category"]!="installed"||current["reason"]!=INSTALLED_VERIFIED||current["proof"]!=*proof{return Err(unavailable())}
     let name=entry["basename"].as_str().ok_or_else(unavailable)?;
     let size=entry["size_bytes"].as_u64().ok_or_else(unavailable)?;
-    let prod=proof["display_name"].as_str().ok_or_else(unavailable)?;
-    if independent::candidate(&report["software_candidates"],relative,prod)!=Some((name,size)){return Err(unavailable())}
+    if independent::candidate_for_proof(&report["software_candidates"],relative,proof)!=Some((name,size)){return Err(unavailable())}
     let directory=open_location::resolve(row,summary,report,id)?;
     if directory.file||relative=="."{return Err(unavailable())}
     let instance=directory.target_id.volume_instance.clone().ok_or_else(unavailable)?;

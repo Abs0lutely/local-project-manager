@@ -36,6 +36,8 @@ fn verified_installation_proof(proof: &Value, root: &Value) -> bool {
                 sources.len() == digests.len() && sources.iter().zip(digests).all(|(source, digest)| {
                     source["key_digest"] == *digest
                         && matches!(source["kind"].as_str(), Some("msi_guid" | "traditional_uninstall_registration"))
+                        && source.get("position_source").is_none_or(|position|
+                            source["kind"]=="msi_guid"&&position=="named_msi_product_key_path_version")
                 })
             })
         })

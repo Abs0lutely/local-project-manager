@@ -290,7 +290,11 @@ impl<L> PinnedInstallations<'_, L> {
                         } else {
                             "msi_guid"
                         };
-                        json!({"key_digest":digest,"kind":source})
+                        let mut evidence=json!({"key_digest":digest,"kind":source});
+                        if source=="msi_guid"&&self.snapshot.named_location_digests.contains(*digest){
+                            evidence["position_source"]=json!("named_msi_product_key_path_version");
+                        }
+                        evidence
                     })
                     .collect();
                 Ok(

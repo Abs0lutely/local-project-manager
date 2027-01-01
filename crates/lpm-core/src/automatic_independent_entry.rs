@@ -26,6 +26,40 @@ pub(crate) fn candidate<'a>(software:&'a Value,path:&str,product:&str)->Option<(
     }).collect();
     if entries.len()!=1{return None;}entries.first().copied()
 }
+/// Alternate entry-name basis only for the independently corroborated MSI
+/// location fallback. Never weaken the original literal-name policy.
+fn named_position(proof:&Value)->bool{
+    let Some(sources)=proof["registration_sources"].as_array()else{return false};
+    let Some(digests)=proof["registration_digests"].as_array()else{return false};
+    sources.len()==digests.len()&&sources.iter().zip(digests).all(|(s,d)|s["key_digest"]==*d)&&
+        sources.iter().any(|s|s["kind"]=="msi_guid"&&s["position_source"]=="named_msi_product_key_path_version")
+}
+fn edition_name(product:&str,name:&str)->bool{
+    let lower=name.to_lowercase();
+    let Some(stem)=lower.strip_suffix(".exe")else{return false};
+    if !corresponding(stem,name){return false}
+    let Some(product_words)=words(product)else{return false};
+    let Some(entry_words)=words(stem)else{return false};
+    // An additional single edition word is allowed only when the MSI
+    // corroborates the directory and the actual App Paths points to this EXE.
+    product_words.len()==entry_words.len()+1&&product_words[..entry_words.len()]==entry_words
+}
+pub(crate) fn candidate_for_proof<'a>(software:&'a Value,path:&str,proof:&Value)->Option<(&'a str,u64)>{
+    let product=proof["display_name"].as_str()?;
+    if !named_position(proof)||!path.rsplit('/').next()?.eq_ignore_ascii_case(product){
+        return candidate(software,path,product)
+    }
+    let row=software["candidates"].as_array()?.iter().find(|r|r["relative_root"]==path)?;
+    if row["direct_coverage"]!="completed"||row["observed_gap_in_subtree"]!=false{return None}
+    let mut entries=row["evidence"].as_array()?.iter().filter_map(|v|{
+        if v["kind"]!="exe"||v["name_hint"]!="potential_executable_name"{return None}
+        let p=v["relative_path"].as_str()?;let name=p.rsplit('/').next()?;
+        (parent(p)==path&&(corresponding(product,name)||edition_name(product,name))).then(||Some((name,v["size_bytes"].as_u64()?))).flatten()
+    });
+    let one=entries.next()?;
+    if entries.next().is_some(){return None}
+    Some(one)
+}
 pub(crate) fn classify_with(
     root:&Path,instance:&str,report:&Value,installed:&mut Value,
     registry:impl FnMut(&Path,&str,&Value)->Option<Value>,
@@ -53,8 +87,7 @@ pub(crate) fn classify_with_stop(
         }));
         if inside("bundle_collections")||inside("resource_collections"){continue}
         let proof=&row["proof"];
-        let Some(product)=proof["display_name"].as_str()else{continue};
-        let Some((name,size))=candidate(&report["software_candidates"],path,product)else{continue};
+        let Some((name,size))=candidate_for_proof(&report["software_candidates"],path,proof)else{continue};
         let Some(entry)=pandian_scanner::shallow_independent_entry::observe(root,root_id,instance,path,&proof["directory_identity"],name,size)else{continue};
         let Some(reg)=registry(root,path,&entry)else{continue};
         let v=json!({"policy":POLICY,"entry":entry,"app_paths":reg,"execution_verified":false,"owner_verified":false});
@@ -74,7 +107,8 @@ pub(crate) fn valid(v:&Value,installed:&Value,root:&Value)->bool{
     let flags=p["characteristics"].as_u64().unwrap_or(0);
     let size=e["size_bytes"].as_u64().unwrap_or(0);
     v["policy"]==POLICY&&v["execution_verified"]==false&&v["owner_verified"]==false&&e["execution_verified"]==false&&
-    !name.contains(['/', '\\',':'])&&installed["display_name"].as_str().is_some_and(|product|corresponding(product,name))&&
+    !name.contains(['/', '\\',':'])&&installed["display_name"].as_str().is_some_and(|product|
+        corresponding(product,name)||named_position(installed)&&edition_name(product,name))&&
     d["volume_id"]==root["volume_id"]&&d["file_id"]==installed["directory_identity"]["file_id"]&&
     file["volume_id"]==root["volume_id"]&&file["file_id"].as_str().is_some_and(|f|!f.is_empty())&&file["file_id"]!=d["file_id"]&&
     e["metadata_stamp"]["identity"]==*file&&e["metadata_stamp"]["size"]==e["size_bytes"]&&size>=pandian_scanner::shallow_independent_entry::PE_BYTES_CHECKED&&
@@ -201,3 +235,7 @@ mod tests{
         assert_eq!(solo["group_evidence"]["automatic_installed_classification"]["category"],"installed");
     }
 }
+
+#[cfg(all(test,target_os="linux"))]
+#[path="automatic_independent_entry_p1_tests.rs"]
+mod named_location_p1_tests;

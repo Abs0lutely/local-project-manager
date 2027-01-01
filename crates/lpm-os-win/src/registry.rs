@@ -52,7 +52,7 @@ pub fn read_uninstall_registry()->Result<UninstallInventory,ProbeError> {
     #[cfg(not(windows))] {Err(ProbeError::UnsupportedPlatform)}
 }
 
-/// The typed allowlist prevents querying command, icon, or arbitrary value names.
+/// Typed Uninstall allowlist: no command, icon, or arbitrary value names.
 #[cfg(any(windows,test))]
 #[derive(Clone,Copy,Debug,Eq,PartialEq,Hash)]
 enum Field { DisplayName, Publisher, DisplayVersion, InstallLocation, SystemComponent, WindowsInstaller, ParentKeyName, ReleaseType }
@@ -71,7 +71,8 @@ impl Field {
 struct RawValue { kind:u32, bytes:Vec<u8> }
 
 /// Internal injectable seam. Every key is an opaque handle issued by this
-/// provider; the collector cannot access any location outside the four views.
+/// provider; Uninstall reads stay in four views. The separate optional MSI
+/// product-position probe below reads only literal Path and Version.
 #[cfg(any(windows,test))]
 trait RegistryProvider {
     type View;
@@ -80,6 +81,9 @@ trait RegistryProvider {
     fn next_key(&mut self,view:&Self::View,index:u32)->Result<Option<Vec<u16>>,u32>;
     fn open_key(&mut self,view:&Self::View,name:&[u16])->Result<Self::Key,u32>;
     fn value(&mut self,key:&Self::Key,field:Field)->Result<Option<RawValue>,u32>;
+    // Optional literal product-key evidence; the collector decides when this
+    // bounded, read-only MSI corroboration is applicable.
+    fn named_msi_location(&mut self,_product:&str,_view:RegistryView)->Result<Option<(String,String)>,u32>{Ok(None)}
 }
 #[cfg(any(windows,test))]
 fn text(raw:RawValue)->Result<Option<String>,u32> {
@@ -219,12 +223,35 @@ mod native {
             open(view.key.0,&terminated,KEY_QUERY_VALUE|view.access)
         }
         fn value(&mut self,key:&Key,field:Field)->Result<Option<RawValue>,u32>{
-            let name=wide(field.name());
+            read_raw(key,field.name(),field.max_bytes())
+        }
+        fn named_msi_location(&mut self,product:&str,view:RegistryView)->Result<Option<(String,String)>,u32>{
+            let access=match view{RegistryView::Wow32=>KEY_WOW64_32KEY,RegistryView::Wow64=>KEY_WOW64_64KEY};
+            let path=wide(&format!(r"SOFTWARE\{product}"));
+            let key=match open(HKEY_LOCAL_MACHINE,&path,KEY_QUERY_VALUE|access){
+                Ok(k)=>k,Err(e) if matches!(e,FILE_NOT_FOUND|PATH_NOT_FOUND)=>return Ok(None),Err(e)=>return Err(e)
+            };
+            fn literal(key:&Key,name:&str)->Result<Option<String>,u32>{
+                let Some(raw)=read_raw(key,name,16_384)? else{return Ok(None)};
+                if raw.kind!=REG_SZ_KIND{return Err(INVALID_DATA)}
+                text(raw)
+            }
+            let path=literal(&key,"Path")?;let version=literal(&key,"Version")?;
+            match (path,version){
+                (Some(path),Some(version))=>Ok(Some((path,version))),
+                // Existing but incomplete/conflicting product keys cannot be
+                // silently ignored when another registry view reports a path.
+                _=>Err(INVALID_DATA)
+            }
+        }
+    }
+    fn read_raw(key:&Key,field:&str,limit:usize)->Result<Option<RawValue>,u32>{
+            let name=wide(field);
             let mut kind=0;let mut length=0;
             let r=unsafe{RegQueryValueExW(key.0,name.as_ptr(),null(),&mut kind,null_mut(),&mut length)};
             if r==FILE_NOT_FOUND{return Ok(None);}
             if r!=ERROR_SUCCESS{return Err(r);}
-            if length as usize>field.max_bytes(){return Err(MORE_DATA);}
+            if length as usize>limit{return Err(MORE_DATA);}
             if length==0{return Ok(Some(RawValue{kind,bytes:Vec::new()}));}
             let mut buf=vec![0;length as usize];
             let r=unsafe{RegQueryValueExW(key.0,name.as_ptr(),null(),&mut kind,buf.as_mut_ptr(),&mut length)};
@@ -234,7 +261,6 @@ mod native {
             if length as usize>buf.len(){return Err(MORE_DATA);}
             buf.truncate(length as usize);
             Ok(Some(RawValue{kind,bytes:buf}))
-        }
     }
 }
 #[cfg(test)]

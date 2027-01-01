@@ -30,6 +30,9 @@ pub struct InstallationSnapshot {
     pub field_errors: usize,
     /// Positive traditional sources, indexed only by the normalized slot/key digest.
     pub traditional_digests: BTreeSet<String>,
+    /// MSI uninstall records whose missing ARP location was recovered from a
+    /// same-machine literal product key, with a matching MSI version.
+    pub named_location_digests: BTreeSet<String>,
 }
 
 pub fn read_installation_registry() -> Result<InstallationSnapshot, ProbeError> {
@@ -138,6 +141,52 @@ fn bounded(v: Option<String>) -> Option<String> {
     v.filter(|s| s.len() <= 256).map(|s| s.trim().to_owned())
 }
 
+// MSI uses only major.minor.build. Accept the documented omitted zero fourth
+// label (some installers persist all four fields in their private key) but
+// refuse different nonzero labels or other vague/prefix version matches.
+#[cfg(any(windows,test))]
+fn same_msi_version(a:&str,b:&str)->bool{
+    if a==b{return true}
+    fn without_zero_label(s:&str)->Option<&str>{
+        let prefix=s.strip_suffix(".0")?;
+        let parts=prefix.split('.').collect::<Vec<_>>();
+        if parts.len()!=3||!parts.iter().zip([255u32,255,65535]).all(|(p,cap)|
+            !p.is_empty()&&p.bytes().all(|b|b.is_ascii_digit())&&p.parse::<u32>().is_ok_and(|n|n<=cap)){
+            return None;
+        }
+        Some(prefix)
+    }
+    without_zero_label(a)==Some(b)||without_zero_label(b)==Some(a)
+}
+// Fallback for machine MSI registrations whose ARP InstallLocation is absent.
+// Some MSI installers expose a literal product key with Path and Version
+// instead. Both Windows registry views must be readable/unambiguous, and the
+// exact MSI version (apart from an omitted zero label) must match the uninstall registration.
+#[cfg(any(windows, test))]
+fn recover_named_msi_path<P: RegistryProvider>(
+    provider:&mut P, product:&str, version:&str,
+)->Option<String>{
+    if product.is_empty()||product.len()>128||!product.chars().any(char::is_alphanumeric)
+        ||product.trim()!=product||!product.chars().all(|c|c.is_alphanumeric()||matches!(c,' '|'-'|'_'|'.')){
+        return None;
+    }
+    let mut selected:Option<String>=None;
+    for view in [RegistryView::Wow32,RegistryView::Wow64]{
+        let Some((path,observed_version))=provider.named_msi_location(product,view).ok()? else{continue};
+        let path=path.trim_end_matches('\\');
+        let b=path.as_bytes();
+        if !same_msi_version(&observed_version,version)||path.len()>4096||b.len()<=3||!b[0].is_ascii_alphabetic()
+            ||b[1]!=b':'||b[2]!=b'\\'||path[3..].split('\\').any(|part|
+                part.is_empty()||part=="."||part==".."||part.ends_with(['.',' '])||
+                part.chars().any(|c|c.is_control()||matches!(c,'/'|':'|'%'|'*'|'?'|'<'|'>'|'|'|'"'))){
+            return None;
+        }
+        if selected.as_ref().is_some_and(|p|!p.eq_ignore_ascii_case(path)){return None}
+        selected=Some(path.to_owned());
+    }
+    selected
+}
+
 #[cfg(any(windows, test))]
 fn collect_installations<P: RegistryProvider>(
     provider: &mut P,
@@ -147,6 +196,8 @@ fn collect_installations<P: RegistryProvider>(
     let mut counts = BTreeMap::new();
     let mut observations = Vec::new();
     let mut traditional_digests = BTreeSet::new();
+    let mut named_location_digests = BTreeSet::new();
+    let mut named_location_attempts=0usize;
     visit(
         provider,
         limit,
@@ -156,7 +207,7 @@ fn collect_installations<P: RegistryProvider>(
         |provider, key, slot, name, _| {
             let mut errors = false;
             let mut invalid = |_: &'static str, _: u32| errors = true;
-            let location = field(
+            let mut location = field(
                 provider,
                 key,
                 Field::InstallLocation,
@@ -189,6 +240,20 @@ fn collect_installations<P: RegistryProvider>(
             let release = field(provider, key, Field::ReleaseType, text, &mut invalid);
             let traditional = msi != Some(true) && traditional_key(name);
             let msi_guid = msi == Some(true) && guid(name);
+            let eligible=!errors && component!=Some(true)&&parent.is_none()&&
+                release.as_deref().is_none_or(|r|r.eq_ignore_ascii_case("product")||r.eq_ignore_ascii_case("application"))&&
+                display.as_deref().is_some_and(|name|!auxiliary(name))&&publisher.is_some()&&version.is_some();
+            let mut named_location=false;
+            // Do not replace a present/invalid location or guess for a
+            // component, user-scope key, or arbitrary traditional product.
+            if eligible&&location.is_none()&&msi_guid&&slot.0==RegistryHive::LocalMachine{
+                if named_location_attempts<64{
+                    named_location_attempts+=1;
+                    location=recover_named_msi_path(provider,display.as_deref().unwrap(),version.as_deref().unwrap());
+                    named_location=location.is_some();
+                    *counts.entry(if named_location{"named_msi_location_recovered"}else{"named_msi_location_unconfirmed"}).or_default()+=1;
+                }else{*counts.entry("named_msi_location_budget").or_default()+=1;}
+            }
             let reason = if errors {
                 "registration_read_error"
             } else if component == Some(true)
@@ -218,6 +283,7 @@ fn collect_installations<P: RegistryProvider>(
                     display.zip(publisher).zip(version).map(
                         |((display_name, publisher), version)| {
                             let key_digest = key_digest(slot, name);
+                            if named_location { named_location_digests.insert(key_digest.clone()); }
                             let source = if traditional {
                                 traditional_digests.insert(key_digest.clone());
                                 "eligible_traditional_uninstall_registration"
@@ -255,6 +321,7 @@ fn collect_installations<P: RegistryProvider>(
         complete,
         field_errors,
         traditional_digests,
+        named_location_digests,
     }
 }
 
@@ -265,3 +332,7 @@ mod tests;
 #[cfg(test)]
 #[path = "registry_traditional_tests.rs"]
 mod traditional_tests;
+
+#[cfg(test)]
+#[path = "registry_named_position_p1_tests.rs"]
+mod named_position_p1_tests;

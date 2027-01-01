@@ -78,6 +78,12 @@ pub(super) fn collect(
                 "basis_report_digest":stored_digest, "owner_verified":false,
                 "execution_verified":false})
         } else if let Some(entry)=proof.get("independent_entry").filter(|v|crate::automatic_independent_entry::valid(v,proof,identity)) {
+            // The additional edition-name path is eligible only when the
+            // saved report proves the same unique direct entry in this folder.
+            let name=entry["entry"]["basename"].as_str().unwrap_or_default();
+            if !proof["display_name"].as_str().is_some_and(|product|crate::automatic_independent_entry::corresponding(product,name))
+                &&crate::automatic_independent_entry::candidate_for_proof(&original["software_candidates"],path,proof)
+                    !=entry["entry"]["size_bytes"].as_u64().map(|size|(name,size)){continue}
             json!({"policy":crate::automatic_independent_entry::POLICY,"basis_report_digest":stored_digest,
                 "entry_basename":entry["entry"]["basename"],"entry_identity":entry["entry"]["file_identity"],
                 "owner_verified":false,"execution_verified":false})
