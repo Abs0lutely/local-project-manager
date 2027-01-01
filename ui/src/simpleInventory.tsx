@@ -1823,7 +1823,7 @@ export function UnclassifiedLibrary({ready,visible,category="unclassified",onCat
    </>}
   </section>:<section className="card simple-library" aria-label={label+"项目库"}><header><div><details><summary>类别说明</summary><p>{ignoredView?"已忽略对象仅从普通项目库隐藏；原类别、识别证据及文件仍保留。可查看详情并恢复显示。":project?"包含自动核对及人工归入的开发项目。自动识别可依据 Python、Rust Cargo、Node 清单及源码文件元数据；人工分类不代表结构、归属、运行或活跃状态已验证。":independent?"包含自动核对及人工归入的独立软件。自动核对可依据安装登记与主入口，或 Conda 同根工具结构；人工分类不代表入口或运行已验证。":installed?"目录与安装注册位置已核对，含已核主入口的独立软件；同一候选不重复计数，配套组件另列。没有匹配不代表未安装。":component?"显示自动角色配套，以及你明确指定的专属组件；后者可在主资源详情查看，不重复计为主项。自动角色不自动推断专属关系。":archive?"包含自动核对及人工归入的安装包及归档。自动核对可依据 ZIP/MSI 容器结构；人工分类不代表格式、载荷或可安装性已验证。":model?"包含自动核对及人工归入的 AI 模型。自动核对可依据 GGUF 或 Safetensors 结构；人工分类不代表格式、权重、用途或运行已验证。":resource?"包含自动核对及人工归入的资料与资源。自动核对可依据 Obsidian 配置与笔记结构；人工分类不代表结构已验证，不读取笔记正文。":bundle?"包含自动核对及人工归入的整合包。自动核对可依据启动引用、运行组件、应用及资源结构；人工分类不代表结构、运行或权重已验证。":"包含尚缺可靠类别证据或人工归入未分类的对象，不把名称线索或人工决定冒充已验证资产。"}</p></details></div><button type="button" disabled={!ready||loading} onClick={()=>setRefresh(x=>x+1)}>刷新{label}</button></header>
   <AddMissingItem ready={ready&&!loading} onLocate={id=>locateItem(id)} onAdded={(id,cat)=>locateItem(id,cat)}/>
-  <ComponentRuleAdvice revision={revision} ready={ready&&!loading&&visible}/>
+  <ComponentRuleAdvice revision={revision} ready={ready&&!loading&&visible} onSaved={refreshEntryEligibility}/>
   {!!rows.length&&<details><summary>{label} · 当前显示 <ResultCount value={shown.length}/> 项</summary><p>{tally}</p></details>}
   <p role="status">{ready?status:"先在首页开始盘点，创建本地项目库。"}</p>
   <div className="actions">

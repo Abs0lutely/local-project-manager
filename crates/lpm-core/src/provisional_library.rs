@@ -409,6 +409,7 @@ mod batch_category;
 mod batch_visibility;
 mod manual_visibility;
 mod exclusive_components;
+pub(crate) use exclusive_components::ordinary_component_draft_item;
 mod manual_items;
 mod manual_undo;
 mod refresh_observation;

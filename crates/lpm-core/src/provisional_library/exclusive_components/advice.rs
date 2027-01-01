@@ -1,9 +1,10 @@
 //! Read-only advice from the *two most recent* ordinary exclusive corrections.
-//! No rule draft, recognition change, or relation is created. The first supported
+//! Deriving advice itself creates no draft, recognition change or relation. The first supported
 //! shape is a verified Node/Rust root with a separately verified Obsidian vault
 //! strictly inside it. All other shapes remain available for manual correction.
 use super::*;
 use crate::provisional_library::{manual_category,report_snapshot,resource_collections};
+pub(crate) mod draft;
 
 fn response(revision:i64,reason:&str,suggestion:Value)->Value {
     json!({"revision":revision,"state":if suggestion.is_null(){"insufficient"}else{"available"},

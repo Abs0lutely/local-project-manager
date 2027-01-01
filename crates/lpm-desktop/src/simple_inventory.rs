@@ -27,6 +27,8 @@ pub fn is_simple_request(raw: &Value) -> bool {
                 | "scope.simple_finish"
                 | "scope.simple_list"
                 | "scope.simple_component_rule_advice"
+                | "scope.simple_component_draft_preview"
+                | "scope.simple_component_draft_save"
                 | "scope.simple_open_location"
                 | "scope.simple_launch_candidate"
                 | "scope.simple_confirm_entry"
@@ -77,6 +79,12 @@ fn component_advice_revision(p:&Value)->Option<i64>{
     let o=p.as_object().filter(|o|o.len()==1)?;
     o.get("expected_revision")?.as_i64().filter(|r|*r>0)
 }
+fn component_draft_save(p:&Value)->Option<(i64,&str,bool)>{
+    let o=p.as_object().filter(|o|o.len()==3)?;
+    let revision=o.get("expected_revision")?.as_i64().filter(|r|*r>0)?;
+    Some((revision,valid_candidate_id(o.get("digest")?)?,o.get("confirm")?.as_bool()?))
+}
+
 
 fn launch_params(params: &Value) -> Option<(&str, Option<(&str, i64)>)> {
     let fields = params.as_object()?;
@@ -569,6 +577,8 @@ impl SimpleInventory {
             "scope.simple_revoke_project_delivery" if explicit && component_revoke(&req.params).is_some()=>req.method.as_str(),
             "scope.simple_assign_component" if explicit && component_assign(&req.params).is_some()=>req.method.as_str(),
             "scope.simple_component_rule_advice" if explicit && component_advice_revision(&req.params).is_some()=>req.method.as_str(),
+            "scope.simple_component_draft_preview" if explicit && component_advice_revision(&req.params).is_some()=>req.method.as_str(),
+            "scope.simple_component_draft_save" if explicit && component_draft_save(&req.params).is_some()=>req.method.as_str(),
             "scope.simple_revoke_resource" if explicit && component_revoke(&req.params).is_some()=>req.method.as_str(),
             "scope.simple_revoke_component" if explicit && component_revoke(&req.params).is_some()=>req.method.as_str(),
             "scope.simple_set_ignored" if explicit && visibility_change(&req.params).is_some() => req.method.as_str(),
@@ -602,6 +612,8 @@ impl SimpleInventory {
             | "scope.simple_assign_resource"
             | "scope.simple_assign_component"
             | "scope.simple_component_rule_advice"
+                | "scope.simple_component_draft_preview"
+                | "scope.simple_component_draft_save"
             | "scope.simple_revoke_resource"
             | "scope.simple_assign_project_delivery"
             | "scope.simple_revoke_project_delivery"
@@ -790,6 +802,19 @@ impl SimpleInventory {
             let revision=component_advice_revision(&req.params).expect("validated");
             let result=bound.as_ref().expect("bound").normal_cwd_catalog().and_then(|catalog|catalog.component_rule_advice(revision));
             if self.has_active_scan_batch(){return fault(req.id,-32000,"ERR_BUSY","请等待本轮盘点结束。")}
+            return match result{Ok(value)=>json!({"jsonrpc":"2.0","id":req.id,"result":value}),Err(e)=>fault(req.id,rpc_code(e.code),e.code,&e.message)};
+        }
+        if matches!(method,"scope.simple_component_draft_preview"|"scope.simple_component_draft_save"){
+            if !self.normal_location{return fault(req.id,-32014,"ERR_AUTH_DENIED","只允许普通项目库从已核配套纠错创建禁用草案。")}
+            if self.has_active_scan_batch(){return fault(req.id,-32000,"ERR_BUSY","请等待本轮盘点结束。")}
+            let result=bound.as_ref().expect("bound").normal_cwd_catalog().and_then(|catalog|{
+                if method=="scope.simple_component_draft_preview"{
+                    catalog.component_rule_draft_preview(component_advice_revision(&req.params).expect("validated"))
+                }else{
+                    let (revision,digest,confirm)=component_draft_save(&req.params).expect("validated");
+                    catalog.component_rule_draft_save(revision,digest,confirm)
+                }
+            });
             return match result{Ok(value)=>json!({"jsonrpc":"2.0","id":req.id,"result":value}),Err(e)=>fault(req.id,rpc_code(e.code),e.code,&e.message)};
         }
         if matches!(method,"scope.simple_assign_component"|"scope.simple_revoke_component"){
@@ -1404,3 +1429,6 @@ fn ordinary_component_advice_boundary_read_only_and_waits_for_scan(){
     let value=host.dispatch(req);assert_eq!(value["result"]["pure_read"],true);assert_eq!(value["result"]["writes_rules"],false);
     assert_eq!(QualificationCatalog::open(&db).unwrap().list_normal_roles().unwrap(),listing);
 }
+
+#[cfg(test)]
+mod ordinary_component_draft_boundary;

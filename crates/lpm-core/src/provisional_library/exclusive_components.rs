@@ -10,6 +10,7 @@ mod shared_resources;
 mod project_deliveries;
 mod same_software_merge;
 mod advice;
+pub(crate) use advice::draft::list_item as ordinary_component_draft_item;
 pub(super) mod independent_pin;
 const FORMAT:&str="ordinary_exclusive_component_v1";
 fn invalid()->crate::CoreError{err("ERR_VALIDATION","专属配套关系无效。请选择两个不同的已保存对象。")}

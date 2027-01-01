@@ -1,5 +1,6 @@
 import {useEffect,useRef,useState} from "react";
 import {rpc,Json,JsonObject} from "./rpc";
+import {ORDINARY_DRAFT_FORMAT,OrdinaryComponentDraftCard} from "./componentRuleAdvice";
 const obj=(v:Json|undefined):JsonObject=>v&&typeof v==="object"&&!Array.isArray(v)?v:{};
 const arr=(v:Json|undefined):JsonObject[]=>Array.isArray(v)?v.map(obj):[];
 const str=(v:Json|undefined)=>typeof v==="string"?v:"";
@@ -43,7 +44,7 @@ export function PersonalDraftList({ready,visible,onChanged}:{ready:boolean;visib
  useEffect(()=>{if(ready&&visible){setPlan({});setSim({});setTogglePlan({});void refresh()}},[ready,visible]);
  const revision=typeof data.revision==="number"?data.revision:0;
  async function act(row:JsonObject,mode:"simulate"|"withdraw"|"enable"|"disable"){
-  if(lock.current||((mode==="disable")?row.state!=="enabled_advice":row.state!=="disabled_draft"))return;lock.current=true;setBusy(true);setSelected(str(row.id));setPlan({});setSim({});setTogglePlan({});setError("");setNotice("");
+  if(row.variant===ORDINARY_DRAFT_FORMAT||lock.current||((mode==="disable")?row.state!=="enabled_advice":row.state!=="disabled_draft"))return;lock.current=true;setBusy(true);setSelected(str(row.id));setPlan({});setSim({});setTogglePlan({});setError("");setNotice("");
   try{if(mode==="simulate"){const s=obj(obj(row.manifest).source);const r=obj(await rpc("rules.personal_simulate",{id:str(row.id),root_id:str(s.root_id),session_id:str(s.session_id),expected_revision:revision}));setSim(obj(r.simulation))}
    else if(mode==="withdraw")setPlan(obj(await rpc("rules.personal_withdraw_preview",{id:str(row.id),expected_revision:revision})))
    else {const s=obj(obj(row.manifest).source);const q={id:str(row.id),root_id:str(s.root_id),session_id:str(s.session_id),expected_revision:revision,enabled:mode==="enable"};const r=obj(await rpc("rules.personal_advice_preview",q));setTogglePlan({...r,request:q})}
@@ -61,11 +62,11 @@ export function PersonalDraftList({ready,visible,onChanged}:{ready:boolean;visib
    setTogglePlan({});onChanged();await refresh()
   }catch(e){setError(String(e));setTogglePlan({})}finally{lock.current=false;setBusy(false)}
  }
- return <section className="card" aria-label="个人禁用草案"><h3>个人规则草案与待审建议</h3><p>默认保存为禁用草案。只有另行明确启用后，才在原物理范围的普通单根扫描中提供配套待审建议；不是自动归属或完整 T3 优先级裁决。最多同时启用4条个人待审建议与4个外部规则包，两者分别提供归属建议和分类证据；分段、多根扫描暂不支持。创建新草案或首次启用前须暂停外部分类规则，重新用内置分类扫描；已启用的规则可并存。部分专业登记仍须先禁用附加规则再重扫。</p>
+ return <section className="card" aria-label="个人禁用草案"><h3>个人规则草案与待审建议</h3><p>普通配套草案只保存和查看历史条件，不能启用或模拟。已登记项目的个人草案默认禁用，只有另行明确启用后，才在原物理范围的普通单根扫描中提供配套待审建议；不是自动归属或完整 T3 优先级裁决。最多同时启用4条个人待审建议与4个外部规则包，两者分别提供归属建议和分类证据；分段、多根扫描暂不支持。创建新草案或首次启用前须暂停外部分类规则，重新用内置分类扫描；已启用的规则可并存。部分专业登记仍须先禁用附加规则再重扫。</p>
  <button disabled={!ready||busy} onClick={()=>{setPlan({});setSim({});void refresh()}}>刷新个人草案</button>
  {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
- {arr(data.items).length===0&&<p>暂无个人草案。从发现中心的人工纠正学习建议开始。</p>}
- {arr(data.items).map(row=>{const m=obj(row.manifest),condition=obj(m.condition),source=obj(m.source);return <article key={str(row.id)} className="question-card"><h4>{row.state==="withdrawn"?"已撤回（保留历史）":row.state==="disabled_draft"?"已保存 · 禁用":row.state==="enabled_advice"?"已启用 · 仅待审建议":"草案证据不可核实"}</h4>
+ {arr(data.items).length===0&&<p>暂无个人草案。从普通项目库的配套纠错建议或发现中心的学习建议开始。</p>}
+ {arr(data.items).map(row=>{if(row.variant===ORDINARY_DRAFT_FORMAT)return <OrdinaryComponentDraftCard key={str(row.id)} row={row}/>;const m=obj(row.manifest),condition=obj(m.condition),source=obj(m.source);return <article key={str(row.id)} className="question-card"><h4>{row.state==="withdrawn"?"已撤回（保留历史）":row.state==="disabled_draft"?"已保存 · 禁用":row.state==="enabled_advice"?"已启用 · 仅待审建议":"草案证据不可核实"}</h4>
  <p>精确相对位置：{str(condition.exact_relative_component_path)||"未知"}；父项目入口条件：{Array.isArray(condition.parent_entry_structure)?condition.parent_entry_structure.map(e=>Array.isArray(e)?(e[0]==="primary"?"主入口":"辅助入口")+" · "+str(e[1]):"未知").join("；"):"未知"}。已确认样本 {arr(source.sample_refs).length} 例。</p><p>登记范围：<span className="pl-path">{str(row.scope_path_current_registration)||"当前找不到登记范围"}</span>；扫描 {str(source.session_id).slice(0,10)}{row.source_session_is_current_baseline===true?"（仍为当前基线，尚需复核）":"（已非当前基线）"}。</p>
  <p>只能在上述物理扫描范围内生成建议。禁用草案的原始结构模拟不能跨轮复用；已启用时每次新扫描都重新核对原样本和本轮证据，不会在其他目录生效。</p>
  <div className="actions"><button disabled={busy||row.state!=="disabled_draft"||row.source_session_is_current_baseline!==true} onClick={()=>void act(row,"simulate")}>重新查看只读模拟</button><button disabled={busy||row.state!=="disabled_draft"} onClick={()=>void act(row,"withdraw")}>预览撤回草案</button><button disabled={busy||row.state!=="disabled_draft"||row.source_session_is_current_baseline!==true} onClick={()=>void act(row,"enable")}>预览启用待审建议</button><button disabled={busy||row.state!=="enabled_advice"} onClick={()=>void act(row,"disable")}>预览禁用待审建议</button><button disabled title="个人自动归属与完整优先级裁决尚未支持">暂不支持自动归属</button></div>

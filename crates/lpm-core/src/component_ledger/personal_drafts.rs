@@ -232,7 +232,7 @@ pub(crate) fn list(data:&Path,p:&Value)->R<Value>{
  let ids=q.query_map([],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;if ids.len()>64{return Err(bad())}
  let mut items=vec![];
  let active=super::personal_advice::active(&t);
- for id in ids{match load_base(&t,&id){Ok((m,withdrawn,enabled)) if active.as_ref().is_ok_and(|a|enabled==a.iter().any(|x|x.id==id)) && !(withdrawn&&enabled)=>{
+ for id in ids{if let Some(item)=crate::provisional_library::ordinary_component_draft_item(&t,&id,r)?{items.push(item);continue;}match load_base(&t,&id){Ok((m,withdrawn,enabled)) if active.as_ref().is_ok_and(|a|enabled==a.iter().any(|x|x.id==id)) && !(withdrawn&&enabled)=>{
   let current:Option<(String,Option<String>)>=t.query_row("SELECT path,last_baseline_scan_id FROM scan_roots WHERE id=?",[strv(&m["source"],"root_id")?],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
   let same=current.as_ref().and_then(|x|x.1.as_deref())==m["source"]["session_id"].as_str();
   items.push(json!({"id":id,"state":if withdrawn{"withdrawn"}else if enabled{"enabled_advice"}else{"disabled_draft"},"manifest":m,"manifest_sha256":digest(&m),"activation_supported":!withdrawn,"is_enabled":enabled,
