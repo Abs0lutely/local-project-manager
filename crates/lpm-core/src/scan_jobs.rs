@@ -169,16 +169,20 @@ pub fn cancel(data:&Path,p:&Value)->R<Value>{
  else if state=="running"||state=="canceling"{t.execute("UPDATE tasks SET cancel_requested=1,status='canceling' WHERE id=?",[id])?;}
  t.commit()?;let mut v=status(data,p)?;v["request_checkpoint"]=json!(at);v["accepted_transition"]=json!(match state.as_str(){"queued"=>"canceled","running"|"canceling"=>"canceling",_=>"already_finished"});Ok(v)
 }
-pub(crate) fn observe(data:&Path,task:&str,n:usize)->R<bool>{
- let c=connection(data,true)?;
+pub(crate) fn observe(data:&Path,task:&str,n:usize,open:&mut pandian_m1_session_evidence::scan_profile::Accumulator,checkpoint:&mut pandian_m1_session_evidence::scan_profile::Accumulator)->R<bool>{
+ let c=open.measure(||connection(data,true))?;
+ checkpoint.measure(||{
  c.execute("UPDATE tasks SET progress_done=? WHERE id=? AND status='running' AND cancel_requested=0",params![n,task])?;
  let (state,cancel,_,_)=read(&c,task)?;Ok(cancel||state!="running")
+ })
 }
 pub(super) fn still_same(c:&Connection,r:&Value)->R<bool>{
  let current:Option<(String,Option<String>,u8,String,bool)>=c.query_row("SELECT path,volume_id,max_depth,exclude_patterns_json,is_enabled FROM scan_roots WHERE id=?",[r["id"].as_str().unwrap_or("")],|v|Ok((v.get(0)?,v.get(1)?,v.get(2)?,v.get(3)?,v.get(4)?))).optional()?;
  Ok(current.is_some_and(|(p,v,d,e,on)|on&&json!(p)==r["path"]&&json!(v)==r["volume"]&&json!(d)==r["depth"]&&json!(e)==r["exclude"]))
 }
 pub fn run(data:&Path,p:&Value)->R<Value>{
+ use pandian_m1_session_evidence::scan_profile::Span;
+ let profile_total=Span::start();
  object(p,&["task_id"])?;let id=task_id(p)?;
  let _metadata=crate::metadata_guard::acquire(data)?;
  let mut c=connection(data,true)?;let t=c.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -237,7 +241,10 @@ pub fn run(data:&Path,p:&Value)->R<Value>{
    config["batch_entries_enumerated"]=json!(batch_entries);config["batch_observation_rows_retained"]=json!(total_rows);
    c.execute("UPDATE tasks SET checkpoint_json=?,progress_done=0 WHERE id=?",params![config.to_string(),id])?;
    drop(c);
-   match crate::discovery::observe_root(data,&json!({"root_id":rid,"confirm":true}),Some(id),cap){
+   let profile_fs=Span::start();
+   let observed=crate::discovery::observe_root(data,&json!({"root_id":rid,"confirm":true}),Some(id),cap);
+   profile_fs.finish("observe_root_inclusive",observed.as_ref().ok().and_then(|o|o.snapshot["run"]["entries_enumerated"].as_u64()).unwrap_or(0) as usize);
+   match observed{
      Ok(mut o)=>{
        let entries=o.snapshot["run"]["entries_enumerated"].as_u64()
          .and_then(|n|usize::try_from(n).ok()).ok_or_else(||err("ERR_DB_INCOMPATIBLE","扫描计数不可验证"))?;
@@ -268,7 +275,9 @@ pub fn run(data:&Path,p:&Value)->R<Value>{
  c.execute("UPDATE tasks SET checkpoint_json=? WHERE id=?",params![config.to_string(),id])?;drop(c);
  // Phase two: one scoped registry/menu inventory shared by all successful filesystem snapshots.
  let options=evidence_options(data,id)?;
+ let profile_fusion=Span::start();
  let fusion=crate::discovery::fuse_batch(data,id,&observations,options,canceled);
+ profile_fusion.finish("batch_fusion_inclusive",fusion.len());
  let mut by_root:std::collections::BTreeMap<_,_>=fusion.into_iter().map(|(id,a,b,c)|(id,(a,b,c))).collect();
  let mut expected=initial.unwrap_or(0);
  // Phase three: publish each root in its own formal session. If global revision changed externally, all remaining roots fail closed.
@@ -277,7 +286,10 @@ pub fn run(data:&Path,p:&Value)->R<Value>{
     let Some((recognition,sources,policy))=by_root.remove(&rid)else{
        result.push(json!({"root_id":rid,"status":"failed","reason":"shared_fusion_missing"}));final_state="failed";continue
     };
-    match crate::discovery::publish_observed(data,obs,Some(id),expected,recognition,sources,policy){
+    let profile_publish=Span::start();
+    let published=crate::discovery::publish_observed(data,obs,Some(id),expected,recognition,sources,policy);
+    profile_publish.finish("root_publish_inclusive",if published.is_ok(){1}else{0});
+    match published{
      Ok(v)=>{expected=v["staging"]["global_revision"].as_i64().unwrap_or(expected+1);if v["status"]=="canceled"{final_state="canceled"}result.push(v);}
      Err(e)=>{result.push(json!({"root_id":rid,"status":"failed","reason":e.code}));if final_state!="canceled"{final_state="failed"}if e.code=="ERR_STALE_REVISION"{break}}
     }
@@ -296,7 +308,9 @@ pub fn run(data:&Path,p:&Value)->R<Value>{
  // any previously observed checkpoint if a later failed scope produced
  // no snapshot; do not invent an estimate or total.
  t.execute("UPDATE tasks SET status=?,checkpoint_json=?,progress_done=max(progress_done,?),finished_at=datetime('now') WHERE id=?",params![final_state,config.to_string(),batch_entries,id])?;t.commit()?;
- status(data,p)
+ let final_receipt=status(data,p);
+ profile_total.finish("batch_run_inclusive",batch_entries);
+ final_receipt
 }
 
 pub(crate) fn scope_plan_for_root(data:&Path,task:&str,root:&str)->R<Option<Value>>{

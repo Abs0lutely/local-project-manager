@@ -7,6 +7,8 @@ mod native_stage;
 mod nested_proof;
 mod nested_stage;
 mod source_policy;
+#[doc(hidden)]
+pub mod scan_profile;
 pub use pandian_start_menu::MenuLimits;
 use pandian_m1_win_providers::{ObservedDir,ObservedFile,Request};
 use pandian_recognize_m1_dev::{recognize,Input,Rules};
@@ -170,6 +172,8 @@ pub fn collect_session_paged(scopes:&[ScannedRoot<'_>],includes:Includes,menu_li
     collect_session_with_rules(scopes,includes,menu_limits,stop,None)
 }
 pub fn collect_session_with_rules(scopes:&[ScannedRoot<'_>],includes:Includes,menu_limits:MenuLimits,mut stop:impl FnMut()->bool,active:Option<&Rules>)->Result<SessionResult,Error>{
+    let profile_session=scan_profile::Span::start();
+    let profile_prepare=scan_profile::Span::start();
     if scopes.is_empty()||scopes.len()>ROOTS_CAP||includes.windows_start_menu&&!includes.windows_installation_evidence{return Err(Error::InvalidRoots)}
     let mut stable=BTreeSet::new();
     let mut physical_roots=BTreeSet::new();
@@ -223,8 +227,12 @@ pub fn collect_session_with_rules(scopes:&[ScannedRoot<'_>],includes:Includes,me
     let (mut work,requests):(Vec<_>,Vec<_>)=prepared.into_iter().map(|p|{
         ((p.rid,p.input,p.complete,p.done,p.total,p.available,p.coverage),p.req)
     }).unzip();
+    profile_prepare.finish("evidence_input_preparation",requests.len());
     let mut user_canceled=stop();
+    let profile_registry=scan_profile::Span::start();
     let registry=if user_canceled{pandian_m1_win_providers::RegistrySession::default()}else{pandian_m1_win_providers::prepare_registry(&requests)};
+    profile_registry.finish("registry_session",requests.len());
+    let profile_menu=scan_profile::Span::start();
     let mut physical_counts=BTreeMap::new();
     for f in requests.iter().flat_map(|r|r.inputs.iter()){
         *physical_counts.entry((&f.volume_id,&f.file_id)).or_insert(0usize)+=1;
@@ -234,6 +242,7 @@ pub fn collect_session_with_rules(scopes:&[ScannedRoot<'_>],includes:Includes,me
     let menu_result=pandian_start_menu::collect_paged(&menu_files,menu_attempted,menu_limits,||{
         user_canceled|=stop();user_canceled
     });
+    profile_menu.finish("start_menu_session",menu_result.stats.items);
     let menu=&menu_result.output;
     let menu_empty=includes.windows_start_menu&&!menu_attempted;
     let menu_no_observed_exes=work.iter().all(|(_,_,_,_,total,_,_)|*total==0);
@@ -249,7 +258,10 @@ pub fn collect_session_with_rules(scopes:&[ScannedRoot<'_>],includes:Includes,me
     let mut roots=Vec::new();
     for (req,(rid,ref mut input,complete,done,total,available,coverage)) in requests.iter().zip(work.drain(..)){
         user_canceled|=stop();
+        let profile_native=scan_profile::Span::start();
         let capture=native_stage::capture(req,total,available,done&&includes.windows_installation_evidence&&!user_canceled,includes.windows_start_menu&&!menu_no_observed_exes,&registry,menu);
+        profile_native.finish("native_capture",capture.facts.len());
+        let profile_merge=scan_profile::Span::start();
         let providers=source_policy::policy(includes.windows_installation_evidence,includes.windows_start_menu,!menu_no_observed_exes,done,
             menu_evidence_complete,menu_result.stats.canceled,user_canceled,&capture.counts);
         let current_sources=&providers["sources"];
@@ -259,6 +271,8 @@ pub fn collect_session_with_rules(scopes:&[ScannedRoot<'_>],includes:Includes,me
         let mut stage=evidence::merge_with_menu(input,&capture.facts,complete&&capture.coverage_complete,
             capture.menu_enumerated&&scope_unique_allowed);
         nested_stage::apply(&req.root,&capture,input,&mut stage,complete,&coverage);
+        profile_merge.finish("evidence_merge_and_nested_proof",input.observations.len());
+        let profile_recognition=scan_profile::Span::start();
         let mut normal_entries=BTreeMap::new();
         let mut recognition=if !done||user_canceled{json!({"candidates":[]})}else{
             let mut result=recognize(input,&rules).map_err(|_|Error::RuleInputRejected)?;
@@ -278,6 +292,8 @@ pub fn collect_session_with_rules(scopes:&[ScannedRoot<'_>],includes:Includes,me
             }
             serde_json::to_value(result).map_err(|_|Error::EncodingFailed)?
         };
+        profile_recognition.finish("recognition_roles_encoding",recognition["candidates"].as_array().map_or(0,Vec::len));
+        let profile_projection=scan_profile::Span::start();
         // Add only current-session ordinary file identity for rule-verified
         // primary entries. The persistent bridge applies its own allowlist.
         attach_entry_receipts(&mut recognition,&normal_entries,includes.windows_start_menu,scope_unique_allowed);
@@ -319,8 +335,10 @@ pub fn collect_session_with_rules(scopes:&[ScannedRoot<'_>],includes:Includes,me
             "provider_coverage_complete":if includes.windows_installation_evidence&&done&&cfg!(windows){Some(capture.coverage_complete)}else{None},
             "source_counts":capture.counts,"classification_counts":stage.counts});
         recognition["source_coverage"]=sources.clone();
+        profile_projection.finish("native_receipt_projection",recognition["candidates"].as_array().map_or(0,Vec::len));
         roots.push(RootResult{root_id:rid,recognition,sources,filesystem_complete:complete,normal_entries});
     }
+    profile_session.finish("evidence_session_inclusive",roots.len());
     Ok(SessionResult{roots,session_sources})
 }
 

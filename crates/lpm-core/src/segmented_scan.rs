@@ -141,6 +141,7 @@ fn full(c:&Connection,id:&str)->R<Value>{
  serde_json::from_str(&raw).map_err(|_|state_failed())
 }
 fn keep(data:&Path,id:&str,mut c:Value,nominal:&str,why:Option<&str>)->R<()>{
+ let profile_keep=pandian_m1_session_evidence::scan_profile::Span::start();
  let mut conn=connection(data,true)?;let t=conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
  let (current,requested,_,_)=read(&t,id)?;
  if current!="running"&&current!="canceling"{return Err(stale())}
@@ -154,7 +155,7 @@ fn keep(data:&Path,id:&str,mut c:Value,nominal:&str,why:Option<&str>)->R<()>{
  let terminal=matches!(state,"completed"|"canceled"|"failed");
  t.execute("UPDATE tasks SET status=?1,checkpoint_json=?2,progress_done=?3,finished_at=CASE WHEN ?4 THEN datetime('now') ELSE NULL END WHERE id=?5",
      params![state,raw,c["segmented_progress"]["entries_enumerated"].as_u64().unwrap_or(0),terminal,id])?;
- t.commit()?;Ok(())
+ t.commit()?;profile_keep.finish("segmented_checkpoint_persist",raw.len());Ok(())
 }
 fn recovered(c:&Connection,id:&str,root:&str,session:&str)->R<Option<Value>>{
  let ours:Option<(String,String)>=c.query_row("SELECT s.status,s.summary_json FROM scan_sessions s WHERE s.id=?1 AND s.task_id=?2 AND EXISTS(SELECT 1 FROM scan_coverage v WHERE v.scan_id=s.id AND v.root_id=?3)",
@@ -271,6 +272,7 @@ fn run_step(data:&Path,p:&Value,widen:bool,retry:bool)->R<Value>{
     let mut last_cancel_poll=now.checked_sub(Duration::from_secs(1)).unwrap_or(now);
     let mut probes_since_poll=64usize;
     let mut seen_cancel=false;
+    let profile_segment=pandian_m1_session_evidence::scan_profile::Span::start();
     let out=match chunked::step(&spec,&cursor,Limits{segment_entries:width,directory_entries:segment as usize,max_operations:256,soft_time:Duration::from_millis(duration)},||{
        probes_since_poll+=1;
        if !seen_cancel&&(probes_since_poll>=64||last_cancel_poll.elapsed()>=Duration::from_millis(250)){
@@ -281,6 +283,7 @@ fn run_step(data:&Path,p:&Value,widen:bool,retry:bool)->R<Value>{
        Ok(v)=>v,Err(_)=>{keep(data,id,conf,"failed",Some("segment_observation_or_checkpoint_failed"))?;return crate::scan_jobs::status(data,p)}
     };
     let attempted=out.attempted_entries as u64;
+    profile_segment.finish("segmented_enumeration",out.attempted_entries as usize);
     if attempted>width as u64||part_count.saturating_add(out.completed.len())>MAX_PARTS{
        keep(data,id,conf,"failed",Some("segmented_checkpoint_budget_reached"))?;return crate::scan_jobs::status(data,p)
     }
@@ -377,10 +380,12 @@ fn run_step(data:&Path,p:&Value,widen:bool,retry:bool)->R<Value>{
        let usable_rows=rows.iter().filter(|row|row["identity"]["file_id"].is_string());
        let total=usable_rows.clone().count();
        let preview:Vec<_>=usable_rows.take(25).map(|row|json!({"relative_path":row["path"],"type":row["kind"]})).collect();
+       let profile_preview=pandian_m1_session_evidence::scan_profile::Span::start();
        let provisional=serde_json::from_value::<pandian_recognize_m1_dev::Input>(json!({"schema_version":"1.0","observations":rows}))
          .ok().and_then(|input|pandian_recognize_m1_dev::Rules::compile(None).ok().and_then(|rules|pandian_recognize_m1_dev::recognize(&input,&rules).ok()));
        let candidates=provisional.map(|r|{let v:Vec<_>=r.candidates.iter().filter(|c|c.identity.is_some()&&(!extra_boundary||!gaps.iter().any(|g|g["path"].as_str().is_some_and(|p|overlap(&c.path,p))))).collect();
          json!({"count":v.len(),"sample":v.iter().take(25).map(|c|json!({"path":c.path,"type":c.kind})).collect::<Vec<_>>()})});
+       profile_preview.finish("segmented_preview_recognition",total);
        conf["segmented_private"]["scope_preview"]=json!({"available":true,"filesystem_only_candidate_preview":candidates,"scope_depth":depth,"verified_object_count":total,"sample_limit":25,"objects":preview,"baseline_advanced":false,"partial_boundary":extra_boundary,"can_register":false,"owner_unknown":true,"local_boundaries":gaps.iter().take(25).map(|g|json!({"relative_path":g["path"],"status":g["status"],"reason":g["reason"]})).collect::<Vec<_>>()});
        conf["segmented_progress"]["effective_depth"]=json!(depth);
        conf["segmented_progress"]["verified_object_count"]=json!(total);

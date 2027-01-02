@@ -69,6 +69,9 @@ pub(crate) fn observe_root(data:&Path,p:&Value,batch:Option<&str>,budget:crate::
  if exclusions.iter().any(|v|v.contains(['*','?','\\',':'])||v.split('/').any(|s|s.is_empty()||s=="."||s=="..")){return Err(err("ERR_VALIDATION","仅支持明确相对排除路径"))}
  let root=PathBuf::from(&path);
  let start=Instant::now();
+ use pandian_m1_session_evidence::scan_profile::{Accumulator,Span};
+ let profile_scope=Span::start();
+ let mut profile_open=Accumulator::new();let mut profile_checkpoint=Accumulator::new();
  let mut user_cancel=false;let mut control_failed=false;let mut budget_hit=None;let mut last_check=0usize;let mut last_time=Instant::now();
  let monitor=|n:usize|{if let Some(task)=batch{
    // Unit/native qualification build only. The actual filesystem walker
@@ -78,7 +81,7 @@ pub(crate) fn observe_root(data:&Path,p:&Value,batch:Option<&str>,budget:crate::
    #[cfg(test)] exact_cancel_contract::at_actual_observation(data,task,n);
    if n==0||n-last_check.min(n)>=64||last_time.elapsed()>Duration::from_millis(250){
       last_check=n;last_time=Instant::now();
-      match crate::scan_jobs::observe(data,task,n) {Ok(false)=>{},Ok(true)=>{user_cancel=true},Err(_)=>{control_failed=true}}
+      match crate::scan_jobs::observe(data,task,n,&mut profile_open,&mut profile_checkpoint) {Ok(false)=>{},Ok(true)=>{user_cancel=true},Err(_)=>{control_failed=true}}
    }
  }
  if user_cancel||control_failed{return true;}
@@ -115,6 +118,8 @@ pub(crate) fn observe_root(data:&Path,p:&Value,batch:Option<&str>,budget:crate::
    if actual!=plan["root"]["identity"]{return Err(err("ERR_STALE_REVISION","选择的物理卷或目录已变化"))}
    Some(held)
  }else{None};
+ profile_scope.finish("filesystem_scope_setup",1);
+ let profile_snapshot=Span::start();
  let mut observed=match if let Some(plan)=&scope_plan{
    let root_id=json!({"volume_id":plan["root"]["identity"]["volume_id"],"file_id":plan["root"]["identity"]["file_id"]});
    let protected=plan["exclusion_anchors"].as_array().ok_or_else(||err("ERR_VALIDATION","保护范围缺少"))?.iter().map(|a|{
@@ -136,6 +141,9 @@ pub(crate) fn observe_root(data:&Path,p:&Value,batch:Option<&str>,budget:crate::
      };unavailable_snapshot(state,reason)
    }
  };
+ profile_snapshot.finish("filesystem_snapshot_inclusive",observed["run"]["entries_enumerated"].as_u64().unwrap_or(0) as usize);
+ profile_open.finish("filesystem_control_connection",);
+ profile_checkpoint.finish("filesystem_control_sql",);
  let status=if user_cancel{"canceled"}else if control_failed{"failed"}else{observed["run"]["status"].as_str().unwrap_or("failed")};
  let final_status=status.to_owned();
  if let Some(coverage)=observed["coverage"].as_array_mut(){
@@ -559,6 +567,8 @@ fn recognition_gate(doc:&Value,filesystem_status:&str)->(bool,bool,Value){
  (bounded,unavailable,receipt)
 }
 pub(crate) fn publish_observed_as(data:&Path,o:ObservedRoot,batch:Option<&str>,expected:i64,mut recognition:Value,mut sources:Value,policy:Value,session_id:Option<&str>)->R<Value>{
+ use pandian_m1_session_evidence::scan_profile::Span;
+ let profile_witness=Span::start();
  let (bounded,recognition_failed,gate)=recognition_gate(&recognition,&o.status);
  let filesystem_coverage_complete=o.status=="completed"&&o.snapshot["run"]["incomplete"]==false;
  if sources.is_object(){
@@ -599,6 +609,8 @@ pub(crate) fn publish_observed_as(data:&Path,o:ObservedRoot,batch:Option<&str>,e
    pandian_scanner::observe_file_receipt(&o.root.join(p),limit)
  }).ok_or_else(||err("ERR_STALE_REVISION","发行声明、启动文件或源码身份无法复核；保留原结果"))?}else{BTreeSet::new()};
  let record_witnesses=if status=="completed"{verify_record_witnesses(&o.snapshot,&recognition,&o.volume,|p,limit|pandian_scanner::observe_file_receipt(&o.root.join(p),limit),|p|pandian_scanner::observe_directory_receipt(&if p=="."{o.root.clone()}else{o.root.join(p)})).ok_or_else(||err("ERR_STALE_REVISION","发行清单或成员内容无法复核；保留旧结果"))?}else{BTreeSet::new()};
+ profile_witness.finish("publication_witness_checks",distribution_witnesses.len()+record_witnesses.len());
+ let profile_projection=Span::start();
  // A partial root cannot establish a joint-distribution boundary. Keep
  // independently visible child projects, not a guessed common parent.
  if status!="completed"||!o.snapshot["coverage"].as_array().is_some_and(|v|v.iter().all(|r|r["status"]=="completed")){
@@ -675,7 +687,10 @@ pub(crate) fn publish_observed_as(data:&Path,o:ObservedRoot,batch:Option<&str>,e
  let mut coverage=o.snapshot["coverage"].as_array().ok_or_else(||err("ERR_VALIDATION","覆盖信息缺少"))?.clone();
  if recognition_failed{coverage.push(json!({"path":".","status":"failed","reason":"recognition_projection_unavailable"}));}
  let cov=&coverage;
+ profile_projection.finish("publication_projection",recognition["candidates"].as_array().map_or(0,Vec::len));
+ let profile_commit=Span::start();
  let receipt=match batch{Some(job)=>publish_cancellable(&mut conn,scope,&session,status,cov,&recognition,expected,job),None=>publish(&mut conn,scope,&session,status,cov,&recognition,expected)}.map_err(|e|{#[cfg(test)] if std::env::var_os("PANDIAN_V89_FORMAL").is_some(){eprintln!("synthetic publication error: {e}");}if e=="ERR_STALE_REVISION"{err("ERR_STALE_REVISION","扫描期间台账已改变；结果未发布")}else{err("ERR_DB_INCOMPATIBLE","无法原子发布发现候选；台账未改变")}})?;
+ profile_commit.finish("atomic_staging_bridge",recognition["candidates"].as_array().map_or(0,Vec::len));
  #[cfg(windows)] drop(o.lease);
  let actual=receipt["status"].as_str().unwrap_or(status);
  let fs_rows=o.snapshot["observations"].as_array();
