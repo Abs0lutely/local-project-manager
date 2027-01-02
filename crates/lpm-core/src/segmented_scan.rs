@@ -19,7 +19,12 @@ fn rule_build()->String{
  }
  format!("{:x}",h.finalize())
 }
-pub(super) fn prepare_checkpoint(data:&Path,c:&Connection,id:&str,root:&Value,config:&mut Value,explicit_ms:Option<u64>)->R<()>{
+pub(super) fn requested_depth(value:&Value)->R<u8>{
+ value.as_u64().filter(|n|*n<=32).map(|n|n as u8).ok_or_else(||err("ERR_VALIDATION","本次扫描深度须为 0 到 32 的整数"))
+}
+pub(super) fn prepare_checkpoint(data:&Path,c:&Connection,id:&str,root:&Value,config:&mut Value,explicit_ms:Option<u64>,initial_depth:Option<u8>)->R<()>{
+ // The saved root remains the scope/epoch guard. Only this generation's cursor reads the override.
+ let depth=initial_depth.map_or_else(||root["depth"].clone(),|n|json!(n));
  let physical=anchored(data,root)?;
  let revision=guard_rules(c)?;
  let catalog_identity=pandian_scanner::observe_item_identity(&data.join(DB)).ok_or_else(stale)?;
@@ -30,9 +35,9 @@ pub(super) fn prepare_checkpoint(data:&Path,c:&Connection,id:&str,root:&Value,co
  let budgets=json!({"enumeration":{"max_entries_per_step":root["max_entries"],"max_ms_per_step":enum_ms,"batch_max_entries":config["batch_max_entries"]},
      "revalidation":{"max_ms_per_pass":validation_ms,"passes":2,"explicit_override":explicit_ms.is_some()}});
  config["mode"]=json!("segmented");
- config["segmented_progress"]=json!({"generation":generation,"completed_directories":0,"queued_directories":null,
+ config["segmented_progress"]=json!({"configured_depth":root["depth"],"effective_depth":depth,"generation":generation,"completed_directories":0,"queued_directories":null,
     "entries_enumerated":0,"step_count":0,"assembled":false,"reason":null,"budgets":budgets});
- config["segmented_private"]=json!({"version":1,"task":id,"root_identity":physical.identity,"scope_facts":physical.protected,"catalog_identity":catalog_identity,
+ config["segmented_private"]=json!({"effective_depth":depth,"version":1,"task":id,"root_identity":physical.identity,"scope_facts":physical.protected,"catalog_identity":catalog_identity,
     "generation":generation,"revalidation_max_ms":validation_ms,"prepared_revision":revision,"rule_build":rule_build(),"cursor":null,
     "parts":[],"ready":false});
  Ok(())
@@ -177,7 +182,11 @@ pub fn scoped_preview(data:&Path,p:&Value)->R<Value>{
  Ok(conf["segmented_private"].get("scope_preview").cloned().unwrap_or(json!({"available":false})))
 }
 fn run_step(data:&Path,p:&Value,widen:bool,retry:bool)->R<Value>{
- object(p,&["task_id"])?;let id=task_id(p)?;
+ object(p,if widen{&["task_id","effective_depth"]}else{&["task_id"]})?;
+ let target_depth=p.get("effective_depth").map(requested_depth).transpose()?;
+ let id=task_id(p)?;
+ let status_args=json!({"task_id":id});
+ let p=&status_args;
  // OS guard is held through formal commit and checkpoint update. An exited
  // process releases it; persisted "running" can then replay only the uncommitted step.
  let _metadata=crate::metadata_guard::acquire(data)?;
@@ -193,6 +202,11 @@ fn run_step(data:&Path,p:&Value,widen:bool,retry:bool)->R<Value>{
  let retry_wait=conf["segmented_progress"]["awaiting_local_retry"]==true;
  if retry&&(!retry_wait||state!="paused"){return Err(err("ERR_VALIDATION","只有已核实的拒绝读取目录才能局部重试"))}
  if !widen&&!retry && (waiting||retry_wait) && !canceled && state!="canceling"{tx.commit()?;return crate::scan_jobs::status(data,p)}
+ if let Some(target)=target_depth{
+    if conf["explicit_single"]!=true{return Err(err("ERR_VALIDATION","自选继续深度须明确选择单个扫描根"))}
+    let current=conf["segmented_private"].get("effective_depth").unwrap_or(&conf["selected"][0]["depth"]).as_u64().filter(|n|*n<=32).ok_or_else(state_failed)?;
+    if u64::from(target)<=current{return Err(err("ERR_VALIDATION","继续扫描的目标深度必须大于本次已确认的深度"))}
+ }
  let row=conf["selected"].as_array().filter(|r|r.len()==1).and_then(|a|a.first()).cloned().ok_or_else(state_failed)?;
  let rid=row["id"].as_str().ok_or_else(state_failed)?;
  // No deep copy of the persisted shard tree. Only tiny anchor/rule metadata
@@ -351,7 +365,7 @@ fn run_step(data:&Path,p:&Value,widen:bool,retry:bool)->R<Value>{
        // No permission was regained or the boundary could not be safely reopened.
        conf["segmented_progress"]["local_retry_no_progress"]=json!(true);
     }else if widen {
-       let extended=32;
+       let extended=target_depth.unwrap_or(32);
        let (nc,parts,n)=chunked::open_deeper_frontier(&spec,&cursor,parts_ref(&conf)?,extended)
           .map_err(|_|err("ERR_STALE_REVISION","断点已变，不能拓展范围"))?;
        conf["segmented_private"]["cursor"]=nc;conf["segmented_private"]["ready"]=json!(false);

@@ -68,9 +68,14 @@ pub fn prepare(data:&Path,p:&Value)->R<Value>{
  if p["confirm"]!=true{return Err(err("ERR_CONFIRM_REQUIRED","明确确认范围后才准备扫描任务"))}
  let roots=p["root_ids"].as_array().filter(|v|!v.is_empty()&&v.len()<=24).ok_or_else(||err("ERR_VALIDATION","至少选择一个且最多24个根"))?;
  let single=p.get("single_root");
+ let mut initial_depth=None;
  if let Some(intent)=single{
-   object(intent,&["id","path","depth"])?;
-   if intent.as_object().map_or(0,|m|m.len())!=3||roots.len()!=1||intent["id"]!=roots[0]||intent["path"].as_str().is_none_or(|v|v.is_empty())||intent["depth"].as_u64().is_none_or(|d|d>32)||p["expected_revision"].as_i64().is_none_or(|r|r<1){return Err(err("ERR_VALIDATION","单根意图必须确认唯一登记编号、精确路径、深度及实际台账修订号"))}
+   object(intent,&["id","path","depth","effective_depth"])?;
+   if let Some(value)=intent.get("effective_depth"){
+      if !segmented{return Err(err("ERR_VALIDATION","本次深度仅适用于已明确选择的单根分段扫描"))}
+      initial_depth=Some(crate::segmented_scan::requested_depth(value)?);
+   }
+   if roots.len()!=1||intent["id"]!=roots[0]||intent["path"].as_str().is_none_or(|v|v.is_empty())||intent["depth"].as_u64().is_none_or(|d|d>32)||p["expected_revision"].as_i64().is_none_or(|r|r<1){return Err(err("ERR_VALIDATION","单根意图必须确认唯一登记编号、精确路径、深度及实际台账修订号"))}
  }
  if segmented&&roots.len()!=1{return Err(err("ERR_VALIDATION","分段续扫本期每代只接受一个已登记的扫描根"))}
  #[cfg(not(any(target_os="linux",windows)))]
@@ -133,7 +138,7 @@ pub fn prepare(data:&Path,p:&Value)->R<Value>{
  let budget=public_budget(&selected,batch_max);
  let mut config=json!({"kind":MARK,"rule_snapshot_v85":rule_state,"windows_installation_evidence":installation,"windows_start_menu":menu,"scope_revision":scoped.as_ref().map(|p|p["revision"].clone()),"confirmed_revision":revision,"strict_scope_revision":strict_revision,"selected":selected,"results":[],"active_root":null,"batch_max_entries":batch_max,"scan_budget":budget});
  if single.is_some(){config["explicit_single"]=json!(true);}
- if segmented{crate::segmented_scan::prepare_checkpoint(data,&t,&id,&selected[0],&mut config,revalidation_max_ms)?;}
+ if segmented{crate::segmented_scan::prepare_checkpoint(data,&t,&id,&selected[0],&mut config,revalidation_max_ms,initial_depth)?;}
  t.execute("INSERT INTO tasks(id,task_type,status,progress_done,progress_total,checkpoint_json,started_at) VALUES(?,'scan','queued',0,NULL,?,datetime('now'))",params![id,config.to_string()])?;
  t.commit()?;
  let mut prepared=json!({"task_id":id,"status":"queued","root_count":selected.len(),"confirmed_root_ids":selected.iter().map(|r|r["id"].clone()).collect::<Vec<_>>(),"confirmed_revision":revision,"scanned":false,"scan_budget":budget,"mode":if segmented{"segmented"}else{"ordinary"}});
