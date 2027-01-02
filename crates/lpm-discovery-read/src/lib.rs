@@ -6,6 +6,7 @@ mod exclusions;
 mod observations;
 mod questions;
 mod entry_leads;
+mod catalog_hint;
 use rusqlite::{Connection, OptionalExtension};
 use serde::Deserialize;
 use serde_json::{json,Value};
@@ -415,7 +416,8 @@ fn in_snapshot(c:&Connection,query:Call)->Result<Value>{
             require_rev(p.expected_revision,revision)?;
             let offset=pages(p.page,p.page_size)?;
             let(s,root,links)=context(c,&p.session_id,p.root_id.as_deref())?;
-            let rows=query_rows(c,&s,root.as_ref(),&p.filter,p.sort.as_deref(),offset,p.page_size,&BTreeSet::new(),None,false,false,false,revision)?;
+            let mut rows=query_rows(c,&s,root.as_ref(),&p.filter,p.sort.as_deref(),offset,p.page_size,&BTreeSet::new(),None,false,false,false,revision)?;
+            catalog_hint::attach(c,&s,root.as_ref(),&mut rows.rows)?;
             Ok(json!({"revision":revision,"session_id":s.id,"scope_link_count":links.len(),"scope_identified":root.is_some(),
                 "page":p.page,"page_size":p.page_size,"total_matches":rows.total,"reviewable_matches":rows.reviewable,"recommended_reviewable":rows.recommended_reviewable,
                 "summary":rows.state,"coverage":coverage(c,&s,root.as_ref().map(|r|r.id.as_str()))?,
