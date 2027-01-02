@@ -9,6 +9,9 @@ mod assign_parent_upgrade;
 #[cfg(test)]
 #[path = "remove_catalog_upgrade.rs"]
 mod remove_catalog_upgrade;
+#[cfg(test)]
+#[path = "migration_expected_schema_cache_tests.rs"]
+mod expected_schema_cache_tests;
 pub(super) const CURRENT:i64=25;
 pub(super) const DDL2:&str=include_str!("../../../migrations/002.sql");
 pub(super) const DDL3:&str=include_str!("../../../migrations/003.sql");
@@ -252,8 +255,28 @@ fn schema(c:&Connection)->R<Schema>{
         .collect::<rusqlite::Result<Schema>>().map_err(db_error)?;
     Ok(out)
 }
-fn expected_schema(v:i64)->R<Schema>{expected_schema_with_picker(v,false)}
-fn expected_schema_with_picker(v:i64,picker:bool)->R<Schema>{
+fn expected_schema(v:i64)->R<&'static Schema>{expected_schema_with_picker(v,false)}
+fn expected_schema_with_picker(v:i64,picker:bool)->R<&'static Schema>{
+    use std::sync::{Mutex,OnceLock};
+    // The expected rows come only from this executable's immutable DDL.
+    // Cache by BOTH schema version and optional scope-picker-table shape.
+    // Never cache a real catalog, its validation result, or a connection.
+    const KEYS:usize=CURRENT as usize*2;
+    static CACHE:[OnceLock<Schema>;KEYS]=[const{OnceLock::new()};KEYS];
+    static BUILD:Mutex<()>=Mutex::new(());
+    if !(1..=CURRENT).contains(&v){return Err(schema_error("未知期望台账版本"))}
+    let slot=&CACHE[(v as usize-1)*2+if picker{1}else{0}];
+    if let Some(rows)=slot.get(){return Ok(rows)}
+    // Serialize only cold misses, so parallel scans cannot rebuild the
+    // same immutable DDL. Construction errors do not populate a slot.
+    let _guard=BUILD.lock().map_err(|_|schema_error("期望台账结构无法核验"))?;
+    if let Some(rows)=slot.get(){return Ok(rows)}
+    let rows=build_expected_schema_with_picker(v,picker)?;
+    slot.set(rows).map_err(|_|schema_error("期望台账结构无法核验"))?;
+    slot.get().ok_or_else(||schema_error("期望台账结构无法核验"))
+}
+fn build_expected_schema_with_picker(v:i64,picker:bool)->R<Schema>{
+    #[cfg(test)] let _test_probe=expected_schema_cache_tests::BuildProbe::start();
     let mut c=Connection::open_in_memory().map_err(db_error)?;
     c.execute_batch(DDL).map_err(db_error)?;
     if v>=2{c.execute_batch(DDL2).map_err(db_error)?}
@@ -421,7 +444,7 @@ fn migrate_bound_impl(dir:&Path,bound:Option<&StartupMigrationPlan>,after_ddl:im
     // arbitrary extra schema. Partial/modified tables still fail exact equality.
     let picker=source_schema.iter().any(|r|r.0=="table"&&["scope_picker_meta","scope_picker_root"].contains(&r.1.as_str()));
     let expected=expected_schema_with_picker(v,picker)?;
-    if !known_schema(&source_schema,&expected){return Err(schema_error("台账原版结构与已知发行版不符；拒绝迁移。"))}
+    if !known_schema(&source_schema,expected){return Err(schema_error("台账原版结构与已知发行版不符；拒绝迁移。"))}
     verify_path(dir,&guard)?;
     let id=fresh_id()?;
     // BEGIN IMMEDIATE reserves the writer; this separate read transaction
@@ -468,7 +491,7 @@ fn migrate_bound_impl(dir:&Path,bound:Option<&StartupMigrationPlan>,after_ddl:im
         tx.execute("INSERT INTO operation_journal(id,operation_type,step_index,status,detail_json,created_at,updated_at)
             VALUES(?,'schema_upgrade',1,'completed',?,datetime('now'),datetime('now'))",params![id,detail.to_string()]).map_err(db_error)?;
         let upgraded_schema=schema(&tx)?;
-        if validate_header(&tx)?!=CURRENT||!known_schema(&upgraded_schema,&expected_schema_with_picker(CURRENT,picker)?)
+        if validate_header(&tx)?!=CURRENT||!known_schema(&upgraded_schema,expected_schema_with_picker(CURRENT,picker)?)
             ||(v>=13&&!source_schema.iter().all(|entry|upgraded_schema.contains(entry))){
             return Err(schema_error("升级后结构校验失败。"))
         }
